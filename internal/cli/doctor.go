@@ -132,7 +132,7 @@ func cmdDoctor(e *env, args []string) error {
 			warn("systemd stops the daemon when you log out and starts it only at login; to keep it running: sudo loginctl enable-linger $USER")
 		}
 		if service.MissingDisplay() {
-			warn("the login service runs without DISPLAY or WAYLAND_DISPLAY, so notifications and opening an editor or terminal fail; `%[1]s daemon stop` and then `%[1]s daemon start` from this desktop session start it with them (this stops its servers)", app.ID)
+			warn("the login service runs without DISPLAY or WAYLAND_DISPLAY, so notifications and opening an editor or terminal fail. Run `%[1]s daemon stop` and then `%[1]s daemon start` from this desktop session", app.ID)
 		}
 	case service.MenuBarAppStartsDaemon():
 		ok("the %s app opens at login and starts the daemon", app.Name)

@@ -2,7 +2,7 @@ VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || echo 0.1.0-dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 PREFIX  ?= $(HOME)/.local
 
-.PHONY: build ui go install dev-daemon dev-open dev-ui check test lint pure accept mutants hooks notices clean snapshot app app-install
+.PHONY: build ui go install dev-daemon dev-open dev-ui check test e2e lint pure accept mutants hooks notices clean snapshot app app-install
 
 ## build: dashboard + binary in ./bin/portside (the dashboard must exist before Go embeds it)
 build: ui
@@ -58,6 +58,10 @@ EXPLORER_PKGS := ./internal/supervisor/loop/... ./internal/shim/explore
 test:
 	go test -race $$(go list ./... | grep -v -e '/internal/supervisor/loop' -e '/internal/shim/explore$$')
 	go test -p 1 $(EXPLORER_PKGS)
+
+## e2e: isolated real daemon, shim and server processes, also covered by make test
+e2e:
+	go test -race -count=1 -timeout=5m ./internal/daemon
 
 # The linters come from tools/go.mod, built with this module's toolchain.
 LINT_BIN := $(CURDIR)/bin/golangci-lint

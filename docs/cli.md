@@ -20,7 +20,8 @@ portside up <name|group>... | --all      start, dependencies first; --wait waits
                                          for a task), or prints that run's first failure; a
                                          port another process holds blocks the server, and the
                                          error names that process and how to free the port
-portside down <name|group>... | --all    stop gracefully; removes temporary servers
+portside down <name|group>... | --all    stop gracefully and remove temporary servers
+                                         (--all includes every worktree copy)
                                          (a stop whose state could not be saved prints a
                                          warning that the server stopped, exit 1)
 portside restart <name|group>...         restart; --wait as for up
@@ -54,7 +55,8 @@ portside ports [--json]                  every listening TCP port and its owner
 portside add <name> --cmd "..." [--dir .] [--port N] [--group G]
                                          add a server; without --port a free port,
                                          --port 0 for none
-portside rm <name>                       stop the server and remove it from the config
+portside rm <name>                       remove it from the config. The daemon stops
+                                         the server when it reloads the config
 portside enable <name> | disable <name>  include or exclude a server in --all and restore
 portside scan [dir] [--add [--yes]] [--json] [--depth 3]
                                          find projects under dir (default: the config's

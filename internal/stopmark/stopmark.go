@@ -61,14 +61,20 @@ func Read() Kind {
 // Stopped reports whether a deliberate stop is in effect.
 func Stopped() bool { return Read() != None }
 
+// CheckRestart refuses to undo a stop requested after a restart began.
+func CheckRestart() error {
+	if Stopped() {
+		return fmt.Errorf("a stop was requested during the restart, so the daemon stays stopped; `%s daemon start` starts it", app.ID)
+	}
+	return nil
+}
+
 // MarkDetach records a deliberate stop that leaves the servers running.
 // It writes the marker only when there is none, so it never replaces an
 // `all` (design 6.5).
 func MarkDetach() error {
-	if _, err := os.Lstat(paths.StopMarker()); !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return paths.WriteDurable(paths.StopMarker(), []byte(Detach.String()+"\n"))
+	_, err := paths.WriteOnce(paths.StopMarker(), []byte(Detach.String()+"\n"))
+	return err
 }
 
 // MarkAll records a deliberate stop of the daemon and every server. It

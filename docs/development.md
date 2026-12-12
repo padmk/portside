@@ -9,6 +9,7 @@ make dev-ui         # dashboard with hot reload on http://<dashboard host>:5173 
 make build          # dashboard + bin/portside
 make check          # go vet, make lint, make test, dashboard build, license notices, terminal UI palettes
 make test           # go test -race, but the pure cores and their checkers without -race
+make e2e            # rerun the isolated daemon scenarios, including crash, upgrade and stop-all
 make lint           # the linters (see Linters and hooks)
 make pure           # the pure cores' import rule alone, in seconds
 make accept         # the checks for one change while it is written (see Checking a change)

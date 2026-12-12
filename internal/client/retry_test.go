@@ -17,6 +17,7 @@ import (
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/signing"
+	"github.com/padmk/portside/internal/stopmark"
 )
 
 // restarting is a daemon that restarts: its state directory's lock is
@@ -194,6 +195,30 @@ func TestRunningBridgesTheHandoverBetweenDaemons(t *testing.T) {
 	_, err := New(closedPort(t)).Running(context.Background())
 	if took := time.Since(began); !errors.Is(err, ErrNotRunning) || took > handoverWait+time.Second {
 		t.Fatalf("Running with no daemon = %v after %v, want not running within the handover wait", err, took)
+	}
+}
+
+func TestRestartKeepsLaterStop(t *testing.T) {
+	t.Setenv(app.Env("STATE_DIR"), t.TempDir())
+	for _, k := range sandboxEnv {
+		t.Setenv(k, "")
+	}
+	old := launchDaemon
+	launchDaemon = func() (<-chan error, error) {
+		t.Fatal("restart launched a daemon after a stop")
+		return nil, nil
+	}
+	t.Cleanup(func() { launchDaemon = old })
+
+	c := New(closedPort(t))
+	for _, mark := range []func() error{stopmark.MarkDetach, stopmark.MarkAll} {
+		if err := mark(); err != nil {
+			t.Fatal(err)
+		}
+		kind := stopmark.Read()
+		if _, err := c.EnsureRestarted(t.Context()); err == nil || stopmark.Read() != kind {
+			t.Fatalf("restart with %s: err=%v, marker=%s", kind, err, stopmark.Read())
+		}
 	}
 }
 

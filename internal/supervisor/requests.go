@@ -402,6 +402,23 @@ func (s *Supervisor) DecideStops(names []string) StopBatch {
 	return batch
 }
 
+// DecideAllStops includes temporary copies as well as configured servers.
+// Capture names and identities together so a replacement cannot join the
+// batch between listing the servers and stopping them.
+func (s *Supervisor) DecideAllStops() ([]string, StopBatch) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var names []string
+	batch := make(StopBatch)
+	for _, v := range s.snap.Views {
+		if !v.Dropped {
+			names = append(names, v.Name)
+			batch[v.Name] = v.ID
+		}
+	}
+	return names, batch
+}
+
 // DismissDecided dismisses name as batch decided it: a record the name has
 // been replaced by since is refused, and never stopped in its place.
 func (s *Supervisor) DismissDecided(name string, batch StopBatch) error {

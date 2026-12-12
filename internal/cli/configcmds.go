@@ -4,7 +4,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,11 +91,7 @@ func cmdRemove(e *env, args []string) error {
 	if len(args) != 1 {
 		return usageError{"rm takes exactly one server name"}
 	}
-	if c, ok := e.clientIfRunning(); ok {
-		// A failed stop is not reported: the reload that removes the server
-		// from the config stops its run.
-		_ = c.Do(e.ctx, http.MethodPost, "/api/servers/"+args[0]+"/stop", nil, nil)
-	}
+	// Reload stops the removed run only after the config edit succeeds.
 	if err := config.RemoveServer(e.cfgPath, args[0]); err != nil {
 		return err
 	}

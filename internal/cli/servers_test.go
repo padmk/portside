@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -201,6 +202,74 @@ func TestUpWaitRefusesAnOlderDaemon(t *testing.T) {
 	var older *api.OlderAPIError
 	if err := cmdUp(e, []string{"--wait", "web"}); !errors.As(err, &older) {
 		t.Fatalf("up --wait = %v, want the older-daemon error", err)
+	}
+}
+
+// The connected computer runs the request. The relay's API version says
+// nothing about whether that computer understands --wait.
+func TestWaitChecksTheTargetComputer(t *testing.T) {
+	cfg, state, _ := isolateDaemon(t)
+	token, epoch := signing.RandomHex(32), signing.NewEpoch()
+	if err := os.WriteFile(filepath.Join(state, paths.TokenName), []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	for _, tt := range []struct {
+		name        string
+		local, peer int
+	}{
+		{"older peer", 4, 3},
+		{"older relay", 3, 4},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bulkSent := false
+			health := func(version int) string {
+				return fmt.Sprintf(`{"app":%q,"api":%d}`, app.ID, version)
+			}
+			http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var reply string
+				switch r.URL.Path {
+				case "/api/health":
+					reply = health(tt.local)
+				case "/api/remote":
+					reply = `{"connection":{"peer":{"name":"box","dnsName":"box.test"}}}`
+				case "/api/peer/box.test/health":
+					reply = health(tt.peer)
+				case "/api/peer/box.test/bulk":
+					bulkSent = true
+					reply = `{"results":[{"name":"web","server":{"name":"web"}}]}`
+				default:
+					return nil, errors.New("unexpected request " + r.URL.Path)
+				}
+				w := httptest.NewRecorder()
+				signing.ProveReply(w.Header(), r.Header, token, epoch, http.StatusOK, []byte(reply))
+				_, _ = io.WriteString(w, reply)
+				return w.Result(), nil
+			})
+			e, stdout, _ := testEnv(cfg)
+			e.on = "box"
+			err := cmdRestart(e, []string{"--wait", "web"})
+			var older *api.OlderAPIError
+			if tt.peer < api.MinAPI {
+				if bulkSent || !errors.As(err, &older) || older.API != tt.peer {
+					t.Fatalf("older peer: sent bulk=%t, err=%v", bulkSent, err)
+				}
+			} else if err != nil || !bulkSent || !strings.Contains(stdout.String(), "web") {
+				t.Fatalf("current peer: sent bulk=%t, output=%q, err=%v", bulkSent, stdout, err)
+			}
+		})
+	}
+}
+
+func TestWaitNeedsAReadyViewForEachSuccessfulTarget(t *testing.T) {
+	e, _, _ := testEnv(t.TempDir() + "/c.toml")
+	if err := reportReady(e, api.BulkReply{}, false); err != nil {
+		t.Errorf("no targets: %v", err)
+	}
+	res := api.BulkReply{Results: []api.BulkResult{{Name: "web"}}}
+	if err := reportReady(e, res, false); err == nil {
+		t.Fatal("reported success without a ready view for web")
 	}
 }
 

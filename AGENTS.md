@@ -10,6 +10,7 @@ When `AGENTS.local.md` exists in the repository root, read it too: it holds a ma
 make build        # dashboard (pnpm --dir web build into web/dist) and bin/portside
 make check        # go vet, make lint, make test, the dashboard build, the license notices and terminal UI palettes checks
 make test         # go test -race, but the pure cores and their checkers without -race
+make e2e          # run the daemon package with real processes and isolated state, without cached results
 make lint         # golangci-lint (.golangci.yml) and tools/lintcheck; noctx and contextcheck only for code changed since LINT_BASE
 make pure         # the pure cores' import rule alone (coreimports), in seconds
 make accept       # one change while it is written: pure, go vet, the loop's tests, supervisor and server race tests (RUN=<go test -run pattern>); the mutants when the loop changed or MUTANTS=<name part> is given; the dashboard build and make app when web/ or macos/ changed

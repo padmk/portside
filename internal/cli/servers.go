@@ -188,12 +188,16 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 	waits := allowWait && *wait
 	if waits {
 		// A daemon older than MinAPI ignores `wait` and answers before the
-		// servers are ready, so it gets nothing to start.
-		h, err := c.Ping(e.ctx)
+		// servers are ready, so it gets nothing to start. Route the
+		// check like the action: Ping always checks the local daemon.
+		var h api.Daemon
+		probe, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+		err := c.Do(probe, http.MethodGet, "/api/health", nil, &h)
+		cancel()
 		if err != nil {
 			return err
 		}
-		if err := api.CheckAPI(h.Daemon); err != nil {
+		if err := api.CheckAPI(h); err != nil {
 			if e.conn != nil {
 				return fmt.Errorf("%s: %w", e.conn.Peer.Name, err)
 			}
@@ -265,7 +269,12 @@ func connectionLost(err error) bool {
 // failed already.
 func reportReady(e *env, res api.BulkReply, failed bool) error {
 	for _, r := range res.Results {
-		if r.Error != "" || r.Server == nil {
+		if r.Error != "" {
+			continue
+		}
+		if r.Server == nil {
+			fmt.Fprintf(e.errOut, "%s: the daemon did not confirm readiness\n", plain(r.Name))
+			failed = true
 			continue
 		}
 		v := *r.Server

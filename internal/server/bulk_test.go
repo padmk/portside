@@ -162,6 +162,30 @@ func running(sup *supervisor.Supervisor) map[string]bool {
 	return out
 }
 
+func TestBulkStopAllDismissesWorktreeCopies(t *testing.T) {
+	main, worktree := gitWorktree(t)
+	cfg := killConfig(t, 0)
+	cfg.OwnEnv = true
+	cfg.Servers[0].Dir, cfg.Servers[0].Cmd = main, "exec sleep 30"
+	sup, call := apiServer(t, cfg)
+	name, err := sup.ForCheckout("web", worktree, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.Start(name, supervisor.StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := call(http.MethodPost, "/api/bulk", `{"action":"stop","all":true}`)
+	var reply api.BulkReply
+	want := []api.BulkResult{{Name: "web"}, {Name: name}}
+	if code != http.StatusOK || json.Unmarshal(body, &reply) != nil || !slices.Equal(reply.Results, want) || sup.IsTemporary(name) {
+		t.Fatalf("stop all should dismiss %s and keep its origin: %d %s", name, code, body)
+	}
+	if !sup.Known("web") {
+		t.Fatal("stop all removed the configured server")
+	}
+}
+
 // Exact servers and names: a server named like a group is only that server
 // in servers, and names match both.
 func TestBulkTargetsByKind(t *testing.T) {

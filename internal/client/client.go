@@ -672,6 +672,16 @@ func (c *Client) Running(ctx context.Context) (Health, error) {
 // It starts none while this product of this account holds the port (a
 // daemon with another state directory), and says which one.
 func (c *Client) Ensure(ctx context.Context) (Health, error) {
+	return c.ensure(ctx, stopmark.ClearForStart)
+}
+
+// EnsureRestarted finishes a restart that already cleared the old marker.
+// A later stop must survive even if it arrives during the port probes.
+func (c *Client) EnsureRestarted(ctx context.Context) (Health, error) {
+	return c.ensure(ctx, stopmark.CheckRestart)
+}
+
+func (c *Client) ensure(ctx context.Context, beforeLaunch func() error) (Health, error) {
 	h, err := c.Ping(ctx)
 	// A daemon that restarts holds the lock while its port is closed: it is
 	// waited for, not started again.
@@ -703,6 +713,9 @@ func (c *Client) Ensure(ctx context.Context) (Health, error) {
 			return h, fmt.Errorf("%w; %w", held, sandboxedError(c.Port()))
 		}
 		return h, sandboxedError(c.Port())
+	}
+	if err := beforeLaunch(); err != nil {
+		return h, err
 	}
 	exited, err := launchDaemon()
 	if err != nil {
@@ -754,11 +767,6 @@ var launchDaemon = startDaemon
 // channel delivers the child's exit (nil for a clean exit); it is nil when
 // the service started the daemon.
 func startDaemon() (<-chan error, error) {
-	// An explicit start ends a deliberate stop: a daemon that finds the stop
-	// marker exits at once. A stop of everything under way is not undone.
-	if err := stopmark.ClearForStart(); err != nil {
-		return nil, err
-	}
 	if service.Owns(paths.ConfigFile()) && service.Start() == nil {
 		return nil, nil
 	}

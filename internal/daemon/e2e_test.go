@@ -305,6 +305,44 @@ func TestStopSurvivesADaemonCrash(t *testing.T) {
 	gone(t, b.PID)
 }
 
+// Group actions pass through the CLI parser, signed API and real shims.
+// Restart replaces only the selected runs, leaving other groups alone.
+func TestCLIGroupLifecycle(t *testing.T) {
+	in := isolate(t)
+	in.endDaemons()
+	const group = "group = \"stack\"\nready_after = \"20ms\"\n"
+	in.write(in.sleeper("web")+group, in.sleeper("worker")+group, in.sleeper("other"))
+	first := in.spawn("")
+	c, _ := in.health(first)
+	in.command("up", "--wait", "stack", "other")
+	web := await(t, c, "web", "running", running)
+	worker := await(t, c, "worker", "running", running)
+	other := await(t, c, "other", "running", running)
+
+	in.command("restart", "--wait", "stack")
+	for _, before := range []api.View{web, worker} {
+		after := await(t, c, before.Name, "running", running)
+		if after.PID == before.PID {
+			t.Fatalf("group restart left %s on its original PID %d", before.Name, before.PID)
+		}
+	}
+	in.command("down", "stack")
+	stopped := views(t, c)
+	if len(stopped) != 3 {
+		t.Fatalf("group stop changed the list of configured servers: got %d", len(stopped))
+	}
+	for _, v := range stopped {
+		if v.Name != "other" && (v.PID != 0 || v.Wanted || v.Status != api.Stopped) {
+			t.Fatalf("group stop left %s running or wanted", v.Name)
+		}
+	}
+	if v := await(t, c, "other", "running", running); v.PID != other.PID {
+		t.Fatal("group action replaced a server outside the group")
+	}
+	in.command("daemon", "stop", "--all")
+	first.exited(t)
+}
+
 // An update restarts onto a second build: `daemon restart` replaces the
 // daemon, the new build serves, and the servers run on with the same
 // processes and no signal.
@@ -345,13 +383,15 @@ func TestShimKill9WithDefaultAndHangupIgnoringServers(t *testing.T) {
 	in := isolate(t)
 	in.write(
 		in.sleeper("plain")+"restart = \"no\"\n",
-		in.server("deaf", 0, false, "restart = \"on-failure\"\n"),
+		in.server("deaf", 0, false, "restart = \"on-failure\"\nready_log = \"up\"\n"),
 	)
 	c, errc := in.serve()
 	action(t, c, "plain", "start")
 	action(t, c, "deaf", "start")
 	plain := await(t, c, "plain", "started", started)
-	deaf := await(t, c, "deaf", "started", started)
+	// signalsMain prints "up" after installing its hangup handler.
+	// A PID alone can still be the shell before exec.
+	deaf := await(t, c, "deaf", "ready", running)
 	deafRun := in.runOf("deaf")
 	for _, name := range []string{"plain", "deaf"} {
 		pid := in.shimOf(in.runOf(name))
