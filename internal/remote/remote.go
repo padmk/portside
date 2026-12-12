@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -96,6 +97,8 @@ type Manager struct {
 
 	mu sync.Mutex
 	c  *conn
+	// forwarded is replaced under mu and read without it by the supervisor.
+	forwarded atomic.Pointer[forwardedPorts]
 	// op is the generation of the latest Connect, Resume, Disconnect or
 	// Close; a Connect or Resume installs its connection only while it
 	// still holds the latest (beginLocked).
@@ -152,7 +155,7 @@ func (m *Manager) Disconnect() {
 	m.beginLocked()
 	err := m.store.setConnection(nil)
 	c := m.c
-	m.c = nil
+	m.setConnLocked(nil)
 	m.mu.Unlock()
 	if err != nil {
 		log.Printf("remote: %v", err)
@@ -180,7 +183,7 @@ func (m *Manager) disconnect(c *conn) {
 		m.mu.Unlock()
 		return
 	}
-	m.c = nil
+	m.setConnLocked(nil)
 	m.mu.Unlock()
 	m.ended(c)
 }
@@ -190,6 +193,15 @@ func (m *Manager) ended(c *conn) {
 	c.close()
 	log.Printf("remote: disconnected from %s", c.node.DNSName)
 	m.notify(true)
+}
+
+func (m *Manager) setConnLocked(c *conn) {
+	old := m.c
+	m.c = c
+	m.forwarded.Store(nil)
+	if old != nil {
+		old.settled.Broadcast()
+	}
 }
 
 func (m *Manager) current() *conn {
@@ -305,6 +317,7 @@ func (c *conn) update(fn func()) {
 	fn()
 	if jobs := c.jobs; len(jobs) > 0 {
 		c.jobs = nil
+		c.publishForwardedLocked()
 		c.m.mu.Unlock()
 		for _, j := range jobs {
 			j.run(c)
@@ -312,6 +325,7 @@ func (c *conn) update(fn func()) {
 		c.m.mu.Lock()
 		c.finishLocked(jobs)
 	}
+	c.publishForwardedLocked()
 	after, _ := json.Marshal(c.infoLocked())
 	c.m.mu.Unlock()
 	c.m.notify(!bytes.Equal(before, after))

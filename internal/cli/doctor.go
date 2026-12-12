@@ -21,6 +21,8 @@ import (
 	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/service"
+	"github.com/padmk/portside/internal/shellenv"
+	"github.com/padmk/portside/internal/stopmark"
 	"github.com/padmk/portside/internal/supervisor"
 )
 
@@ -42,7 +44,6 @@ func cmdDoctor(e *env, args []string) error {
 		}
 	}
 	ok, warn, bad, note := mark(green, "✓", false), mark(yellow, "!", true), mark(red, "✗", true), mark(dim, "•", false)
-
 	cfg, err := config.Load(e.cfgPath)
 	if err != nil {
 		bad("config: %v", err)
@@ -80,7 +81,7 @@ func cmdDoctor(e *env, args []string) error {
 	} else if err == nil && !h.Verified {
 		bad("port %d answers as %s %s (pid %d) but cannot prove it is this account's daemon; `%s daemon restart` replaces a daemon from before verified requests", e.port(), app.Name, h.Version, h.PID, app.ID)
 	} else if err == nil {
-		ok("daemon running (pid %d, %s) at %s", h.PID, h.Version, c.Base)
+		ok("daemon running (pid %d, %s) at %s", h.PID, h.Version, c.Base())
 		if app.Older(h.Version) {
 			warn("the daemon runs %s, older than this command (%s); `%s daemon restart` updates it", h.Version, app.Version, app.ID)
 		}
@@ -117,7 +118,7 @@ func cmdDoctor(e *env, args []string) error {
 		}
 	} else if ports.Listening(e.port()) {
 		bad("port %d is taken by another program; change `port` in the config", e.port())
-	} else if daemon.Stopped() {
+	} else if stopmark.Stopped() {
 		note("daemon stopped on request; any command starts it")
 	} else {
 		note("daemon not running; any command starts it")
@@ -156,6 +157,7 @@ func cmdDoctor(e *env, args []string) error {
 		}
 		doctorCrashReports(cfg, pid, ok, warn)
 	}
+	doctorUnreadableRuns(bad)
 	doctorShell(e, cfg != nil && cfg.OwnEnv, ok, warn)
 	doctorAgents(e, *fix, ok, warn, bad)
 	if problems == 0 {
@@ -163,6 +165,27 @@ func cmdDoctor(e *env, args []string) error {
 		return nil
 	}
 	return silentError{1}
+}
+
+// doctorUnreadableRuns lists the runs not tied to a server, which no daemon
+// signals: those whose spec.json cannot be read, with what to do by hand.
+// It changes nothing.
+func doctorUnreadableRuns(bad func(string, ...any)) {
+	stateDir := paths.StateDir()
+	runs, err := supervisor.UnreadableRuns(stateDir)
+	if err != nil {
+		bad("the run directories in %s cannot be read: %v; no server can start until they can", paths.ShortenHome(paths.ShimsDir(stateDir)), err)
+		return
+	}
+	for _, r := range runs {
+		dir := paths.ShortenHome(filepath.Join(paths.ShimsDir(stateDir), r.ID))
+		todo := fmt.Sprintf("remove %s, then run `%s daemon restart`", dir, app.ID)
+		if len(r.Pids) > 0 {
+			pids := strings.Trim(fmt.Sprint(r.Pids), "[]")
+			todo = fmt.Sprintf("if pids %s are yours and no longer needed, end them (`kill %s`); once none is left, remove %s and run `%s daemon restart`", pids, pids, dir, app.ID)
+		}
+		bad("%s: %s", daemon.SurvivorText(r), todo)
+	}
 }
 
 // doctorCrashReports says where crashes are reported: by on_crash, and on
@@ -209,7 +232,7 @@ func doctorShell(e *env, own bool, ok, warn func(string, ...any)) {
 		ok("servers get the daemon's own environment (login_env = false), with path and env from the config")
 		return
 	}
-	r, _ := supervisor.ReadLoginShell()
+	r, _ := shellenv.ReadLoginShell()
 	sh := paths.ShortenHome(r.Shell)
 	switch {
 	case r.Err != "":

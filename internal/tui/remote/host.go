@@ -25,17 +25,15 @@ const (
 
 // Host owns the overlays of this package and the restart in progress.
 // Local is the client of this computer's daemon: the computers, the
-// daemon's upgrade and the agents always go there, whatever computer the
+// daemon's restart and the agents always go there, whatever computer the
 // session targets.
 type Host struct {
 	Local *client.Client
 
-	open    view
-	comp    computers
-	agents  agents
-	restart *restarting
-	seq     int
-	scroll  int
+	open   view
+	comp   computers
+	agents agents
+	scroll int
 	// cursorAt is the highlighted line of the last view, -1 for none.
 	cursorAt int
 	// connSeq numbers the connection loops (WatchConnection); a message
@@ -91,23 +89,21 @@ func (h *Host) Doctor(env *ui.Env) tea.Cmd {
 	if why := SetupOff(env); why != "" {
 		return ui.Notice(ui.LevelWarn, "doctor: "+why)
 	}
-	return runCLI(env, 0, "doctor", "doctor")
+	return runCLI(env, "doctor", "doctor")
 }
 
-// Upgrade asks before replacing the daemon with this binary in place.
-func (h *Host) Upgrade(env *ui.Env) tea.Cmd {
-	if why := UpgradeOff(env); why != "" {
-		return ui.Notice(ui.LevelWarn, "upgrade: "+why)
-	}
-	return h.confirmRestart(env, VerbUpgrade)
-}
-
-// RestartDaemon asks before restarting the daemon in place.
+// RestartDaemon asks before suspending the terminal UI for `daemon
+// restart`, which stops the daemon and starts this binary's.
 func (h *Host) RestartDaemon(env *ui.Env) tea.Cmd {
 	if why := RestartOff(env); why != "" {
 		return ui.Notice(ui.LevelWarn, "restart-daemon: "+why)
 	}
-	return h.confirmRestart(env, VerbRestart)
+	body := "Stops the daemon (" + versionLabel(env.State.Daemon.Version) + ") and starts it again with this binary (" + versionLabel(app.Version) + "); " +
+		"servers that were running are restarted. The terminal UI reconnects on its own."
+	yes := runCLI(env, "restart-daemon", "daemon", "restart")
+	return func() tea.Msg {
+		return ui.ConfirmMsg{Title: "Restart the daemon?", Body: body, Confirm: "Restart", Yes: yes}
+	}
 }
 
 // Names are the computers `:on` completes.
@@ -116,40 +112,8 @@ func (h *Host) Names() []string { return h.comp.names() }
 // Update takes the host's messages; ok is false for the others.
 func (h *Host) Update(env *ui.Env, msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
-	case beginMsg:
-		return h.begin(msg), true
-	case sentMsg:
-		r := h.restart
-		if r == nil || r.seq != msg.seq {
-			return nil, true
-		}
-		switch {
-		case msg.err != nil:
-			h.restart = nil
-			return ui.Notice(ui.LevelError, r.verb+": the daemon keeps running "+versionLabel(r.version)+": "+msg.err.Error()), true
-		case msg.old && r.verb == VerbUpgrade:
-			h.restart = nil
-			return ui.Notice(ui.LevelError, "upgrade: the daemon ("+versionLabel(r.version)+") cannot be upgraded in place; :restart-daemon replaces it and restarts its servers"), true
-		case msg.old:
-			// A daemon from before upgrades in place: the command stops and
-			// starts it, through the login service when that runs it, which
-			// restarts its servers (the confirmation said so).
-			return runCLI(env, r.seq, "restart-daemon", "daemon", "restart"), true
-		}
-		return nil, true
-	case restartTimeoutMsg:
-		if r := h.restart; r != nil && r.seq == msg.seq {
-			h.restart = nil
-			return ui.Notice(ui.LevelError, r.verb+": the daemon did not answer again within a minute; `"+app.ID+" daemon logs` shows why"), true
-		}
-		return nil, true
 	case execDoneMsg:
 		if msg.err != nil {
-			// A failed fallback leaves the daemon as it was: no reconnect
-			// to wait for.
-			if r := h.restart; r != nil && msg.seq != 0 && r.seq == msg.seq {
-				h.restart = nil
-			}
 			return ui.Notice(ui.LevelError, msg.what+": "+msg.err.Error()), true
 		}
 		return ui.Notice(ui.LevelInfo, msg.what+": done"), true
@@ -182,8 +146,6 @@ func (h *Host) Key(env *ui.Env, msg tea.KeyPressMsg) tea.Cmd {
 		switch msg.String() {
 		case "esc", "q", "enter":
 			closed = true
-		case "u":
-			cmd = h.Upgrade(env)
 		case "r":
 			cmd = h.RestartDaemon(env)
 		case "j", "down":
@@ -268,13 +230,9 @@ func (h *Host) daemonView(env *ui.Env, inner int) []string {
 			add(s.Muted.Render(pad(label, labelW, "")) + s.Text.Render(part))
 		}
 	}
-	if r := h.Restarting(); r != "" {
-		add("")
-		add(s.Warn.Render(r + env.Glyphs.Ellipsis))
-	}
 	if !env.Session.Remote() {
 		add("")
-		for _, l := range wrap("u replaces the daemon with this binary when it is newer; r restarts it in place. Both keep servers running; a daemon too old to restart in place is stopped and started, which restarts its servers.", inner) {
+		for _, l := range wrap("r stops the daemon and starts it again with this binary; servers that were running are restarted.", inner) {
 			add(s.Text2.Render(l))
 		}
 	}
@@ -282,13 +240,13 @@ func (h *Host) daemonView(env *ui.Env, inner int) []string {
 	return append(out, actionLines(env.Styles, env.Glyphs, cl, inner, h.daemonHints(env))...)
 }
 
-// daemonHints are the Daemon overlay's keys: upgrade and restart on this
+// daemonHints are the Daemon overlay's keys: restart on this
 // computer, and the way out.
 func (h *Host) daemonHints(env *ui.Env) [][2]string {
 	if env.Session.Remote() {
 		return [][2]string{{"esc", "close"}}
 	}
-	return [][2]string{{"u", "upgrade"}, {"r", "restart"}, {"esc", "close"}}
+	return [][2]string{{"r", "restart"}, {"esc", "close"}}
 }
 
 // wrap breaks text into lines of at most w cells, at spaces and slashes

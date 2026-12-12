@@ -41,9 +41,9 @@ type Listener struct {
 	// Addresses are the local addresses the process listens on at Port, as
 	// lsof or ss write them ("127.0.0.1", "[::1]", "*"), in the order found.
 	Addresses []string `json:"addresses,omitempty"`
-	// Start is the process's start time as the daemon identifies it, set
-	// where a client may ask to stop the process: with the pid it names
-	// that process only, also once the pid passes to another one.
+	// Start is the process's identity token, opaque to clients, set where
+	// a client may ask to stop the process: with the pid it names that
+	// process only, also once the pid passes to another one.
 	Start string `json:"start,omitempty"`
 }
 
@@ -59,16 +59,10 @@ func run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return exec.CommandContext(ctx, name, args...).Output()
 }
 
-// List returns all TCP listeners visible to the current user, one entry per
-// (port, pid) with all of its addresses, sorted by port, with working
-// directories. It uses lsof and falls back to ss on Linux.
-func List(ctx context.Context) []Listener {
-	res := Sockets(ctx)
-	fillCwd(ctx, res)
-	return res
-}
-
-// Sockets is List without working directories: one lsof (or ss) call.
+// Sockets returns all TCP listeners visible to the current user, one entry
+// per (port, pid) with all of its addresses, sorted by port, from one lsof
+// call (ss on Linux without lsof). Working directories and identity
+// tokens are the daemon's to add (supervisor.Procs.Identify).
 func Sockets(ctx context.Context) []Listener {
 	out, err := run(ctx, "lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn")
 	if err != nil && len(out) == 0 {
@@ -174,28 +168,6 @@ func parseSS(out string) []Listener {
 	return set.sorted()
 }
 
-func fillCwd(ctx context.Context, ls []Listener) {
-	if len(ls) == 0 {
-		return
-	}
-	cwd := Cwds(ctx, pidsOf(ls))
-	for i := range ls {
-		ls[i].Cwd = cwd[ls[i].PID]
-	}
-}
-
-func pidsOf(ls []Listener) []int {
-	set := map[int]bool{}
-	var out []int
-	for _, l := range ls {
-		if !set[l.PID] {
-			set[l.PID] = true
-			out = append(out, l.PID)
-		}
-	}
-	return out
-}
-
 // Cwds returns the working directory of each pid, where it can be read.
 func Cwds(ctx context.Context, pids []int) map[int]string {
 	res := map[int]string{}
@@ -241,32 +213,13 @@ func IPv6Loopback() bool {
 	return true
 }
 
-// LoopbackListeners returns the pid listening on port at each loopback
-// address ("127.0.0.1", "::1"), where lsof or ss can see it.
-func LoopbackListeners(ctx context.Context, port int) map[string]int {
-	res := map[string]int{}
-	for _, l := range onPort(ctx, port) {
-		for _, a := range l.Addresses {
-			host := strings.TrimSuffix(strings.TrimPrefix(a, "["), "]")
-			if _, seen := res[host]; !seen && l.PID > 0 && (host == "127.0.0.1" || host == "::1") {
-				res[host] = l.PID
-			}
-		}
-	}
-	return res
-}
-
 // Owner returns the first listener on port, if lsof or ss can see it.
 func Owner(ctx context.Context, port int) (Listener, bool) {
 	ls := onPort(ctx, port)
 	if len(ls) == 0 || ls[0].PID == 0 {
 		return Listener{}, false
 	}
-	l := ls[0]
-	if c := Cwds(ctx, []int{l.PID}); c[l.PID] != "" {
-		l.Cwd = c[l.PID]
-	}
-	return l, true
+	return ls[0], true
 }
 
 // onPort is Sockets for one port, in the same order: by pid, which is also

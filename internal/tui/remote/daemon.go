@@ -1,9 +1,7 @@
 package remote
 
 import (
-	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,68 +13,17 @@ import (
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
-// restartWait is how long the terminal UI waits for the daemon to answer
-// again after an upgrade or a restart in place.
-const restartWait = 60 * time.Second
-
-// Restart verbs.
-const (
-	VerbUpgrade = "upgrade"
-	VerbRestart = "restart"
-)
-
-// restarting is an upgrade or a restart in place in progress: the
-// daemon's process and start time before it, to tell the new one.
-type restarting struct {
-	seq     int
-	verb    string
-	pid     int
-	started time.Time
-	version string
+// execDoneMsg is the end of a command the terminal UI suspended for.
+type execDoneMsg struct {
+	what string
+	err  error
 }
 
-type (
-	// sentMsg is the reply to POST /api/upgrade: none on success (the
-	// daemon drops the connection as it turns into the new one), an API
-	// error when the daemon keeps running, or old when it predates
-	// upgrades in place.
-	sentMsg struct {
-		seq int
-		err error
-		old bool
-	}
-	restartTimeoutMsg struct{ seq int }
-	// execDoneMsg is the end of a command the terminal UI suspended for.
-	execDoneMsg struct {
-		what string
-		err  error
-		// seq is the restart the command falls back for, 0 for none.
-		seq int
-	}
-)
-
-// UpgradeOff is why `:upgrade` does nothing: it replaces the daemon of
-// this computer with this binary, in place, only when that is newer.
-func UpgradeOff(env *ui.Env) string {
-	if why := daemonOff(env); why != "" {
-		return why
-	}
-	v := env.State.Daemon.Version
-	switch {
-	case app.Newer(v):
-		return fmt.Sprintf("runs %s, newer than this command (%s)", versionLabel(v), versionLabel(app.Version))
-	case !app.Older(v):
-		return "already runs this version (" + versionLabel(v) + ")"
-	}
-	return ""
-}
-
-// RestartOff is why `:restart-daemon` does nothing.
+// RestartOff is why `:restart-daemon` does nothing: it replaces the
+// daemon of this computer with this binary's, unless that would downgrade it.
 func RestartOff(env *ui.Env) string {
 	if why := daemonOff(env); why != "" {
 		return why
@@ -97,110 +44,10 @@ func daemonOff(env *ui.Env) string {
 	return ""
 }
 
-// confirmRestart asks before an upgrade or a restart in place.
-func (h *Host) confirmRestart(env *ui.Env, verb string) tea.Cmd {
-	v := versionLabel(env.State.Daemon.Version)
-	title, body, confirm := "Restart the daemon?",
-		"Restarts the daemon ("+v+") in place with this binary ("+versionLabel(app.Version)+"); servers keep running. "+
-			"A daemon too old to restart in place is stopped and started instead, which restarts its servers. The terminal UI reconnects on its own.",
-		"Restart"
-	if verb == VerbUpgrade {
-		title, body, confirm = "Upgrade the daemon?",
-			"Replaces the daemon ("+v+") in place with this binary ("+versionLabel(app.Version)+"); servers keep running. The terminal UI reconnects on its own.",
-			"Upgrade"
-	}
-	d := env.State.Daemon
-	return func() tea.Msg {
-		return ui.ConfirmMsg{Title: title, Body: body, Confirm: confirm, Yes: func() tea.Msg {
-			return beginMsg{verb: verb, pid: d.PID, started: d.StartedAt, version: d.Version}
-		}}
-	}
-}
-
-// beginMsg starts a confirmed upgrade or restart.
-type beginMsg struct {
-	verb    string
-	pid     int
-	started time.Time
-	version string
-}
-
-// begin asks the daemon to re-execute this binary in place, as
-// `daemon restart --in-place` does (internal/cli/daemoncmds.go
-// upgradeInPlace), and waits for the new daemon on the live stream.
-func (h *Host) begin(msg beginMsg) tea.Cmd {
-	h.seq++
-	h.restart = &restarting{seq: h.seq, verb: msg.verb, pid: msg.pid, started: msg.started, version: msg.version}
-	seq, c := h.seq, h.Local
-	send := func() tea.Msg {
-		exe, err := os.Executable()
-		if err != nil {
-			return sentMsg{seq: seq, err: err}
-		}
-		err = act.Request(c, http.MethodPost, "/api/upgrade", map[string]any{"exe": exe}, nil)
-		if errors.Is(err, client.ErrUnverified) {
-			return sentMsg{seq: seq, old: true}
-		}
-		if apiErr, ok := errors.AsType[*client.APIError](err); ok {
-			switch apiErr.Status {
-			case http.StatusNotFound, http.StatusNotImplemented, http.StatusUnauthorized:
-				return sentMsg{seq: seq, old: true}
-			}
-			return sentMsg{seq: seq, err: errors.New(apiErr.Msg)}
-		}
-		// A transport error is the usual answer: the connection dropped as
-		// the daemon turned into the new one.
-		return sentMsg{seq: seq}
-	}
-	timeout := tea.Tick(restartWait, func(time.Time) tea.Msg { return restartTimeoutMsg{seq: seq} })
-	return tea.Batch(send, timeout)
-}
-
-// Restarting is the top bar's word while an upgrade or a restart in
-// place runs, "" otherwise.
-func (h *Host) Restarting() string {
-	if h.restart == nil {
-		return ""
-	}
-	return "restarting, reconnecting"
-}
-
-// Observe sees a snapshot: once the daemon answers with another start
-// time than before the restart, the restart is over and a notice says
-// with what version.
-func (h *Host) Observe(st *server.State) tea.Cmd {
-	r := h.restart
-	if r == nil || st == nil || st.Daemon.StartedAt.Equal(r.started) {
-		return nil
-	}
-	h.restart = nil
-	d := st.Daemon
-	text := fmt.Sprintf("daemon restarted in place (pid %d) with %s; servers kept running", d.PID, versionLabel(d.Version))
-	switch {
-	case d.PID != r.pid:
-		text = fmt.Sprintf("daemon restarted (pid %d) with %s; servers that were running are being restored", d.PID, versionLabel(d.Version))
-	case r.verb == VerbUpgrade || d.Version != r.version:
-		text = fmt.Sprintf("daemon %s in place from %s to %s (pid %d); servers kept running", replacement(r.version, d.Version), versionLabel(r.version), versionLabel(d.Version), d.PID)
-	}
-	return ui.Notice(ui.LevelSuccess, text)
-}
-
-// replacement is what an in-place change from one version to another was.
-func replacement(from, to string) string {
-	if from == to {
-		return "replaced"
-	}
-	if to == app.Version {
-		return app.Replacement(from)
-	}
-	return "replaced"
-}
-
 // runCLI suspends the terminal UI and runs this binary with args in the
 // same config and state (the environment carries them), then waits for
-// enter so its output can be read. It ends with the program (ui.Process);
-// seq is the restart it falls back for, 0 for none.
-func runCLI(env *ui.Env, seq int, what string, args ...string) tea.Cmd {
+// enter so its output can be read. It ends with the program (ui.Process).
+func runCLI(env *ui.Env, what string, args ...string) tea.Cmd {
 	exe, err := os.Executable()
 	if err != nil {
 		return ui.Notice(ui.LevelError, what+": "+err.Error())
@@ -208,7 +55,7 @@ func runCLI(env *ui.Env, seq int, what string, args ...string) tea.Cmd {
 	script := `"$0" "$@"; status=$?; printf '\n[exit %s] Press enter to return to the terminal UI ' "$status"; read _; exit $status`
 	cmd := exec.Command("/bin/sh", append([]string{"-c", script, exe}, args...)...) //nolint:noctx // ui.Process hangs it up when the UI ends
 	return ui.Exec(&ui.Process{Ctx: env.ProgramContext(), Cmd: cmd}, func(err error) tea.Msg {
-		return execDoneMsg{what: what, err: err, seq: seq}
+		return execDoneMsg{what: what, err: err}
 	})
 }
 
@@ -224,7 +71,7 @@ func daemonLines(env *ui.Env, now time.Time) [][2]string {
 	switch {
 	case env.Session.Remote():
 	case app.Older(d.Version):
-		version += " (this command is " + versionLabel(app.Version) + "; :upgrade replaces it in place)"
+		version += " (this command is " + versionLabel(app.Version) + "; :restart-daemon replaces it)"
 	case app.Newer(d.Version):
 		version += " (newer than this command, " + versionLabel(app.Version) + ")"
 	}

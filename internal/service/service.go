@@ -227,20 +227,33 @@ func Journaled() bool {
 	return err == nil && state != "" && state != "inactive"
 }
 
-// Uninstall stops the service and removes its definition.
+// manage runs a service manager command; tests replace it, so no test
+// reaches the account's service manager.
+var manage = run
+
+// Uninstall stops the service and removes its definition. When the
+// service manager keeps the service (a failed `launchctl bootout`, or a
+// failed `systemctl disable --now` that leaves the unit enabled or
+// active) it fails and keeps the definition; a service that was not
+// loaded is removed.
 func Uninstall() error {
 	file := File()
 	switch runtime.GOOS {
 	case "darwin":
-		_ = exec.Command("launchctl", "bootout", launchdTarget()).Run()
+		if err := manage("launchctl", "bootout", launchdTarget()); err != nil && manage("launchctl", "print", launchdTarget()) == nil {
+			return fmt.Errorf("the login service is still loaded: %w", err)
+		}
 	case "linux":
-		_ = exec.Command("systemctl", "--user", "disable", "--now", Unit()).Run()
+		if err := manage("systemctl", "--user", "disable", "--now", Unit()); err != nil &&
+			(manage("systemctl", "--user", "is-enabled", "--quiet", Unit()) == nil || manage("systemctl", "--user", "is-active", "--quiet", Unit()) == nil) {
+			return fmt.Errorf("the login service is still enabled or running: %w", err)
+		}
 	}
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if runtime.GOOS == "linux" {
-		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
+		_ = manage("systemctl", "--user", "daemon-reload") // the unit file is gone; a stale cache only lists it
 	}
 	return nil
 }

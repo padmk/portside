@@ -65,7 +65,10 @@ func (e *env) paint(code, s string) string {
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
 }
 
-// cmdAttach connects the local terminal to a server's pseudo-terminal.
+// cmdAttach connects the local terminal to a server's pseudo-terminal: the
+// one of the run live now, until that run ends (the daemon ends the stream
+// after its last output and says why), Ctrl-] or a lost connection. A
+// server with no live run is refused; a new run needs a new attach.
 func cmdAttach(e *env, args []string) error {
 	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
 	names, err := parse(fs, args)
@@ -144,11 +147,41 @@ func cmdAttach(e *env, args []string) error {
 			send(server.TermMsg{T: "i", D: string(buf[:n])})
 		}
 	}()
+	return printSession(ctx, ws, name)
+}
+
+// printSession prints an attached terminal stream until it closes. The
+// scrollback waits for the run it belongs to: a server with no run shows
+// none of it and is refused.
+func printSession(ctx context.Context, ws *websocket.Conn, name string) error {
+	var scrollback []byte
+	bound := false
 	for {
-		_, data, err := ws.Read(ctx)
+		kind, data, err := ws.Read(ctx)
 		if err != nil {
+			return nil //nolint:nilerr // a closed stream (detach, a lost daemon) ends the session; the deferred line says so
+		}
+		if kind != websocket.MessageText {
+			if bound {
+				_, _ = os.Stdout.Write(data)
+			} else {
+				scrollback = append(scrollback, data...)
+			}
+			continue
+		}
+		var st server.TermStatus
+		if json.Unmarshal(data, &st) != nil {
+			continue
+		}
+		switch {
+		case st.T == "run" && st.D == "":
+			return fmt.Errorf("%s is not running", name)
+		case st.T == "run":
+			bound = true
+			_, _ = os.Stdout.Write(scrollback)
+		case st.T == "ended":
+			fmt.Fprintf(os.Stderr, "\r\n\x1b[2msession ended: %s\x1b[0m", st.D)
 			return nil
 		}
-		_, _ = os.Stdout.Write(data)
 	}
 }

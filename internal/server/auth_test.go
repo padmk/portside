@@ -103,36 +103,27 @@ func TestSessionCookieBoundToDashboardHost(t *testing.T) {
 	}
 }
 
-func TestDashboardHostRotatesOnColdStart(t *testing.T) {
+func TestDashboardHostRotatesOnStart(t *testing.T) {
 	state := t.TempDir()
-	first, err := LoadCredentials(state, "")
+	first, err := LoadCredentials(state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := LoadCredentials(state, "")
+	second, err := LoadCredentials(state)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second.Host == first.Host || !IsDashboardHost(second.Host) {
-		t.Errorf("cold start: host %q after %q, want a new dashboard host", second.Host, first.Host)
+		t.Errorf("restart: host %q after %q, want a new dashboard host", second.Host, first.Host)
 	}
 	if second.Token != first.Token {
 		t.Error("the token changed on a restart")
-	}
-	// An upgrade hands the host over.
-	upgraded, err := LoadCredentials(state, second.Host)
-	if err != nil || upgraded.Host != second.Host || upgraded.Token != first.Token {
-		t.Errorf("upgrade: %+v, %v; want host %q and the same token", upgraded, err, second.Host)
 	}
 	if b, err := os.ReadFile(DashboardHostPath(state)); err != nil || strings.TrimSpace(string(b)) != second.Host {
 		t.Errorf("dashboard-host file %q, %v", b, err)
 	}
 	if st, err := os.Stat(DashboardHostPath(state)); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("dashboard-host mode: %v, %v", st, err)
-	}
-	// Anything else handed over is no dashboard host.
-	if c, _ := LoadCredentials(state, "web.localhost"); c.Host == "web.localhost" || !IsDashboardHost(c.Host) {
-		t.Errorf("handed-over host %q kept", c.Host)
 	}
 }
 
@@ -163,6 +154,10 @@ func TestOldDashboardHostGetsHint(t *testing.T) {
 		case "/api/session":
 			if !strings.Contains(string(body), `"authenticated":false`) {
 				t.Errorf("session probe: %s", body)
+			}
+			// The dashboard stops asking: this host never signs in again.
+			if !strings.Contains(string(body), `"retired":true`) {
+				t.Errorf("session probe: %s, want the host named retired", body)
 			}
 		default:
 			if res.StatusCode != http.StatusUnauthorized {

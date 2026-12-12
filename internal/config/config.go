@@ -235,8 +235,11 @@ type Config struct {
 	Warnings []string
 }
 
-// Server returns the server with the given name.
+// Server returns the server with the given name; a nil Config has none.
 func (c *Config) Server(name string) (Server, bool) {
+	if c == nil {
+		return Server{}, false
+	}
 	for _, s := range c.Servers {
 		if s.Name == name {
 			return s, true

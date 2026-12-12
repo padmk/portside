@@ -65,7 +65,6 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/apps", s.getApps)
 	m.HandleFunc("PUT /api/apps", s.setApp)
 	m.HandleFunc("POST /api/shutdown", s.shutdown)
-	m.HandleFunc("POST /api/upgrade", s.upgrade)
 	m.HandleFunc("GET /api/agents", s.agents)
 	m.HandleFunc("POST /api/agents/apply", s.applyAgents)
 	s.containerRoutes(m)
@@ -145,6 +144,7 @@ type ConfigInfo struct {
 // snapshot is the state as r's client may see it.
 func (s *Server) snapshot(r *http.Request) State {
 	cfg := s.sup.Config()
+	rev, configErr := s.sup.ConfigRead() // one published pair, never torn
 	views := s.sup.Snapshot(s.opt.Port)
 	var paired []share.DeviceStatus
 	if !fromPeer(r) {
@@ -156,10 +156,10 @@ func (s *Server) snapshot(r *http.Request) State {
 			Path:        s.opt.ConfigPath,
 			PathDisplay: paths.ShortenHome(s.opt.ConfigPath),
 			Root:        paths.ShortenHome(cfg.Root),
-			Error:       s.configError(),
+			Error:       configErr,
 			Warnings:    s.warnings(cfg.Warnings),
 			StateDir:    paths.ShortenHome(s.opt.StateDir),
-			Revision:    s.configRevision(),
+			Revision:    rev,
 			Notify:      cfg.Notify,
 		},
 		Servers:      views,
@@ -292,6 +292,17 @@ type actionBody struct {
 	Timeout string `json:"timeout,omitempty"`
 }
 
+// targetKnown says a request of kind can name name: a start or restart a
+// configured server or copy, a stop any record the loop still holds, so a
+// removed server with a live run stops by name.
+func (s *Server) targetKnown(kind, name string) bool {
+	if kind == "stop" {
+		return s.sup.Known(name)
+	}
+	_, ok := s.sup.Lookup(name)
+	return ok
+}
+
 func (s *Server) action(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
@@ -300,7 +311,7 @@ func (s *Server) action(kind string) http.HandlerFunc {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
-		if _, ok := s.sup.Lookup(name); !ok {
+		if !s.targetKnown(kind, name) {
 			fail(w, http.StatusNotFound, fmt.Errorf("unknown server %q", name))
 			return
 		}
@@ -309,24 +320,18 @@ func (s *Server) action(kind string) http.HandlerFunc {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
-		opt := supervisor.StartOptions{Since: time.Now()}
 		switch kind {
 		case "start":
-			err = s.sup.Start(name, opt)
+			err = s.sup.Start(name, supervisor.StartOptions{})
 		case "stop":
-			err = s.stopServer(name) //nolint:contextcheck // a stop and the hooks it runs outlive the request
+			err = s.sup.Dismiss(name) //nolint:contextcheck // a stop and the hooks it runs outlive the request
 		case "restart":
-			err = s.sup.Restart(name, opt)
+			// With a timeout the restart answers for its fresh run once it
+			// is ready, within that one timeout.
+			err = s.sup.Restart(name, readyOptions(r, wait))
 		}
-		if err != nil {
-			fail(w, http.StatusBadRequest, err)
+		if s.failStart(w, name, err) {
 			return
-		}
-		if kind == "restart" && wait > 0 {
-			if err := s.sup.WaitReady(r.Context(), name, opt.Since, wait); err != nil {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "server": s.view(name)})
-				return
-			}
 		}
 		if v := s.view(name); v != nil {
 			writeJSON(w, http.StatusOK, v)
@@ -346,15 +351,43 @@ func (s *Server) view(name string) *supervisor.View {
 	return nil
 }
 
+// readyOptions are the options of a start or restart of request r that
+// waits for readiness within timeout; zero waits for no readiness.
+func readyOptions(r *http.Request, timeout time.Duration) supervisor.StartOptions {
+	if timeout <= 0 {
+		return supervisor.StartOptions{}
+	}
+	return supervisor.StartOptions{UntilReady: true, Timeout: timeout, Done: r.Context().Done()}
+}
+
+// failStart answers a start or restart that failed with err, and reports
+// whether it did: a run that did not become ready is a conflict that
+// carries the server's view, any other refusal a bad request.
+func (s *Server) failStart(w http.ResponseWriter, name string, err error) bool {
+	var notReady *supervisor.NotReadyError
+	switch {
+	case err == nil:
+		return false
+	case errors.As(err, &notReady):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "server": s.view(name)})
+	default:
+		fail(w, http.StatusBadRequest, err)
+	}
+	return true
+}
+
 type ensureBody struct {
 	Timeout string `json:"timeout"`
 	// Dir is the caller's checkout; another checkout of the same repository
 	// gets a temporary copy of the server.
 	Dir string `json:"dir,omitempty"`
-	// Wait only waits, after a start the caller made itself (`up --wait`):
-	// a task (oneshot) that already finished that run is not run again.
+	// Wait is refused: a start that waits sends its wait with it (a bulk
+	// request's wait).
 	Wait bool `json:"wait,omitempty"`
 }
+
+// errEnsureWait refuses an ensure that only waits.
+var errEnsureWait = errors.New("ensure no longer takes wait: start and wait in one request (`up --wait`, or a bulk request with wait)")
 
 // ensure starts a server if needed and waits until it is ready. Agents use
 // it to get a working URL without ever launching a duplicate.
@@ -365,8 +398,17 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
+	if body.Wait {
+		fail(w, http.StatusBadRequest, errEnsureWait)
+		return
+	}
+	timeout, err := requestTimeout(body.Timeout, supervisor.ReadyTimeout)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
 	if body.Dir != "" {
-		target, err := s.sup.ForCheckout(name, body.Dir)
+		target, err := s.sup.ForCheckout(name, body.Dir, time.Now().Add(timeout)) //nolint:contextcheck // bounded by deadline; a copy it adds outlives the request
 		if err != nil {
 			status := http.StatusBadRequest
 			if _, ok := s.sup.Config().Server(name); !ok {
@@ -377,29 +419,10 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 		}
 		name = target
 	}
-	timeout, err := requestTimeout(body.Timeout, supervisor.ReadyTimeout)
-	if err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
-	}
-	// A task is run again by every start, and the wait is for that run, or
-	// one already in progress; waiting only accepts the last one.
-	var since time.Time
-	if body.Wait {
-		if _, ok := s.sup.Lookup(name); !ok {
-			fail(w, http.StatusBadRequest, fmt.Errorf("unknown server %q", name))
-			return
-		}
-	} else {
-		since = time.Now()
-		if err := s.sup.Start(name, supervisor.StartOptions{Since: since}); err != nil { //nolint:contextcheck // a start and the hooks it runs outlive the request
-			fail(w, http.StatusBadRequest, err)
-			return
-		}
-	}
-	if err := s.sup.WaitReady(r.Context(), name, since, timeout); err != nil {
-		v := s.view(name)
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "server": v})
+	// A task runs again, or the run in progress answers; a ready server
+	// answers at once.
+	err = s.sup.Start(name, readyOptions(r, timeout)) //nolint:contextcheck // a start and the hooks it runs outlive the request
+	if s.failStart(w, name, err) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.view(name))
@@ -415,11 +438,21 @@ type bulkBody struct {
 	Servers []string `json:"servers"` // exact server names
 	Groups  []string `json:"groups"`  // group names, "" for the servers without one
 	All     bool     `json:"all"`
+	// Wait makes a start or restart answer each target once the run it
+	// admitted is ready, within Timeout (ReadyTimeout when empty).
+	Wait    bool   `json:"wait,omitempty"`
+	Timeout string `json:"timeout,omitempty"`
 }
 
 type bulkResult struct {
 	Name  string `json:"name"`
 	Error string `json:"error,omitempty"`
+	// Code and Retryable mark a busy target as fail marks a busy reply.
+	Code      string `json:"code,omitempty"`
+	Retryable bool   `json:"retryable,omitempty"`
+	// Server is a target's view once a request that waits answered it
+	// ready, so the caller shows its address without another request.
+	Server *supervisor.View `json:"server,omitempty"`
 }
 
 func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
@@ -438,7 +471,7 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var err error
-		if names, err = s.resolve(cfg, config.Targets{Names: body.Names, Servers: body.Servers}); err != nil {
+		if names, err = s.bulkNames(cfg, body); err != nil {
 			fail(w, http.StatusNotFound, err)
 			return
 		}
@@ -455,12 +488,19 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	opt := supervisor.StartOptions{}
+	if body.Wait {
+		timeout, err := requestTimeout(body.Timeout, supervisor.ReadyTimeout)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		opt = readyOptions(r, timeout)
+	}
 	res := make([]bulkResult, len(names))
 	for i, n := range names {
 		res[i].Name = n
 	}
-	// One request time for all, so servers depending on one task share its run.
-	opt := supervisor.StartOptions{Since: time.Now()}
 	parallel := func(fn func(string) error) {
 		var wg sync.WaitGroup
 		for i, n := range names {
@@ -468,7 +508,7 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 			go func(i int, n string) {
 				defer wg.Done()
 				if err := fn(n); err != nil && res[i].Error == "" {
-					res[i].Error = err.Error()
+					res[i].fail(err)
 				}
 			}(i, n)
 		}
@@ -476,24 +516,46 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 	}
 	switch body.Action {
 	case "start":
-		parallel(func(n string) error { return s.sup.Start(n, opt) })
+		for i, err := range s.sup.StartTogether(names, opt) { //nolint:contextcheck // the starts and the hooks they run outlive the request
+			if err != nil {
+				res[i].fail(err)
+			}
+		}
 	case "stop":
-		// Every member of the groups, also one the Stop has nothing else
-		// to do for (a blocked server whose port is being freed); the
-		// targets themselves through stopServer.
-		s.cancelKills(s.sup.GroupMembers(body.Groups)...)
-		parallel(s.stopServer)
+		// Each target as the batch decided it before any Stop of the
+		// batch was sent.
+		batch := s.sup.DecideStops(names)
+		parallel(func(n string) error { return s.sup.DismissDecided(n, batch) })
 	case "restart":
 		for i, err := range s.sup.RestartTogether(names, opt) { //nolint:contextcheck // the stops, starts and the hooks they run outlive the request, as with Stop and Start
 			if err != nil {
-				res[i].Error = err.Error()
+				res[i].fail(err)
 			}
 		}
 	default:
 		fail(w, http.StatusBadRequest, fmt.Errorf("unknown action %q", body.Action))
 		return
 	}
+	if body.Wait {
+		for i := range res {
+			if res[i].Error == "" {
+				res[i].Server = s.view(res[i].Name)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": res})
+}
+
+// fail sets the result's error: the result names its server, so a start
+// that did not become ready gives only its reason.
+func (r *bulkResult) fail(err error) {
+	r.Error = err.Error()
+	if notReady, ok := errors.AsType[*supervisor.NotReadyError](err); ok {
+		r.Error = notReady.Reason
+	}
+	if errors.Is(err, supervisor.ErrBusy) {
+		r.Code, r.Retryable = "busy", true
+	}
 }
 
 // resolve expands t like Config.Resolve, and also accepts temporary
@@ -518,6 +580,17 @@ func (s *Server) resolve(cfg *config.Config, t config.Targets) ([]string, error)
 		return nil, err
 	}
 	return append(names, temporary...), nil
+}
+
+// configuredServer says the config has a server named n.
+func configuredServer(cfg *config.Config, n string) bool {
+	_, ok := cfg.Server(n)
+	return ok
+}
+
+// configuredGroup says a configured server belongs to the group n.
+func configuredGroup(cfg *config.Config, n string) bool {
+	return slices.ContainsFunc(cfg.Servers, func(sv config.Server) bool { return sv.Group == n })
 }
 
 // iconTypes are the image formats served as project icons, by lowercase extension.
@@ -595,15 +668,10 @@ func (s *Server) listeners(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var out []ListenerView
-	list := ports.List(r.Context())
-	pids := make([]int, len(list))
-	for i, l := range list {
-		pids[i] = l.PID
-	}
-	// The start times name each process to the kill action (portkill.go).
-	starts := supervisor.ProcessStarts(r.Context(), pids)
+	list := ports.Sockets(r.Context())
+	// The tokens name each process to the kill action (portkill.go).
+	s.killSys.procs.Identify(r.Context(), list)
 	for _, l := range list {
-		l.Start = starts[l.PID]
 		v := ListenerView{Listener: l, CwdDisplay: paths.ShortenHome(l.Cwd), Server: byPort[l.Port]}
 		if supervisor.IsContainerRuntime(l.Command) {
 			v.Container = published[l.Port]
@@ -650,57 +718,38 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) freePort(w http.ResponseWriter, r *http.Request) {
-	temporary := s.sup.TemporaryPorts()
-	p := s.sup.Config().FreePort(func(p int) bool { return temporary(p) || ports.Listening(p) })
+	held := s.sup.HeldPorts()
+	p := s.sup.Config().FreePort(func(p int) bool { return held(p) || ports.Listening(p) })
 	writeJSON(w, http.StatusOK, map[string]int{"port": p})
 }
 
-// upgrade replaces the daemon's binary in place with the one at the
-// optional {"exe": path}, keeping servers running. On success the process
-// becomes the new daemon and this connection drops without a reply; a reply
-// means the old daemon still runs, and says why.
-func (s *Server) upgrade(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Exe string `json:"exe"`
-	}
-	if err := readJSON(r, &body); err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
-	}
-	if s.opt.Upgrade == nil {
-		fail(w, http.StatusNotImplemented, errors.New("this daemon cannot upgrade in place"))
-		return
-	}
-	// A kill action under way defers the upgrade; none begins during it.
-	release, err := s.kills.holdForUpgrade()
-	if err != nil {
-		fail(w, http.StatusConflict, err)
-		return
-	}
-	defer release()
-	if err := s.opt.Upgrade(body.Exe); err != nil {
-		fail(w, http.StatusConflict, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-// shutdown stops the daemon. The optional body {"restart": true} says a new
-// daemon follows; without it the stop is deliberate and stays in effect.
+// shutdown ends the daemon, which leaves its servers running (detach).
+// The optional body {"restart": true} says a new daemon follows; without
+// it the stop is deliberate and stays in effect: its marker is written
+// before the answer, so a crash right after the answer cannot bring the
+// daemon and its restores back. {"all": true} comes from a stop of
+// everything, which wrote its own marker and stops the servers once this
+// daemon released daemon.lock.
 func (s *Server) shutdown(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Restart bool `json:"restart"`
+		All     bool `json:"all"`
 	}
 	_ = readJSON(r, &body)
-	// Accepted from here on: no kill action signals after it, and no
-	// server starts, whichever route asked for it.
-	s.EndKills()
-	s.sup.RefuseStarts()
+	if !body.Restart && !body.All && s.opt.MarkStop != nil {
+		if err := s.opt.MarkStop(); err != nil {
+			fail(w, http.StatusInternalServerError, fmt.Errorf("the stop could not be recorded, so the daemon keeps running: %w", err))
+			return
+		}
+	}
+	// Accepted from here on: no server starts, whichever route asked for
+	// it.
+	s.sup.BeginShutdown() //nolint:contextcheck // what the refusal settles lives as long as the daemon, not this request
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	if s.opt.Shutdown != nil {
 		go func() {
 			time.Sleep(100 * time.Millisecond)
-			s.opt.Shutdown(body.Restart)
+			s.opt.Shutdown()
 		}()
 	}
 }
@@ -716,4 +765,42 @@ func requestTimeout(text string, def time.Duration) (time.Duration, error) {
 		return 0, errors.New("timeout must be a positive duration")
 	}
 	return d, nil
+}
+
+// bulkNames resolves the targets of a bulk request. A stop also takes a
+// name the config no longer has as a server while the loop still holds it,
+// in names (where it may also be a group, whose members stay targets) and in
+// servers.
+func (s *Server) bulkNames(cfg *config.Config, body bulkBody) ([]string, error) {
+	var names, servers, removed []string
+	stop := body.Action == "stop"
+	for _, n := range body.Names {
+		gone := stop && s.sup.Known(n) && !configuredServer(cfg, n)
+		if gone {
+			removed = append(removed, n)
+		}
+		if !gone || configuredGroup(cfg, n) {
+			names = append(names, n)
+		}
+	}
+	for _, n := range body.Servers {
+		if stop && s.sup.Known(n) && !configuredServer(cfg, n) {
+			removed = append(removed, n)
+			continue
+		}
+		servers = append(servers, n)
+	}
+	if len(names) == 0 && len(servers) == 0 {
+		return removed, nil
+	}
+	resolved, err := s.resolve(cfg, config.Targets{Names: names, Servers: servers})
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range removed {
+		if !slices.Contains(resolved, n) {
+			resolved = append(resolved, n)
+		}
+	}
+	return resolved, nil
 }

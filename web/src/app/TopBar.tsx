@@ -74,7 +74,7 @@ export function TopBar({ servers, docker, connection, remote, inDetail }: Props)
           </li>
         ))}
       </ul>
-      {connection !== 'open' && connection !== 'unauthorized' && (
+      {(connection === 'connecting' || connection === 'reconnecting') && (
         <span className="conn" role="status">
           <Lamp status="starting" decorative />
           {t(connection === 'connecting' ? 'top.connecting' : 'top.reconnecting')}

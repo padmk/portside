@@ -15,23 +15,29 @@ portside status [--json]                 list servers with state, port and usage
 portside check [name|group]... [--json]  exit 0 when every server that should run (or each
                                          one named) is ready, 1 when one is not, 2 when the
                                          daemon cannot tell
-portside up <name|group>... | --all      start, dependencies first; --wait waits until each
-                                         is ready and prints its URL (done for a task); a
+portside up <name|group>... | --all      start, dependencies first; --wait waits until the run
+                                         each start began is ready and prints its URL (done
+                                         for a task), or prints that run's first failure; a
                                          port another process holds blocks the server, and the
                                          error names that process and how to free the port
 portside down <name|group>... | --all    stop gracefully; removes temporary servers
+                                         (a stop whose state could not be saved prints a
+                                         warning that the server stopped, exit 1)
 portside restart <name|group>...         restart; --wait as for up
 portside ensure <name> [--json]          start if needed, wait until ready, print the URL
                                          (a task runs again and must exit with code 0);
-                                         --timeout 90s,
-                                         --dir <checkout> runs it from another git worktree
+                                         --timeout 90s (the whole request, also finding
+                                         the worktree), --dir <checkout> runs it from
+                                         another git worktree
 portside logs <name> [-n 200] [-f]       print or follow a server's or container's output;
                                          characters that reorder or hide text show as �,
                                          --raw keeps every byte and escape code;
                                          --grep <regexp> [-C N] searches it, -t adds times,
                                          --since 10m (or an RFC 3339 time) limits it,
+                                         omitting restored lines with unknown times,
                                          none of these three with -f or --raw
-portside attach <name>                   interactive terminal, Ctrl-] detaches
+portside attach <name>                   interactive terminal of the current run,
+                                         Ctrl-] detaches; ends with the run
 portside tui [--theme T] [--icons I]     the terminal UI: servers, logs, containers, ports
                                          and every action full screen; needs a terminal
                                          on stdin and stdout; --theme and --icons for
@@ -59,11 +65,17 @@ portside config [path|edit|check]        print the config's path (default), open
                                          so it may hold arguments), or validate it
 
 portside daemon                          run the daemon in the foreground
-portside daemon start|stop|status        start it in the background, stop it and its
-                                         servers, or show whether it runs (exit 3 if not)
-portside daemon restart [--in-place]   upgrade in place, else stop and start;
-                                         --in-place fails instead of restarting the servers;
-                                         a newer daemon is refused (no downgrades)
+portside daemon start|stop|status        start it in the background, stop it (servers
+                                         keep running), or show whether it runs (exit 3
+                                         if not)
+portside daemon stop --all               stop the daemon and every server any daemon
+                                         started; fails at its deadline listing what
+                                         is left (server, run, pids, command)
+portside daemon restart                  stop and start it with this binary; servers
+                                         keep running and the new daemon takes them
+                                         over; ends a `daemon stop`; a newer daemon is
+                                         refused (no downgrades), and so is one of 0.12
+                                         or earlier, which stops its servers when stopped
 portside daemon info [--no-start]        JSON for the macOS app; with --no-start exit 3
                                          when no daemon runs; exit 4 when none runs and
                                          the config does not load (a running daemon keeps
@@ -71,7 +83,10 @@ portside daemon info [--no-start]        JSON for the macOS app; with --no-start
 portside daemon logs [-n 100] [-f]       print or follow its log, from the user journal
                                          when systemd runs it
 portside service install|uninstall|status
-                                         start the daemon at login (launchd, systemd)
+                                         start the daemon at login (launchd, systemd);
+                                         uninstall also stops the daemon and every
+                                         server, then removes the run directories; the
+                                         lock file stays
 portside share [on|off]                  show or switch sharing with your paired devices
                                          on Tailscale; on prints a pairing code
 portside share code|devices|revoke <device>
@@ -101,7 +116,9 @@ portside setup --print-mcp | --print-prompt
 portside skill install [--force] | print install the agent skill for Claude Code and Codex
                                          (--force replaces a file it did not write), or
                                          print it
-portside doctor [--fix]                  check the setup; --fix connects coding agents
+portside doctor [--fix]                  check the setup and list runs it cannot tie
+                                         to a server, with what to do by hand; --fix
+                                         connects coding agents
 portside version                         print the version (also --version)
 ```
 
@@ -119,7 +136,7 @@ Under WSL the browser runs on Windows and reaches the daemon through the WSL net
 
 ## Stopping and readiness
 
-`down` refuses to run without a name or `--all`. Stopping a server also cancels a pending automatic restart, which `status --json` shows as `restartPending`. Starting a server that is still stopping (`ensure` or `up` right after `down`), or one that has just exited while its last output is still being read, starts it again once it and every process it started have exited, unless another stop follows.
+`down` refuses to run without a name or `--all`. Stopping a server also cancels a pending automatic restart, which `status --json` shows as `restartPending`. Starting or restarting a server that is still stopping (`ensure` or `up` right after `down`), restarting or being renamed is refused at once with `busy, try again in a moment`, and so is a start of a server that depends on it; the request changes nothing, so repeat it once the stop has finished. A server you stopped stays stopped once the stop finished: `up`, `ensure` or `restart` of a server that depends on it starts it for that request, but a file watch, a config change or rename, a schedule, an automatic restart or the daemon's restore of a dependent does not, and the dependent's row shows the reason (`dependency db did not become ready: db: stopped`). Starting a server that has just exited on its own while its last output is still being read starts it again once its processes are gone.
 
 A server that is still starting after 10 seconds reports the port or health check it is waiting for. When its process tree listens on another port, `listenPorts` and the status note name that port.
 

@@ -5,8 +5,7 @@
 // On Linux XDG_CONFIG_HOME and XDG_STATE_HOME move them. On macOS they do not:
 // the menu bar app and launchd never see a shell's XDG variables, so honoring
 // them there would give the CLI another config, state directory, token and
-// lock than the app. Earlier versions did honor them on macOS; MoveLegacy
-// moves what they left there.
+// lock than the app.
 package paths
 
 import (

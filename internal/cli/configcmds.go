@@ -15,7 +15,7 @@ import (
 	"github.com/padmk/portside/internal/editor"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/shellenv"
 )
 
 // ensureConfig creates the starter config when it does not exist yet.
@@ -148,7 +148,7 @@ func cmdScan(e *env, args []string) error {
 	has := func(name string) bool {
 		ok, seen := installed[name]
 		if !seen {
-			ok = supervisor.ServerLookPath(name, cfg.PathPrepend) != ""
+			ok = shellenv.ServerLookPath(name, cfg.PathPrepend) != ""
 			installed[name] = ok
 		}
 		return ok

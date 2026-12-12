@@ -27,24 +27,50 @@ import (
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/service"
 	"github.com/padmk/portside/internal/signing"
+	"github.com/padmk/portside/internal/stopmark"
 )
 
-// Client is an HTTP client bound to the daemon's port.
+// Client is an HTTP client bound to the daemon's port. It is safe for
+// concurrent use: the daemon's address, which follows a daemon that moved
+// to another port, and the epoch it proved change together under one lock.
 type Client struct {
-	Port int
-	Base string
 	http *http.Client
 	// peer is the DNS name of the connected computer that API requests go
 	// to, through this daemon; empty for this computer.
 	peer string
-	// proved holds the epoch the daemon last proved, shared by the copies
+	// at is the daemon's address and proven epoch, shared by the copies
 	// On makes.
-	proved *proved
+	at *address
 }
 
-type proved struct {
+// address is where the daemon answers and the epoch it last proved there.
+type address struct {
 	mu    sync.Mutex
+	port  int
+	base  string
 	epoch string
+}
+
+// Port returns the daemon's port.
+func (c *Client) Port() int {
+	c.at.mu.Lock()
+	defer c.at.mu.Unlock()
+	return c.at.port
+}
+
+// Base returns the daemon's base URL, such as http://127.0.0.1:7878.
+func (c *Client) Base() string {
+	c.at.mu.Lock()
+	defer c.at.mu.Unlock()
+	return c.at.base
+}
+
+// moveTo points the client at host and port and forgets the proven epoch,
+// which belongs to the old address.
+func (c *Client) moveTo(host string, port int) {
+	c.at.mu.Lock()
+	c.at.port, c.at.base, c.at.epoch = port, "http://"+net.JoinHostPort(host, strconv.Itoa(port)), ""
+	c.at.mu.Unlock()
 }
 
 // Path returns where the daemon serves an API path: the path itself, or
@@ -58,7 +84,7 @@ func (c *Client) Path(p string) string {
 
 // WebSocketURL returns the ws:// URL of an API path, routed as Path does.
 func (c *Client) WebSocketURL(p string) string {
-	return "ws://127.0.0.1:" + strconv.Itoa(c.Port) + c.Path(p)
+	return "ws://127.0.0.1:" + strconv.Itoa(c.Port()) + c.Path(p)
 }
 
 // Connection is this daemon's connection to another computer, as
@@ -165,26 +191,30 @@ var ErrUnverified = errors.New("cannot prove it is this account's daemon")
 
 // Unverified is the error for a daemon that did not prove itself.
 func (c *Client) Unverified() error {
-	return fmt.Errorf("refusing to talk to port %d: what answers there %w (another program holds the port, or a daemon from before verified requests runs; `%s daemon restart` replaces an old daemon)", c.Port, ErrUnverified, app.ID)
+	return fmt.Errorf("refusing to talk to port %d: what answers there %w (another program holds the port, or a daemon from before verified requests runs; `%s daemon restart` replaces an old daemon)", c.Port(), ErrUnverified, app.ID)
 }
 
 // refused is the message for a request refused without a proof: the
 // daemon's own refusals of a signature carry none, and neither does a
 // reply from a program that is not the daemon.
 func (c *Client) refused() string {
-	return fmt.Sprintf("the daemon on port %d refused this request's signature (`%s daemon restart` starts it afresh)", c.Port, app.ID)
+	return fmt.Sprintf("the daemon on port %d refused this request's signature (`%s daemon restart` starts it afresh)", c.Port(), app.ID)
 }
 
 func (c *Client) epoch() string {
-	c.proved.mu.Lock()
-	defer c.proved.mu.Unlock()
-	return c.proved.epoch
+	c.at.mu.Lock()
+	defer c.at.mu.Unlock()
+	return c.at.epoch
 }
 
-func (c *Client) setEpoch(e string) {
-	c.proved.mu.Lock()
-	c.proved.epoch = e
-	c.proved.mu.Unlock()
+// setEpoch records e as proven by the daemon at base; a client that moved
+// since keeps what it knows of its new address.
+func (c *Client) setEpoch(base, e string) {
+	c.at.mu.Lock()
+	if c.at.base == base {
+		c.at.epoch = e
+	}
+	c.at.mu.Unlock()
 }
 
 // Ping asks this computer's daemon (also for a client made by On) for its
@@ -195,7 +225,8 @@ func (c *Client) Ping(ctx context.Context) (Health, error) {
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	var h Health
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+"/api/health", nil)
+	base := c.Base()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/health", nil)
 	if err != nil {
 		return h, err
 	}
@@ -213,15 +244,15 @@ func (c *Client) Ping(ctx context.Context) (Health, error) {
 		return h, &APIError{Status: resp.StatusCode, Msg: fmt.Sprintf("GET /api/health: %s", resp.Status), Body: data}
 	}
 	if err := json.Unmarshal(data, &h); err != nil || h.App != app.ID {
-		return h, fmt.Errorf("port %d is used by another program, not %s", c.Port, app.Name)
+		return h, fmt.Errorf("port %d is used by another program, not %s", c.Port(), app.Name)
 	}
 	epoch, ok := signing.ProvenReply(c.Token(), challenge, resp.Header, resp.StatusCode, data)
 	if !ok {
-		c.setEpoch("")
+		c.setEpoch(base, "")
 		return h, nil
 	}
 	h.Verified = true
-	c.setEpoch(epoch)
+	c.setEpoch(base, epoch)
 	return h, nil
 }
 
@@ -246,7 +277,7 @@ func (c *Client) proven(ctx context.Context) (string, error) {
 // for epoch, and reports whether it proved a new epoch (it restarted), so
 // the request is worth sending again.
 func (c *Client) renewed(ctx context.Context, epoch string) bool {
-	c.setEpoch("")
+	c.setEpoch(c.Base(), "")
 	h, err := c.Ping(ctx)
 	return err == nil && h.Verified && c.epoch() != epoch
 }
@@ -282,7 +313,7 @@ func (c *Client) DialWebSocket(ctx context.Context, p string) (*websocket.Conn, 
 		}
 		if _, ok := signing.Proven(c.Token(), challenge, resp.Header); !ok {
 			ws.CloseNow()
-			c.setEpoch("")
+			c.setEpoch(c.Base(), "")
 			return nil, c.Unverified()
 		}
 		return ws, nil
@@ -308,31 +339,59 @@ func New(port int) *Client { return NewAt("127.0.0.1", port) }
 // NewAt returns a client for the daemon on port at the loopback address
 // host, such as "::1" for a check of the daemon's IPv6 listener.
 func NewAt(host string, port int) *Client {
-	return &Client{
-		Port: port,
-		Base: "http://" + net.JoinHostPort(host, strconv.Itoa(port)),
+	c := &Client{
 		// A redirect is the reply to check, never followed: following it
 		// would send the request, signed and with its body, to wherever an
 		// unproven listener points before its reply is checked.
-		http:   &http.Client{Timeout: 0, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		proved: &proved{},
+		http: &http.Client{Timeout: 0, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		at:   &address{},
 	}
+	c.moveTo(host, port)
+	return c
 }
 
-// APIError is an error response from the daemon.
+// APIError is an error response from the daemon. Retryable marks a
+// refusal the same request may get past when repeated in a moment.
 type APIError struct {
-	Status int
-	Msg    string
-	Code   string
-	Body   json.RawMessage
+	Status    int
+	Msg       string
+	Code      string
+	Retryable bool
+	Body      json.RawMessage
 }
 
 func (e *APIError) Error() string { return e.Msg }
 
+// IsBusy reports whether err is the daemon's busy refusal: the server or
+// the daemon is in the middle of another change, and the request may be
+// sent again in a moment.
+func IsBusy(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Code == "busy" && e.Retryable
+}
+
+// AnswerGrace is how long past a waiting request's own timeout its caller
+// waits for the daemon's answer, which says how far the wait got.
+const AnswerGrace = 5 * time.Second
+
+// Waiting is ctx bounded for a request that asks the daemon to wait up to
+// timeout (a start until ready): the request's deadline is that wait and
+// AnswerGrace.
+func Waiting(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, timeout+AnswerGrace)
+}
+
+// retriedWait bounds a request sent again, after a refused connection or a
+// refused epoch, whose caller gave no deadline: the daemon that answers
+// now restarted moments ago and may stall. Callers that wait longer on
+// purpose (a start until ready) give their own deadline.
+var retriedWait = 3 * time.Minute
+
 // Do sends a signed request with an optional JSON body and decodes a JSON
 // response into out. The daemon must have proved itself first, and its
 // reply must carry a proof as well; a request refused for an old epoch is
-// sent again once after a new handshake.
+// sent again once after a new handshake. A request sent again carries a
+// deadline: ctx's, or retriedWait.
 func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
 	var payload []byte
 	if body != nil {
@@ -341,12 +400,25 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 			return err
 		}
 	}
-	for retried := false; ; retried = true {
-		epoch, err := c.proven(ctx)
+	reqCtx, cancel := ctx, context.CancelFunc(func() {})
+	defer func() { cancel() }()
+	again := func() {
+		if _, ok := reqCtx.Deadline(); !ok {
+			reqCtx, cancel = context.WithTimeout(ctx, retriedWait)
+		}
+	}
+	var restart time.Time // the deadline of the wait for a restarting daemon
+	for retried := false; ; {
+		epoch, err := c.proven(reqCtx)
 		if err != nil {
+			if c.awaitRestart(reqCtx, err, &restart) {
+				again()
+				continue
+			}
 			return err
 		}
-		req, err := http.NewRequestWithContext(ctx, method, c.Base+c.Path(path), bytes.NewReader(payload))
+		base := c.Base()
+		req, err := http.NewRequestWithContext(reqCtx, method, base+c.Path(path), bytes.NewReader(payload))
 		if err != nil {
 			return err
 		}
@@ -356,6 +428,10 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 		challenge := c.signed(req.Header, method, req.URL.RequestURI(), payload, epoch)
 		resp, err := c.http.Do(req)
 		if err != nil {
+			if c.awaitRestart(reqCtx, err, &restart) {
+				again()
+				continue
+			}
 			return err
 		}
 		data, err := io.ReadAll(resp.Body)
@@ -364,21 +440,90 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 			return err
 		}
 		if _, ok := signing.ProvenReply(c.Token(), challenge, resp.Header, resp.StatusCode, data); !ok && resp.StatusCode == http.StatusUnauthorized {
-			if !retried && c.renewed(ctx, epoch) {
+			if !retried && c.renewed(reqCtx, epoch) {
+				retried = true
+				again()
 				continue
 			}
 			// Whatever answered did not prove itself, so its words are not shown.
 			return &APIError{Status: resp.StatusCode, Msg: c.refused()}
 		} else if !ok {
-			c.setEpoch("")
+			c.setEpoch(base, "")
 			return c.Unverified()
 		}
 		err = decodeReply(resp, data, method, path, out)
 		if c.peer == "" {
-			err = c.explainMissingRoute(ctx, err)
+			err = c.explainMissingRoute(reqCtx, err)
 		}
 		return err
 	}
+}
+
+// restartWait bounds how long a request waits for this computer's daemon
+// while it holds the state lock and its port refuses connections: it
+// restarts, or still starts. The port is closed for that gap.
+const restartWait = 10 * time.Second
+
+// awaitRestart reports whether a request that failed with err is tried
+// again: the connection to this computer's daemon was refused while a
+// daemon holds the state lock, and the wait, whose deadline the first
+// refusal sets in *deadline, has time left. It pauses before it reports
+// true, and follows the port the daemon records.
+func (c *Client) awaitRestart(ctx context.Context, err error, deadline *time.Time) bool {
+	if c.peer != "" || !errors.Is(err, syscall.ECONNREFUSED) || !DaemonRunning() {
+		return false
+	}
+	if deadline.IsZero() {
+		*deadline = time.Now().Add(restartWait)
+	}
+	left := time.Until(*deadline)
+	if left <= 0 {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(min(200*time.Millisecond, left)):
+	}
+	c.follow()
+	return true
+}
+
+// handoverWait bounds how long a refused connection is tried again while no
+// daemon holds the state lock: a restart leaves a gap between the old
+// daemon's exit and the new one taking the lock (0.12 s observed with
+// `daemon restart` on macOS), after which awaitRestart takes over.
+const handoverWait = time.Second
+
+// retryWaits are the deadlines of one call's waits for a restarting
+// daemon, each set by the first refusal it covers.
+type retryWaits struct{ restart, handover time.Time }
+
+// awaitDaemon is awaitRestart that also bridges the handover between two
+// daemons, when no daemon holds the lock, for up to handoverWait. Running
+// uses it, so a read-only caller does not take that gap for a missing
+// daemon; requests and Ensure fail or start a daemon at once.
+func (c *Client) awaitDaemon(ctx context.Context, err error, w *retryWaits) bool {
+	if c.awaitRestart(ctx, err, &w.restart) {
+		return true
+	}
+	if c.peer != "" || !errors.Is(err, syscall.ECONNREFUSED) || DaemonRunning() {
+		return false
+	}
+	if w.handover.IsZero() {
+		w.handover = time.Now().Add(handoverWait)
+	}
+	left := time.Until(w.handover)
+	if left <= 0 {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(min(100*time.Millisecond, left)):
+	}
+	c.follow()
+	return true
 }
 
 // explainMissingRoute turns the daemon's answer for a route it does not
@@ -400,14 +545,15 @@ func (c *Client) explainMissingRoute(ctx context.Context, err error) error {
 func decodeReply(resp *http.Response, data []byte, method, path string, out any) error {
 	if resp.StatusCode >= 400 {
 		var e struct {
-			Error string `json:"error"`
-			Code  string `json:"code"`
+			Error     string `json:"error"`
+			Code      string `json:"code"`
+			Retryable bool   `json:"retryable"`
 		}
 		_ = json.Unmarshal(data, &e)
 		if e.Error == "" {
 			e.Error = fmt.Sprintf("%s %s: %s", method, path, resp.Status)
 		}
-		return &APIError{Status: resp.StatusCode, Msg: e.Error, Code: e.Code, Body: data}
+		return &APIError{Status: resp.StatusCode, Msg: e.Error, Code: e.Code, Retryable: e.Retryable, Body: data}
 	}
 	if out == nil {
 		return nil
@@ -483,31 +629,39 @@ func DaemonRunning() bool {
 // from its own: a daemon whose default port was taken listens on another.
 func (c *Client) follow() {
 	p := LivePort()
-	if p <= 0 || p == c.Port {
+	if p <= 0 {
+		return
+	}
+	c.at.mu.Lock()
+	defer c.at.mu.Unlock()
+	if p == c.at.port {
 		return
 	}
 	host := "127.0.0.1"
-	if u, err := url.Parse(c.Base); err == nil && u.Hostname() != "" {
+	if u, err := url.Parse(c.at.base); err == nil && u.Hostname() != "" {
 		host = u.Hostname()
 	}
-	c.Port = p
-	c.Base = "http://" + net.JoinHostPort(host, strconv.Itoa(p))
-	c.setEpoch("")
+	c.at.port, c.at.base, c.at.epoch = p, "http://"+net.JoinHostPort(host, strconv.Itoa(p)), ""
 }
 
 // Running makes sure a daemon that already runs answers and proves itself,
-// and never starts one. It follows the port a running daemon recorded. It
-// returns an error wrapping ErrNotRunning when nothing listens.
+// and never starts one. It follows the port a running daemon recorded, and
+// a refused connection while a daemon restarts or hands over is tried
+// again within bounded waits (awaitDaemon). It returns an error
+// wrapping ErrNotRunning when nothing listens.
 func (c *Client) Running(ctx context.Context) (Health, error) {
 	h, err := c.Ping(ctx)
-	if err != nil && LivePort() > 0 && LivePort() != c.Port {
+	for waits := (retryWaits{}); err != nil && c.awaitDaemon(ctx, err, &waits); {
+		h, err = c.Ping(ctx)
+	}
+	if err != nil && LivePort() > 0 && LivePort() != c.Port() {
 		c.follow()
 		h, err = c.Ping(ctx)
 	}
 	var opErr *net.OpError
 	switch {
 	case err != nil && errors.As(err, &opErr) && opErr.Op == "dial":
-		return h, fmt.Errorf("no daemon answers on port %d: %w", c.Port, ErrNotRunning)
+		return h, fmt.Errorf("no daemon answers on port %d: %w", c.Port(), ErrNotRunning)
 	case err != nil:
 		return h, err
 	case !h.Verified:
@@ -526,6 +680,11 @@ func (c *Client) Running(ctx context.Context) (Health, error) {
 // daemon with another state directory), and says which one.
 func (c *Client) Ensure(ctx context.Context) (Health, error) {
 	h, err := c.Ping(ctx)
+	// A daemon that restarts holds the lock while its port is closed: it is
+	// waited for, not started again.
+	for restart := (time.Time{}); err != nil && c.awaitRestart(ctx, err, &restart); {
+		h, err = c.Ping(ctx)
+	}
 	if err == nil && h.Verified {
 		return h, nil
 	}
@@ -541,18 +700,18 @@ func (c *Client) Ensure(ctx context.Context) (Health, error) {
 		}
 		// This product of this account, such as a daemon with another state
 		// directory, keeps its port: a daemon started now would refuse it.
-		if ph := PortHolder(ctx, c.Port); ph.Own {
-			return h, errors.New(ph.Refusal(c.Port))
+		if ph := PortHolder(ctx, c.Port()); ph.Own {
+			return h, errors.New(ph.Refusal(c.Port()))
 		}
 		held = err
 	}
 	if Sandboxed() {
 		if held != nil {
-			return h, fmt.Errorf("%w; %w", held, sandboxedError(c.Port))
+			return h, fmt.Errorf("%w; %w", held, sandboxedError(c.Port()))
 		}
-		return h, sandboxedError(c.Port)
+		return h, sandboxedError(c.Port())
 	}
-	exited, err := startDaemon()
+	exited, err := launchDaemon()
 	if err != nil {
 		return h, fmt.Errorf("starting daemon: %w", err)
 	}
@@ -562,7 +721,12 @@ func (c *Client) Ensure(ctx context.Context) (Health, error) {
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			// The daemon may still come up; the caller no longer waits.
+			return h, fmt.Errorf("waiting for the daemon to start: %w", ctx.Err())
+		case <-time.After(150 * time.Millisecond):
+		}
 		c.follow()
 		if h, err = c.Ping(ctx); err == nil {
 			if h.Verified {
@@ -588,11 +752,20 @@ func (c *Client) Ensure(ctx context.Context) (Health, error) {
 	return h, failed
 }
 
+// launchDaemon is startDaemon; tests replace it, so no test starts a
+// daemon process from the test binary.
+var launchDaemon = startDaemon
+
 // startDaemon starts a daemon for the current settings: through the login
 // service when it runs that daemon, else as a detached child process. The
 // channel delivers the child's exit (nil for a clean exit); it is nil when
 // the service started the daemon.
 func startDaemon() (<-chan error, error) {
+	// An explicit start ends a deliberate stop: a daemon that finds the stop
+	// marker exits at once. A stop of everything under way is not undone.
+	if err := stopmark.ClearForStart(); err != nil {
+		return nil, err
+	}
 	if service.Owns(paths.ConfigFile()) && service.Start() == nil {
 		return nil, nil
 	}

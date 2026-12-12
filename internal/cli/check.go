@@ -129,7 +129,7 @@ func (e *env) checkState() (*server.State, error) {
 	if _, err := c.Running(e.ctx); err != nil {
 		if errors.Is(err, client.ErrNotRunning) {
 			if client.DaemonRunning() {
-				return nil, fmt.Errorf("the daemon runs, but this process cannot reach it on port %d", c.Port)
+				return nil, fmt.Errorf("the daemon runs, but this process cannot reach it on port %d", c.Port())
 			}
 			return nil, fmt.Errorf("the daemon is not running (`%s daemon start` starts it)", app.ID)
 		}

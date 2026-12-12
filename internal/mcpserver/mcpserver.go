@@ -70,6 +70,12 @@ func framed(text, output string) string {
 	return text + "\n" + untrustedNote + "\n" + strings.TrimRight(output, "\n")
 }
 
+// busyResult answers a request the daemon refused as busy: an error result
+// with the daemon's text, which agents tell by code BUSY and retry.
+func busyResult(err error) (*mcp.CallToolResult, Server, error) {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, Server{Code: "BUSY", Retryable: true}, nil
+}
+
 // startFailure is a failed start or restart: the daemon's message on the
 // first line, then the server's last output lines when it ended.
 func startFailure(err error) error {
@@ -138,7 +144,7 @@ func (t *tools) ready(ctx context.Context) error {
 	_, err := t.c.Running(ctx)
 	if errors.Is(err, client.ErrNotRunning) {
 		if client.DaemonRunning() {
-			return fmt.Errorf("%s runs, but this process cannot reach it on port %d (a sandbox may block local connections)", app.Name, t.c.Port)
+			return fmt.Errorf("%s runs, but this process cannot reach it on port %d (a sandbox may block local connections)", app.Name, t.c.Port())
 		}
 		return fmt.Errorf("%s is not running; ask the user to start it (open the %s app or run `%s daemon start`)", app.Name, app.Name, app.ID)
 	}
@@ -222,6 +228,8 @@ type Server struct {
 	Temporary  bool        `json:"temporary,omitempty" jsonschema:"a copy of the configured server origin running in another checkout; removed when stopped or when the checkout is deleted"`
 	Origin     string      `json:"origin,omitempty" jsonschema:"the configured server a temporary server copies"`
 	Worktree   string      `json:"worktree,omitempty" jsonschema:"the checkout a temporary server runs in"`
+	Code       string      `json:"code,omitempty" jsonschema:"BUSY when the request was refused because the server or the daemon is in the middle of another change"`
+	Retryable  bool        `json:"retryable,omitempty" jsonschema:"set with code: the same call may succeed when repeated in a moment"`
 }
 
 // Container is the compact view of a container returned to agents.
@@ -390,7 +398,7 @@ func (t *tools) list(ctx context.Context, _ *mcp.CallToolRequest, in listIn) (*m
 	}
 	// The dashboard is served on its own host and shows the connected
 	// computer too.
-	out := listOut{Dashboard: client.DashboardURL(t.c.Port), Servers: []Server{}, Docker: engine(st.Docker), Computer: g.computer()}
+	out := listOut{Dashboard: client.DashboardURL(t.c.Port()), Servers: []Server{}, Docker: engine(st.Docker), Computer: g.computer()}
 	var scoped map[string]bool
 	if !t.scope.all() {
 		scoped = t.scope.servers(st.Servers)
@@ -455,23 +463,40 @@ type ensureServerIn struct {
 }
 
 func (t *tools) ensure(ctx context.Context, _ *mcp.CallToolRequest, in ensureServerIn) (*mcp.CallToolResult, Server, error) {
+	timeout := supervisor.ReadyTimeout
+	if in.Timeout != "" {
+		d, err := time.ParseDuration(in.Timeout)
+		if err != nil || d <= 0 {
+			return nil, Server{}, errors.New("timeout must be a positive duration, such as 90s")
+		}
+		timeout = d
+	}
+	// One deadline covers the daemon check, the state reads, the
+	// checkout's resolution, the start and its wait, with time for the
+	// daemon's answer at the end of its wait.
+	wctx, cancel := client.Waiting(ctx, timeout)
+	defer cancel()
+	s, err := t.ensureBy(wctx, in, timeout)
+	switch {
+	case client.IsBusy(err):
+		return busyResult(err)
+	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+		err = fmt.Errorf("%s: not ready after %s: the daemon did not answer in time (%w)", in.Name, timeout, err)
+	}
+	return nil, s, err
+}
+
+// ensureBy is ensure within ctx; the daemon waits up to timeout for readiness.
+func (t *tools) ensureBy(ctx context.Context, in ensureServerIn, timeout time.Duration) (Server, error) {
 	g, err := t.on(ctx, in.Computer)
 	if err != nil {
-		return nil, Server{}, err
+		return Server{}, err
 	}
 	if in.Dir != "" && !t.scope.holds(in.Dir) {
-		return nil, Server{}, fmt.Errorf("dir %s is outside the directories these tools are limited to", in.Dir)
+		return Server{}, fmt.Errorf("dir %s is outside the directories these tools are limited to", in.Dir)
 	}
 	if err := t.checkStart(ctx, g, in.Name, in.Dir == ""); err != nil {
-		return nil, Server{}, err
-	}
-	timeout := cmp.Or(in.Timeout, supervisor.ReadyTimeout.String())
-	body := map[string]string{"timeout": timeout}
-	if in.Dir != "" {
-		body["dir"] = in.Dir
-		if g.cn == nil {
-			body["dir"] = canonical(in.Dir)
-		}
+		return Server{}, err
 	}
 	running := map[string]bool{}
 	if st, err := g.state(ctx); err == nil {
@@ -479,21 +504,28 @@ func (t *tools) ensure(ctx context.Context, _ *mcp.CallToolRequest, in ensureSer
 			running[v.Name] = v.Status == supervisor.Running
 		}
 	}
+	body := map[string]string{"timeout": timeout.String()}
+	if in.Dir != "" {
+		body["dir"] = in.Dir
+		if g.cn == nil {
+			body["dir"] = canonical(in.Dir)
+		}
+	}
 	var v supervisor.View
 	if err := g.c.Do(ctx, http.MethodPost, "/api/servers/"+url.PathEscape(in.Name)+"/ensure", body, &v); err != nil {
-		// A refused dir has nothing in the logs to read.
+		// A refused dir and a busy refusal have nothing in the logs to read.
 		var apiErr *client.APIError
-		if in.Dir != "" && errors.As(err, &apiErr) && apiErr.Status != http.StatusConflict {
-			return nil, Server{}, err
+		if client.IsBusy(err) || in.Dir != "" && errors.As(err, &apiErr) && apiErr.Status != http.StatusConflict {
+			return Server{}, err
 		}
-		return nil, Server{}, startFailure(err)
+		return Server{}, startFailure(err)
 	}
 	s := t.withContainers(ctx, g, g.server(v))
 	s.Outcome = "started"
 	if running[v.Name] {
 		s.Outcome = "reused"
 	}
-	return nil, s, nil
+	return s, nil
 }
 
 func (t *tools) action(ctx context.Context, in nameIn, action string) (Server, error) {
@@ -520,8 +552,17 @@ func (t *tools) restart(ctx context.Context, _ *mcp.CallToolRequest, in ensureIn
 		return nil, Server{}, err
 	}
 	timeout := cmp.Or(in.Timeout, supervisor.ReadyTimeout.String())
+	wait := supervisor.ReadyTimeout
+	if d, err := time.ParseDuration(timeout); err == nil && d > 0 {
+		wait = d
+	}
+	wctx, cancel := client.Waiting(ctx, wait)
+	defer cancel()
 	var v supervisor.View
-	if err := g.c.Do(ctx, http.MethodPost, "/api/servers/"+url.PathEscape(in.Name)+"/restart", map[string]string{"timeout": timeout}, &v); err != nil {
+	if err := g.c.Do(wctx, http.MethodPost, "/api/servers/"+url.PathEscape(in.Name)+"/restart", map[string]string{"timeout": timeout}, &v); err != nil {
+		if client.IsBusy(err) {
+			return busyResult(err)
+		}
 		return nil, Server{}, startFailure(err)
 	}
 	s := t.withContainers(ctx, g, g.server(v))
@@ -531,6 +572,9 @@ func (t *tools) restart(ctx context.Context, _ *mcp.CallToolRequest, in ensureIn
 
 func (t *tools) stop(ctx context.Context, _ *mcp.CallToolRequest, in nameIn) (*mcp.CallToolResult, Server, error) {
 	s, err := t.action(ctx, in, "stop")
+	if client.IsBusy(err) {
+		return busyResult(err)
+	}
 	return nil, s, err
 }
 

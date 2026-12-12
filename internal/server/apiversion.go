@@ -17,11 +17,17 @@ import (
 // 2: starts and restarts take no `takeover`; POST /api/listeners/kill
 // frees a port for the listener a client saw (`port`, `pid`, `start`),
 // with `force` and `thenStart`, and listeners carry their `start`.
-const APIVersion = 2
+// 3: POST /api/listeners/kill starts nothing; a request with `thenStart`
+// is refused, and a client sends its own Start once the port is free.
+// 4: POST /api/bulk takes `wait` and `timeout` and answers each start or
+// restart for the run it admitted once that run is ready; an ensure with
+// `wait` is refused.
+const APIVersion = 4
 
 // MinAPI is the oldest API version the command-line tool and the terminal
-// UI of this build read and drive.
-const MinAPI = 2
+// UI of this build read and drive: `up --wait` and `restart --wait` send
+// a bulk `wait`, which an older daemon ignores.
+const MinAPI = 4
 
 // OlderAPIError is a daemon whose API is older than MinAPI.
 type OlderAPIError struct {

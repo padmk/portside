@@ -61,7 +61,7 @@ func portActions(add adder, list lister) {
 	list(ScopePorts)
 	for _, v := range [][3]string{
 		{"kill", "d", "Kill the process"},
-		{"stop-and-start", "t", "Stop the process and start the server it blocks"},
+		{"free-port", "t", "Free the port for the server it blocks"},
 		{"open", "o", "Open in browser"},
 		{"copy-url", "y", "Copy the address"},
 		{"open-detail", "enter", "Select the server or container on this port"},
@@ -70,7 +70,7 @@ func portActions(add adder, list lister) {
 	} {
 		a := add(ScopePorts, "Ports", v[0], v[1], v[2])
 		switch v[0] {
-		case "kill", "stop-and-start", "open", "copy-url":
+		case "kill", "free-port", "open", "copy-url":
 			a.Menu = true
 		}
 		switch v[0] {

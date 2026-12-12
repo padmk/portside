@@ -47,9 +47,8 @@ import (
 // it there, only on a connection from a process of its own account, so a
 // link seen in process arguments is no use to other accounts. The cookie
 // lives on the dashboard's own host, http://<label>.localhost:<port>, with
-// a random label that is new on every cold start of the daemon (an
-// in-place upgrade keeps it) and kept in another 0600 file for local
-// clients. It too is accepted only on connections from the daemon's
+// a random label that is new on every start of the daemon and kept in
+// another 0600 file for local clients. It too is accepted only on connections from the daemon's
 // account, so a program of another account that got hold of it (by
 // serving the dashboard host on a port of its own, where browsers send it
 // as well) cannot use it. Browsers send
@@ -93,12 +92,11 @@ func IsDashboardHost(host string) bool {
 }
 
 // LoadCredentials returns the token, creating it with private permissions,
-// and a dashboard host: keepHost when it is one (an upgrade carries it
-// over), else a new one, written for local clients. A state directory
+// and a new dashboard host, written for local clients. A state directory
 // without a dashboard host predates host-bound sessions, when browsers kept
 // the token itself as a cookie for 127.0.0.1; the token is replaced then,
 // so such cookies stop working.
-func LoadCredentials(stateDir, keepHost string) (Credentials, error) {
+func LoadCredentials(stateDir string) (Credentials, error) {
 	var c Credentials
 	host, hostOK := readPrivate(DashboardHostPath(stateDir))
 	if t, ok := readPrivate(TokenPath(stateDir)); ok && signing.ValidKey(t) && hostOK && IsDashboardHost(host) {
@@ -113,10 +111,7 @@ func LoadCredentials(stateDir, keepHost string) (Credentials, error) {
 			return c, err
 		}
 	}
-	c.Host = keepHost
-	if !IsDashboardHost(c.Host) {
-		c.Host = config.NewDashboardLabel() + ".localhost"
-	}
+	c.Host = config.NewDashboardLabel() + ".localhost"
 	if err := writePrivate(DashboardHostPath(stateDir), c.Host); err != nil {
 		return c, err
 	}
@@ -423,8 +418,8 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 // staleDashboard answers a request for a dashboard host that is not the
 // current one, such as one from before the daemon's last cold start: its
 // cookie is cleared, a browser gets the page on how to open the dashboard
-// and the dashboard's own probe hears that it is signed out. Nothing points
-// to the current host.
+// and the dashboard's own probe hears that it is signed out for good (no
+// sign-in ever reaches this host again). Nothing points to the current host.
 func (s *Server) staleDashboard(w http.ResponseWriter, r *http.Request) {
 	expireLegacyCookie(w, r)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -432,7 +427,7 @@ func (s *Server) staleDashboard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(signInHeader, "required")
 	switch {
 	case r.URL.Path == "/api/session":
-		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
+		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false, "retired": true})
 	case strings.HasPrefix(r.URL.Path, "/api/"):
 		fail(w, http.StatusUnauthorized, errUnauthorized)
 	default:

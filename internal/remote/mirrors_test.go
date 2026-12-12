@@ -351,7 +351,7 @@ func TestReleaseDuringABind(t *testing.T) {
 	}
 
 	released := make(chan struct{})
-	go func() { m.Release(p); close(released) }()
+	go func() { m.Release(context.Background(), p); close(released) }()
 	time.Sleep(100 * time.Millisecond)
 	select {
 	case <-released:
@@ -450,5 +450,36 @@ func TestForwardingEditThatCannotBeSavedChangesNothing(t *testing.T) {
 	m.mu.Unlock()
 	if off {
 		t.Fatal("forwarding off after a failed save, want on")
+	}
+}
+
+func TestForwardedLookupWhileManagerIsLocked(t *testing.T) {
+	m, c := connected(t)
+	const port = 34567
+	c.update(func() {
+		// Forwarded only needs to know whether a mirror owns a listener.
+		c.mirrors[port] = &mirror{port: port, local: port, lns: []net.Listener{nil}}
+	})
+	t.Cleanup(func() {
+		c.update(func() { delete(c.mirrors, port) })
+	})
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	got := make(chan string, 1)
+	go func() {
+		name, ok := m.Forwarded(port)
+		if !ok {
+			name = ""
+		}
+		got <- name
+	}()
+	select {
+	case name := <-got:
+		if name != c.node.Name {
+			t.Errorf("forwarded by %q, want %q", name, c.node.Name)
+		}
+	case <-time.After(time.Second):
+		t.Error("forwarding lookup waited for the manager lock")
 	}
 }

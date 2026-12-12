@@ -316,8 +316,8 @@ func (m *model) beginAs(verb string, items []ui.Selection) int {
 }
 
 // portAct runs a port action: kill asks first (on a managed server's port
-// it stops the server instead, after asking that), stop-and-start frees the
-// port for the blocked server and starts it.
+// it stops the server instead, after asking that), free-port frees the
+// port for the blocked server, which starts only with its own Start.
 func (m *model) portAct(id string, t ui.Selection) tea.Cmd {
 	l, _ := m.listener(t)
 	return m.listenerAct(id, t, l)
@@ -325,19 +325,20 @@ func (m *model) portAct(id string, t ui.Selection) tea.Cmd {
 
 // listenerAct is portAct on the listener l that target t names; both
 // `d` and `:kill <port>` arrive here. Each dialog's yes acts on what the
-// dialog names (the server, or the process by pid and start time), not
-// on what the list shows by then.
+// dialog names (the process by pid and start time), not on what the list
+// shows by then.
 func (m *model) listenerAct(id string, t ui.Selection, l ports.Listener) tea.Cmd {
 	switch id {
 	case "kill":
-		if ports.KillStops(l) {
-			stop := ui.RunMsg{Action: "stop", Item: ui.ServerItem(l.Server)}
-			return confirmStopOnPort(l, func() tea.Msg { return stop })
-		}
+		// On a managed server's port the daemon stops the run that holds
+		// the process the dialog named, not a run started since.
 		msg := ports.FreeMsg{Holder: l.Listener}
+		if ports.KillStops(l) {
+			return confirmStopOnPort(l, func() tea.Msg { return msg })
+		}
 		return ports.ConfirmKill(l, func() tea.Msg { return msg })
-	case "stop-and-start":
-		return m.stopAndStart(l.Server)
+	case "free-port":
+		return m.freeServerPort(l.Server)
 	case "open":
 		return act.Open(fmt.Sprintf("port %d", l.Port), ports.URL(&m.env, l))
 	case "copy-url":
@@ -375,41 +376,40 @@ func confirmStopOnPort(l ports.Listener, yes tea.Cmd) tea.Cmd {
 	}
 }
 
-// stopAndStart asks before the daemon stops the process holding the port
-// of name, a server it reports blocked, and then starts name: the dialog
-// names the process from the snapshot, and the daemon acts only while that
-// process (pid and start time) still holds the port.
-func (m *model) stopAndStart(name string) tea.Cmd {
-	if why := ports.StopAndStartOff(&m.env, name); why != "" {
-		return m.warn("stop-and-start " + name + ": " + why)
+// freeServerPort asks before the daemon stops the process holding the
+// port of name, a server it reports blocked; name starts only with its own
+// Start. The dialog names the process from the snapshot, and the daemon
+// acts only while that process (pid and start time) still holds the port.
+func (m *model) freeServerPort(name string) tea.Cmd {
+	if why := ports.FreePortOff(&m.env, name); why != "" {
+		return m.warn("free-port " + name + ": " + why)
 	}
 	v, _ := m.env.Server(name)
-	msg := ports.FreeMsg{Holder: *v.External, ThenStart: name}
-	return ports.ConfirmStopAndStart(name, msg.Holder, func() tea.Msg { return msg })
+	msg := ports.FreeMsg{Holder: *v.External}
+	return ports.ConfirmFreePort(name, msg.Holder, func() tea.Msg { return msg })
 }
 
-// free runs a confirmed kill action on the items it concerns: the server
-// to start, else the port.
+// free runs a confirmed kill action on the port it frees.
 func (m *model) free(msg ports.FreeMsg) tea.Cmd {
 	items := []ui.Selection{ui.PortItem(msg.Holder.PID, msg.Holder.Port)}
-	verb := "killing"
-	if msg.ThenStart != "" {
-		items, verb = []ui.Selection{ui.ServerItem(msg.ThenStart)}, "start"
-	}
 	if cmd := m.busy(items); cmd != nil {
 		return cmd
 	}
-	return tea.Batch(ports.Free(m.env.Client, m.beginAs(verb, items), items, msg), m.spin())
+	return tea.Batch(ports.Free(m.env.Client, m.beginAs("killing", items), items, msg), m.spin())
 }
 
-// freeDone ends a kill action's operation and, when the process outlasted
-// SIGTERM, offers to force kill it, for the same start afterwards.
+// freeDone ends a kill action's operation: it says when the port is free,
+// and when the process outlasted SIGTERM, offers to force kill it.
 func (m *model) freeDone(msg ports.FreeDoneMsg) tea.Cmd {
 	cmd := tea.Batch(m.finish(msg.Done), m.broadcast(msg.Done), m.spin())
+	if msg.Done.Err == nil {
+		free := ui.NoticeMsg{Text: fmt.Sprintf("port %d is free", msg.Free.Holder.Port), Level: ui.LevelInfo}
+		return tea.Batch(cmd, m.show(free, noticeTime))
+	}
 	if msg.Busy == nil {
 		return cmd
 	}
-	again := ports.FreeMsg{Holder: *msg.Busy, Force: true, ThenStart: msg.Free.ThenStart}
+	again := ports.FreeMsg{Holder: *msg.Busy, Force: true}
 	return tea.Batch(cmd, ports.ConfirmForceKill(again.Holder, func() tea.Msg { return again }))
 }
 

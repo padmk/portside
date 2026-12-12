@@ -55,7 +55,7 @@ cleanup() {
   set +e
   if [ -n "$cpid" ] && kill -0 "$cpid" 2>/dev/null; then kill "$cpid"; wait "$cpid" 2>/dev/null; fi
   if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
-    "$PS" daemon stop >/dev/null 2>&1
+    "$PS" daemon stop --all >/dev/null 2>&1
     for _ in $(seq 1 100); do kill -0 "$dpid" 2>/dev/null || break; sleep 0.1; done
     if kill -0 "$dpid" 2>/dev/null; then kill -TERM "$dpid"; fi
     wait "$dpid" 2>/dev/null

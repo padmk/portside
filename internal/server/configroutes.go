@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
+	"github.com/padmk/portside/internal/supervisor"
 )
 
 // ── config editing ───────────────────────────────────────────────────────
@@ -27,20 +29,25 @@ func (s *Server) getSpec(w http.ResponseWriter, r *http.Request) {
 // new state, which comes once the servers the edit removed have stopped: a
 // rename stops the server under its old name and adds the new one stopped.
 func (s *Server) edit(w http.ResponseWriter, r *http.Request, fn func() error, warnings []string) {
-	s.editStarting(w, r, func() (string, error) { return "", fn() }, warnings)
+	s.editRenaming(w, r, func() (supervisor.Rename, error) { return supervisor.Rename{}, fn() }, warnings)
 }
 
-// editStarting is edit whose fn also names a server for the reload to start
-// ("" for none), as Supervisor.ApplyStarting does.
-func (s *Server) editStarting(w http.ResponseWriter, r *http.Request, fn func() (string, error), warnings []string) {
+// editRenaming is edit whose fn also names a rename for the reload to carry
+// over (zero for none), as Supervisor.ApplyRead does. A renamed server whose
+// start was refused is one more warning.
+func (s *Server) editRenaming(w http.ResponseWriter, r *http.Request, fn func() (supervisor.Rename, error), warnings []string) {
 	s.editMu.Lock()
-	start, err := fn()
+	rename, err := fn()
+	refused := ""
 	if err == nil {
-		err = s.reloadStarting(start)
+		refused, err = s.reloadRenaming(rename)
 	}
 	s.editMu.Unlock()
 	if failedEdit(w, err) {
 		return
+	}
+	if rename.To != "" && refused != "" {
+		warnings = append(slices.Clone(warnings), rename.To+" was not started: "+refused)
 	}
 	state := s.snapshot(r)
 	state.Warnings = warnings
@@ -60,8 +67,9 @@ func (s *Server) createServer(w http.ResponseWriter, r *http.Request) {
 // updateServer replaces a server's table. A body that names the config
 // revision its form was loaded from is refused with 409 when the file changed
 // since, so the edit never overwrites a change the form did not show. A
-// rename stops the server under its old name; when it was wanted running,
-// the new name starts once the old one's process group is gone.
+// rename stops the server under its old name; when it is still wanted as
+// the reload applies, the new name starts once the old one's process group
+// is gone.
 func (s *Server) updateServer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		config.Spec
@@ -74,15 +82,15 @@ func (s *Server) updateServer(w http.ResponseWriter, r *http.Request) {
 	spec := body.Spec
 	s.normalizeSpec(&spec)
 	old := r.PathValue("name")
-	s.editStarting(w, r, func() (string, error) { //nolint:contextcheck // the reload, its stops and the start outlive the request, as in every edit
-		// Read under the edit lock, right before the file changes; the
-		// start is reserved as the new name appears, so a Stop of it from
-		// then on wins.
-		start := ""
-		if v := s.view(old); v != nil && v.Wanted && spec.Name != old {
-			start = spec.Name
+	s.editRenaming(w, r, func() (supervisor.Rename, error) { //nolint:contextcheck // the reload, its stops and the start outlive the request, as in every edit
+		// The old name's record, decided under the edit lock before the
+		// file changes; the loop reads its intent as the reload applies,
+		// so a Stop of the old name that lands first wins.
+		rename := supervisor.Rename{}
+		if spec.Name != old {
+			rename = s.sup.Renaming(old, spec.Name)
 		}
-		return start, config.UpdateServerIfUnchanged(s.opt.ConfigPath, old, spec, body.Revision)
+		return rename, config.UpdateServerIfUnchanged(s.opt.ConfigPath, old, spec, body.Revision)
 	}, directoryWarnings(s.sup.Config().Root, spec.Dir))
 }
 

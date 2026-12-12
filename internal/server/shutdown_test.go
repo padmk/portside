@@ -1,12 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,12 +50,17 @@ func restoreSet(t *testing.T, state string) []string {
 		t.Fatal(err)
 	}
 	var st struct {
-		Running []string `json:"running"`
+		Running []string                         `json:"running"`
+		Servers map[string]struct{ Name string } `json:"servers"`
 	}
 	if err := json.Unmarshal(data, &st); err != nil {
 		t.Fatal(err)
 	}
-	return st.Running
+	var names []string
+	for _, id := range st.Running {
+		names = append(names, st.Servers[id].Name)
+	}
+	return names
 }
 
 // A Stop that arrives over the API while the daemon's shutdown drains the
@@ -70,22 +76,23 @@ func TestStopDuringShutdownIsNotRestored(t *testing.T) {
 		t.Fatalf("restored after the shutdown: %v, want [a]", got)
 	}
 	<-done
-	// Once the shutdown has written the state, a Stop is refused.
-	if code, body := call(http.MethodPost, "/api/servers/a/stop", "{}"); code == http.StatusOK || !strings.Contains(string(body), "shutting down") {
+	// Once the shutdown has written the state, a Stop is answered busy.
+	if code, body := call(http.MethodPost, "/api/servers/a/stop", "{}"); !busyReply(code, body) {
 		t.Fatalf("stop after the shutdown: %d %s", code, body)
 	}
 }
 
-// A Start or Restart during the shutdown is refused and launches nothing.
+// A Start or Restart during the shutdown is answered busy and launches
+// nothing.
 func TestStartDuringShutdownIsRefused(t *testing.T) {
 	c := config.Server{Name: "c", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Cmd: `echo up; sleep 30`}
 	sup, call, state, done := shuttingDown(t, c)
 	for _, action := range []string{"start", "restart"} {
-		if code, body := call(http.MethodPost, "/api/servers/c/"+action, "{}"); code == http.StatusOK || !strings.Contains(string(body), "shutting down") {
+		if code, body := call(http.MethodPost, "/api/servers/c/"+action, "{}"); !busyReply(code, body) {
 			t.Fatalf("%s: %d %s", action, code, body)
 		}
 	}
-	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"start","names":["c"]}`); code != http.StatusOK || !strings.Contains(string(body), "shutting down") {
+	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"start","names":["c"]}`); code != http.StatusOK || !busyBulk(body) {
 		t.Fatalf("bulk start: %d %s", code, body)
 	}
 	<-done
@@ -97,39 +104,22 @@ func TestStartDuringShutdownIsRefused(t *testing.T) {
 	}
 }
 
-// A Stop accepted during the shutdown whose final state cannot be written
-// reports that to its caller instead of an acknowledged stop.
-func TestStopDuringShutdownReportsAFailedWrite(t *testing.T) {
-	_, call, state, done := shuttingDown(t)
-	if err := os.Chmod(state, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(state, 0o700) })
-	code, body := call(http.MethodPost, "/api/servers/b/stop", "{}")
-	<-done
-	if code == http.StatusOK || !strings.Contains(string(body), "could not save") {
-		t.Fatalf("stop with an unwritable state: %d %s", code, body)
-	}
-}
-
-// Once the shutdown route has answered, nothing starts: a kill action's
-// start of thenStart already in its preflight launches no process, also
-// while the daemon has not begun its shutdown yet.
+// Once the shutdown route has answered, nothing starts: a start already in
+// its preflight launches no process, also while the daemon has not begun
+// its shutdown yet.
 func TestShutdownRouteKeepsAStartInPreflightFromLaunching(t *testing.T) {
 	cfg := killConfig(t, freePort(t))
 	shutdown := make(chan struct{})
-	s, sup, call := newAPIServer(t, cfg, func(o *Options) {
-		o.Shutdown = func(bool) { <-shutdown } // the daemon's shutdown has not begun
+	_, sup, call := newAPIServer(t, cfg, func(o *Options) {
+		o.Shutdown = func() { <-shutdown } // the daemon's shutdown has not begun
 	})
 	defer close(shutdown)
 	preflight, release := make(chan struct{}), make(chan struct{})
-	sup.SetPortRelease(func(int) { close(preflight); <-release })
-	h := &fakeHolder{pid: fakePID, start: "S", gone: true}
-	s.killSys = h.system(cfg.Servers[0].Port)
+	sup.SetPortRelease(func(context.Context, int) { close(preflight); <-release })
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		call(http.MethodPost, "/api/listeners/kill", killRequest(cfg.Servers[0].Port, "S", false, "web"))
+		call(http.MethodPost, "/api/servers/web/start", "{}")
 	}()
 	<-preflight
 	if code, out := call(http.MethodPost, "/api/shutdown", "{}"); code != http.StatusOK {
@@ -141,28 +131,28 @@ func TestShutdownRouteKeepsAStartInPreflightFromLaunching(t *testing.T) {
 	if v := viewNamed(t, sup, "web"); v.PID != 0 {
 		t.Fatalf("web launched as pid %d after the shutdown was accepted", v.PID)
 	}
-	if code, body := call(http.MethodPost, "/api/servers/web/start", "{}"); code == http.StatusOK || !strings.Contains(string(body), "shutting down") {
+	if code, body := call(http.MethodPost, "/api/servers/web/start", "{}"); !busyReply(code, body) {
 		t.Fatalf("start after the shutdown was accepted: %d %s", code, body)
 	}
 }
 
 // Once the shutdown route has answered, and before the daemon's shutdown
-// begins, a Restart (also a bulk one) is refused like a Start: it leaves
+// begins, a Restart (also a bulk one) is answered busy like a Start: it leaves
 // the stopped server stopped and unwanted, so the final state does not
 // restore it.
 func TestShutdownRouteRefusesRestarts(t *testing.T) {
 	cfg := killConfig(t, freePort(t))
 	shutdown := make(chan struct{})
 	s, sup, call := newAPIServer(t, cfg, func(o *Options) {
-		o.Shutdown = func(bool) { <-shutdown } // the daemon's shutdown has not begun
+		o.Shutdown = func() { <-shutdown } // the daemon's shutdown has not begun
 	})
 	if code, out := call(http.MethodPost, "/api/shutdown", "{}"); code != http.StatusOK {
 		t.Fatalf("shutdown: %d %s", code, out)
 	}
-	if code, body := call(http.MethodPost, "/api/servers/web/restart", "{}"); code == http.StatusOK || !strings.Contains(string(body), "shutting down") {
+	if code, body := call(http.MethodPost, "/api/servers/web/restart", "{}"); !busyReply(code, body) {
 		t.Fatalf("restart after the shutdown was accepted: %d %s", code, body)
 	}
-	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"restart","names":["web"]}`); code != http.StatusOK || !strings.Contains(string(body), "shutting down") {
+	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"restart","names":["web"]}`); code != http.StatusOK || !busyBulk(body) {
 		t.Fatalf("bulk restart after the shutdown was accepted: %d %s", code, body)
 	}
 	if v := viewNamed(t, sup, "web"); v.Status != supervisor.Stopped || v.Wanted {
@@ -172,5 +162,49 @@ func TestShutdownRouteRefusesRestarts(t *testing.T) {
 	sup.Shutdown(s.CloseCommands)
 	if got := restoreSet(t, s.opt.StateDir); len(got) != 0 {
 		t.Fatalf("restored after the shutdown: %v, want none", got)
+	}
+}
+
+// A deliberate stop (no restart follows, not a stop of everything) is
+// recorded before the shutdown route answers, so a crash right after the
+// answer cannot bring the daemon back; a restart and a stop of everything
+// record nothing here, and a stop that cannot be recorded is refused.
+func TestShutdownRouteRecordsTheStopBeforeItAnswers(t *testing.T) {
+	for _, c := range []struct {
+		name, body string
+		markErr    error
+		wantMark   bool
+		wantCode   int
+	}{
+		{"a stop", "{}", nil, true, http.StatusOK},
+		{"a restart", `{"restart":true}`, nil, false, http.StatusOK},
+		{"a stop of everything", `{"all":true}`, nil, false, http.StatusOK},
+		{"a stop that cannot be recorded", "{}", os.ErrPermission, true, http.StatusInternalServerError},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var marked atomic.Bool
+			shut := make(chan struct{}, 1)
+			_, _, call := newAPIServer(t, killConfig(t, freePort(t)), func(o *Options) {
+				o.MarkStop = func() error { marked.Store(true); return c.markErr }
+				o.Shutdown = func() { shut <- struct{}{} }
+			})
+			code, out := call(http.MethodPost, "/api/shutdown", c.body)
+			if code != c.wantCode {
+				t.Fatalf("shutdown: %d %s, want %d", code, out, c.wantCode)
+			}
+			if marked.Load() != c.wantMark {
+				t.Fatalf("when the route answered, the stop was recorded: %v, want %v", marked.Load(), c.wantMark)
+			}
+			if c.wantCode != http.StatusOK {
+				select {
+				case <-shut:
+					t.Fatal("a stop that could not be recorded shut the daemon down")
+				case <-time.After(300 * time.Millisecond):
+				}
+				if code, body := call(http.MethodPost, "/api/servers/web/start", "{}"); code != http.StatusOK {
+					t.Fatalf("a start after the refused stop: %d %s", code, body)
+				}
+			}
+		})
 	}
 }

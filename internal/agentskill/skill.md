@@ -13,7 +13,7 @@ Check what exists before starting anything: `{{.ID}} status --json` or `list_ser
 
 A server runs one checkout. In a linked git worktree (`git worktree add`) of the server's repository, pass your working directory: `ensure_server` with `dir`, or `{{.ID}} ensure <name> --dir <path>`. In another worktree of that repository this starts a temporary copy named `<name>--<worktree>` on its own port, running your code, with the original's dependencies (such as a shared database); in the server's own checkout it is the usual ensure; a separate clone is refused. Use the URL it returns, not the original's: a server running the main checkout does not show your changes. `list_servers` with `dir` lists the servers of your checkout, temporary ones included (`temporary`, `origin`, `worktree`). Stopping a temporary server removes it, and it goes away by itself when the worktree is deleted; do not edit the config for a worktree.
 
-Never run a second copy of a managed server in your own shell, not even on another port. A server shown as `external` (or `blocked`) has its port held by a process {{.Name}} did not start: find the owner with `{{.ID}} ports` or `list_ports` and leave it alone: the user frees the port with Stop it and start in the dashboard or the terminal UI.
+Never run a second copy of a managed server in your own shell, not even on another port. A server shown as `external` (or `blocked`) has its port held by a process {{.Name}} did not start: find the owner with `{{.ID}} ports` or `list_ports` and leave it alone: the user frees the port with Free port in the dashboard or the terminal UI.
 
 ## Another computer
 

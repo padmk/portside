@@ -8,13 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/creack/pty"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/logbuf"
 )
 
 // Service job kinds, with optional image builds or pulls.
@@ -42,7 +41,7 @@ type Job struct {
 	err     string
 	started time.Time
 	ended   time.Time
-	logs    *supervisor.LogBuffer
+	logs    *logbuf.LogBuffer
 	done    chan struct{}
 }
 
@@ -185,10 +184,6 @@ func (m *Monitor) runCompose(c Container, kind string) (*Job, error) {
 		service = ""
 	}
 	m.mu.Lock()
-	if m.jobsHeld {
-		m.mu.Unlock()
-		return nil, errors.New(errUpgrading)
-	}
 	// One compose up per service: it recreates every replica.
 	for _, j := range m.jobs {
 		if j.running && j.project == c.Project && (j.service == service || j.service == "" || service == "") {
@@ -196,7 +191,7 @@ func (m *Monitor) runCompose(c Container, kind string) (*Job, error) {
 			return nil, errors.New("a compose job is already running for project " + c.Project)
 		}
 	}
-	j := &Job{project: c.Project, service: service, kind: kind, running: true, started: time.Now(), logs: supervisor.NewMemoryLog(), done: make(chan struct{})}
+	j := &Job{project: c.Project, service: service, kind: kind, running: true, started: time.Now(), logs: logbuf.NewMemoryLog(), done: make(chan struct{})}
 	if kind == "stop" || kind == "down" {
 		for _, e := range m.entries {
 			if e.c.Project == c.Project && (e.c.State == "running" || e.c.State == "paused" || e.c.State == "restarting") {
@@ -269,7 +264,7 @@ func (m *Monitor) finish(name string, j *Job, err error) {
 }
 
 // JobLog returns the output of the last job for a container.
-func (m *Monitor) JobLog(name string) (*supervisor.LogBuffer, bool) {
+func (m *Monitor) JobLog(name string) (*logbuf.LogBuffer, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if j := m.jobs[name]; j != nil {
@@ -303,35 +298,4 @@ func (j *Job) Wait(ctx context.Context) (JobResult, error) {
 	case <-j.done:
 	}
 	return JobResult{JobView: j.view(), Output: strings.Join(j.logs.Tail(100, 1000), "\n")}, nil
-}
-
-// errUpgrading is why no compose job begins during an upgrade in place.
-const errUpgrading = "the daemon is upgrading in place; try again in a moment"
-
-// HoldJobs refuses new compose jobs for an upgrade in place, whose exec
-// would cut a job's output pipe, or refuses the upgrade, naming the
-// containers, while a job runs. release lets jobs begin again after an
-// upgrade that did not happen.
-func (m *Monitor) HoldJobs() (release func(), err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.jobsHeld {
-		return nil, errors.New(errUpgrading)
-	}
-	var running []string
-	for name, j := range m.jobs {
-		if j.running {
-			running = append(running, name)
-		}
-	}
-	if len(running) > 0 {
-		slices.Sort(running)
-		return nil, fmt.Errorf("a compose job runs for %s; try again once it has finished", strings.Join(running, ", "))
-	}
-	m.jobsHeld = true
-	return func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.jobsHeld = false
-	}, nil
 }

@@ -133,9 +133,6 @@ func (m *model) toastAll(ts []ui.ToastMsg, what string) tea.Cmd {
 // connToast announces a lost events connection and its return.
 func (m *model) connToast(connected bool) tea.Cmd {
 	switch {
-	case m.sys.Restarting() != "":
-		// An upgrade or a restart in place drops the connection on
-		// purpose; the top bar says so and a notice follows.
 	case connected && !m.env.Connected && m.connected:
 		return m.toast(ui.ToastMsg{Title: "Reconnected", Level: ui.LevelSuccess})
 	case connected:

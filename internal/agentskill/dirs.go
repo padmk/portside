@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/shellenv"
 )
 
 // Dirs are the configuration directories of the coding agents.
@@ -77,7 +77,7 @@ func Getenv(key string) string {
 // ShellEnv is the login shell's environment, read once (nil when it could
 // not be read).
 func ShellEnv() []string {
-	shell.once.Do(func() { shell.env = supervisor.LoginShellEnv() })
+	shell.once.Do(func() { shell.env = shellenv.LoginShellEnv() })
 	return shell.env
 }
 

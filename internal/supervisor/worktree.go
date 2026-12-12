@@ -1,6 +1,8 @@
 package supervisor
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,26 +16,40 @@ import (
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
 // Temporary servers run a configured server's command in another checkout
 // (a registered git worktree of the same repository). They are kept in state
 // only, never written to the config file, and named <origin>--<worktree>.
 // A copy's definition is the origin's when the copy was created: later
-// config changes leave it alone, and it is removed with its origin. Copies
-// survive an upgrade in place but not a cold start of the daemon; the next
-// ensure for the worktree creates the copy again.
+// config changes leave it alone, and it is removed with its origin. A
+// copy survives a daemon restart, but not a reboot unless its run does;
+// the next ensure for the worktree creates it again.
 
 // temporary describes a temporary server; it is persisted in the state file.
 type temporary struct {
-	Name     string `json:"name"`
 	Origin   string `json:"origin"`   // the configured server it copies
 	Worktree string `json:"worktree"` // top directory of the checkout it runs in
 	Rel      string `json:"rel"`      // the origin's directory relative to its checkout
-	Port     int    `json:"port"`
-	// Config is the copy's definition, frozen at creation; nil from a
-	// daemon that derived it from the origin each time.
-	Config *config.Server `json:"config,omitempty"`
+	// Config is the copy's definition, frozen at creation except for its
+	// port, which a move changes.
+	Config config.Server `json:"config"`
+}
+
+// decodeTemporary reads a copy's definition as the loop keeps it.
+func decodeTemporary(raw string) (*temporary, error) {
+	var t temporary
+	if err := json.Unmarshal([]byte(raw), &t); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// definition is t as the loop keeps it: opaque to it, read back by the shell.
+func (t *temporary) definition() (string, error) {
+	raw, err := json.Marshal(t)
+	return string(raw), err
 }
 
 // TemporarySeparator joins a configured server's name and a worktree label
@@ -70,8 +86,15 @@ func (c checkout) registered() bool {
 	return filepath.Base(link) == ".git" && realDir(filepath.Dir(link)) == c.top
 }
 
-func gitCheckout(git, dir string) (checkout, error) {
-	cmd := exec.Command(git, "-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+// gitCheckout asks git for the checkout containing dir, giving up at
+// deadline.
+func gitCheckout(git, dir string, deadline time.Time) (checkout, error) {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, git, "-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+	// A child of git that keeps its output open does not hold the answer
+	// past the deadline.
+	cmd.WaitDelay = 100 * time.Millisecond
 	// Repository variables of the daemon's own environment must not
 	// redirect the lookup.
 	for _, kv := range os.Environ() {
@@ -80,6 +103,9 @@ func gitCheckout(git, dir string) (checkout, error) {
 		}
 	}
 	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return checkout{}, errCheckoutDeadline
+	}
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
@@ -141,15 +167,17 @@ func temporaryName(origin, top string, taken func(string) bool) string {
 	return name
 }
 
-// temporaryConfig derives a temporary server's configuration from its origin.
-func temporaryConfig(origin config.Server, t *temporary) config.Server {
+// temporaryConfig derives the configuration of a temporary server named
+// name, running in rel below worktree, from its origin. port is its port
+// when the origin has one.
+func temporaryConfig(origin config.Server, name, worktree, rel string, port int) config.Server {
 	sv := origin
-	sv.Name = t.Name
-	sv.Dir = filepath.Join(t.Worktree, t.Rel)
+	sv.Name = name
+	sv.Dir = filepath.Join(worktree, rel)
 	sv.DirRaw = sv.Dir
 	sv.PortAuto = false
 	if origin.Port > 0 {
-		sv.Port = t.Port
+		sv.Port = port
 	} else {
 		sv.Port = 0
 	}
@@ -163,13 +191,18 @@ func temporaryConfig(origin config.Server, t *temporary) config.Server {
 	return sv
 }
 
+// errCheckoutDeadline is a checkout that could not be resolved before the
+// request's deadline.
+var errCheckoutDeadline = errors.New("finding the checkout took longer than the request's timeout")
+
 // ForCheckout returns the server that runs name in the checkout containing
 // dir: name itself for its own checkout, otherwise a temporary copy, created
 // on first use with a free port. dir must be a checkout of the repository
-// name runs from.
-func (s *Supervisor) ForCheckout(name, dir string) (string, error) {
+// name runs from. It gives up at deadline: a copy whose addition was
+// already asked for may still appear (L3).
+func (s *Supervisor) ForCheckout(name, dir string, deadline time.Time) (string, error) {
 	s.mu.Lock()
-	sv, ok := s.cfg.Server(name)
+	sv, ok := s.appliedLocked().Server(name)
 	s.mu.Unlock()
 	if !ok {
 		return "", fmt.Errorf("unknown server %q", name)
@@ -185,14 +218,20 @@ func (s *Supervisor) ForCheckout(name, dir string) (string, error) {
 	if git == "" {
 		git = "git"
 	}
-	want, err := gitCheckout(git, dir)
+	want, err := gitCheckout(git, dir, deadline)
+	if errors.Is(err, errCheckoutDeadline) {
+		return "", err
+	}
 	if err != nil {
 		if within(realDir(dir), realDir(sv.Dir)) {
 			return name, nil
 		}
 		return "", fmt.Errorf("%s is not a git checkout, so it cannot run a copy of %s: %w", paths.ShortenHome(dir), name, err)
 	}
-	orig, err := gitCheckout(git, sv.Dir)
+	orig, err := gitCheckout(git, sv.Dir, deadline)
+	if errors.Is(err, errCheckoutDeadline) {
+		return "", err
+	}
 	if err != nil {
 		return "", fmt.Errorf("%s does not run in a git checkout (%s), so it has no copies for other checkouts", name, paths.ShortenHome(sv.Dir))
 	}
@@ -208,28 +247,32 @@ func (s *Supervisor) ForCheckout(name, dir string) (string, error) {
 			rel = r
 		}
 	}
-	return s.addTemporary(sv, want.top, rel)
+	return s.addTemporary(sv, want.top, rel, deadline)
 }
 
 // addTemporary returns origin's temporary server for the checkout at top,
-// creating it if there is none.
-func (s *Supervisor) addTemporary(origin config.Server, top, rel string) (string, error) {
+// creating it if there is none: the name and the port are chosen under
+// tempMu, which keeps other copies from taking them meanwhile, and the
+// copy is added in one loop step, answered by deadline.
+func (s *Supervisor) addTemporary(origin config.Server, top, rel string, deadline time.Time) (string, error) {
 	s.tempMu.Lock()
 	defer s.tempMu.Unlock()
 
 	s.mu.Lock()
-	for name, p := range s.procs {
-		if p.temp != nil && p.temp.Origin == origin.Name && p.temp.Worktree == top {
-			s.mu.Unlock()
-			return name, nil
-		}
-	}
-	if s.closing {
+	if name := s.copyOfLocked(origin.Name, top); name != "" {
+		port := s.recs[name].cfg.Port
+		v, _ := s.snap.view(name)
+		claimed := v.Run == "" && port > 0 && claimsPort(s.appliedLocked(), port)
 		s.mu.Unlock()
-		return "", errShuttingDown
+		if claimed {
+			// L39: the config gave a stopped copy's port away; the copy
+			// keeps it and refuses to start on it.
+			return "", portBusyError{msg: fmt.Sprintf("%s: port %d is now configured for another server; dismiss %s and ensure again", ErrPortBusy.Error(), port, name)}
+		}
+		return name, nil
 	}
-	cfg := s.cfg
-	used := s.usedPortsLocked()
+	cfg := s.appliedLocked()
+	used := s.usedPortsLocked(cfg)
 	s.mu.Unlock()
 
 	port := 0
@@ -243,175 +286,123 @@ func (s *Supervisor) addTemporary(origin config.Server, top, rel string) (string
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cur, ok := s.cfg.Server(origin.Name); ok {
+	if cur, ok := s.appliedLocked().Server(origin.Name); ok {
 		origin = cur
 	} else {
+		s.mu.Unlock()
 		return "", fmt.Errorf("unknown server %q", origin.Name)
 	}
-	t := &temporary{Origin: origin.Name, Worktree: top, Rel: rel, Port: port}
-	t.Name = temporaryName(origin.Name, top, func(n string) bool {
-		_, configured := s.cfg.Server(n)
-		return configured || s.procs[n] != nil
+	name := temporaryName(origin.Name, top, func(n string) bool {
+		_, configured := s.appliedLocked().Server(n)
+		_, known := s.snap.view(n)
+		return configured || known || s.recs[n] != nil
 	})
-	s.addTemporaryLocked(origin, t)
-	s.reorderLocked()
-	s.saveLocked()
-	s.changedLocked()
-	return t.Name, nil
+	t := &temporary{Origin: origin.Name, Worktree: top, Rel: rel}
+	t.Config = temporaryConfig(origin, name, top, rel, port)
+	s.mu.Unlock()
+	if err := s.addCopy(t, deadline); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
-func (s *Supervisor) addTemporaryLocked(origin config.Server, t *temporary) {
-	if t.Config == nil {
-		sv := temporaryConfig(origin, t)
-		t.Config = &sv
-	}
-	s.procs[t.Name] = &proc{
-		cfg:  *t.Config,
-		temp: t,
-		logs: newLogBuffer(s.logDir, t.Name),
-		cols: defaultCols,
-		rows: defaultRows,
-	}
-}
-
-// usedPortsLocked lists every port a server is configured with or runs on.
-func (s *Supervisor) usedPortsLocked() map[int]bool {
-	used := map[int]bool{}
-	if s.cfg != nil {
-		used[s.cfg.Port] = true
-		for _, sv := range s.cfg.Servers {
-			used[sv.Port] = true
-		}
-	}
-	for _, p := range s.procs {
-		used[p.cfg.Port] = true
-		used[p.running.Port] = true
-	}
-	delete(used, 0)
-	return used
-}
-
-// restoreTemporaryLocked recreates the temporary servers that the daemon
-// this one replaced in place saved, whose configured server and checkout
-// still exist, with the definitions they were created with.
-func (s *Supervisor) restoreTemporaryLocked(saved []temporary) {
-	for i := range saved {
-		t := saved[i]
-		origin, ok := s.cfg.Server(t.Origin)
-		if !ok || t.Name == "" || s.procs[t.Name] != nil {
-			continue
-		}
-		if _, err := os.Stat(t.Worktree); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if _, configured := s.cfg.Server(t.Name); configured {
-			continue
-		}
-		s.addTemporaryLocked(origin, &t)
-	}
-	s.reorderLocked()
-}
-
-// originLocked reports whether the configured server temporary server p
-// copies is still configured; without it the copy is removed.
-func (s *Supervisor) originLocked(p *proc) bool {
-	_, ok := s.cfg.Server(p.temp.Origin)
-	return ok
-}
-
-// reorderLocked lists servers in config order, each followed by its
-// temporary copies, then removed servers still shutting down.
-func (s *Supervisor) reorderLocked() {
-	copies := map[string][]string{}
-	var gone []string
-	configured := map[string]bool{}
-	for _, sv := range s.cfg.Servers {
-		configured[sv.Name] = true
-	}
-	for name, p := range s.procs {
-		switch {
-		case configured[name]:
-		case p.temp != nil && configured[p.temp.Origin] && !p.removed:
-			copies[p.temp.Origin] = append(copies[p.temp.Origin], name)
-		default:
-			gone = append(gone, name)
-		}
-	}
-	order := make([]string, 0, len(s.procs))
-	for _, sv := range s.cfg.Servers {
-		order = append(order, sv.Name)
-		names := copies[sv.Name]
-		slices.Sort(names)
-		order = append(order, names...)
-	}
-	// Removed servers keep their earlier relative position at the end.
-	slices.SortStableFunc(gone, func(a, b string) int {
-		return slices.Index(s.order, a) - slices.Index(s.order, b)
-	})
-	s.order = append(order, gone...)
-}
-
-// Dismiss stops a server on request. A temporary server is removed as well,
-// with its log files.
-func (s *Supervisor) Dismiss(name string) error {
-	if err := s.Stop(name); err != nil {
+// addCopy adds t, a temporary copy of origin, to the loop, waiting for
+// its answer until deadline. The shell's record of it is taken from the
+// snapshot the loop publishes with the copy.
+func (s *Supervisor) addCopy(t *temporary, deadline time.Time) error {
+	raw, err := t.definition()
+	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if p := s.procs[name]; p != nil && p.temp != nil && p.live() == nil {
-		s.dropLocked(name, p)
-		s.saveLocked()
-		s.changedLocked()
+	def := loopDef(s.appliedLocked(), t.Config)
+	s.mu.Unlock()
+	ch, err := s.submit(func(_ *host, w loop.WaiterID) loop.Event {
+		return loop.AddCopy{Origin: t.Origin, Def: def, Definition: raw, Waiter: w}
+	})
+	var o loop.Outcome
+	if err == nil {
+		o, err = await(ch, deadline)
 	}
-	return nil
+	if err == nil {
+		err = s.outcomeErr(o)
+	}
+	return err
 }
 
-// dropLocked forgets a stopped temporary server and deletes its logs.
-func (s *Supervisor) dropLocked(name string, p *proc) {
-	p.logs.Close()
-	delete(s.procs, name)
-	if i := slices.Index(s.order, name); i >= 0 {
-		s.order = slices.Delete(s.order, i, i+1)
+// copyOfLocked returns the temporary copy of origin for the checkout at
+// top, "" for none.
+func (s *Supervisor) copyOfLocked(origin, top string) string {
+	for _, v := range s.snap.Views {
+		if r := s.recs[v.Name]; r != nil && r.temp != nil && !v.Dropped && r.temp.Origin == origin && r.temp.Worktree == top {
+			return v.Name
+		}
 	}
-	log := filepath.Join(s.logDir, name+".log")
-	_ = os.Remove(log)
-	_ = os.Remove(log + ".1")
+	return ""
+}
+
+// usedPortsLocked lists every port a server is configured with or runs on.
+func (s *Supervisor) usedPortsLocked(cfg *config.Config) map[int]bool {
+	used := map[int]bool{}
+	used[cfg.Port] = true
+	for _, sv := range cfg.Servers {
+		used[sv.Port] = true
+	}
+	for _, r := range s.recs {
+		used[r.cfg.Port] = true
+	}
+	for _, info := range s.snap.Runs {
+		used[info.Port] = true
+	}
+	delete(used, 0)
+	return used
 }
 
 // IsTemporary reports whether name is a temporary server.
 func (s *Supervisor) IsTemporary(name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.procs[name]
-	return p != nil && p.temp != nil
+	r := s.currentLocked(name)
+	return r != nil && r.temp != nil
 }
 
-// TemporaryPorts reports the ports temporary servers are assigned or run on,
-// which automatic ports in the config must skip.
-func (s *Supervisor) TemporaryPorts() func(port int) bool {
+// currentLocked is the record name resolves to, nil for none.
+func (s *Supervisor) currentLocked(name string) *rec {
+	if v, ok := s.snap.view(name); ok && !v.Dropped {
+		return s.recs[name]
+	}
+	return nil
+}
+
+// HeldPorts reports the ports automatic ports in the config must skip:
+// those temporary servers are assigned, and those every live run was
+// launched on, a run an earlier daemon left included.
+func (s *Supervisor) HeldPorts() func(port int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	used := map[int]bool{}
-	for _, p := range s.procs {
-		if p.temp != nil && !p.removed {
-			used[p.temp.Port] = true
-			if p.live() != nil {
-				used[p.running.Port] = true
-			}
+	for _, v := range s.snap.Views {
+		if r := s.recs[v.Name]; r != nil && r.temp != nil && !v.Dropped {
+			used[r.cfg.Port] = true
 		}
 	}
+	for _, info := range s.snap.Runs {
+		used[info.Port] = true
+	}
+	delete(used, 0)
 	return func(port int) bool { return used[port] }
 }
 
-// SavedTemporaryPorts is TemporaryPorts for the temporary servers saved in
+// SavedTemporaryPorts reports the ports of the temporary servers saved in
 // stateDir, for use before a supervisor exists.
 func SavedTemporaryPorts(stateDir string) func(port int) bool {
-	s := &Supervisor{state: statePath(stateDir)}
+	st, _, _ := readStateFile(statePath(stateDir)) // an unreadable file saves no ports
 	used := map[int]bool{}
-	for _, t := range s.load().Temporary {
-		used[t.Port] = true
+	for _, t := range st.Temporary {
+		// readStateFile decoded every definition, so none is skipped here.
+		if d, err := decodeTemporary(string(t.Definition)); err == nil {
+			used[d.Config.Port] = true
+		}
 	}
 	return func(port int) bool { return used[port] }
 }
@@ -421,10 +412,10 @@ func SavedTemporaryPorts(stateDir string) func(port int) bool {
 func (s *Supervisor) Definitions() []config.Server {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]config.Server, 0, len(s.order))
-	for _, name := range s.order {
-		if p := s.procs[name]; p != nil && !p.removed {
-			out = append(out, p.cfg)
+	var out []config.Server
+	for _, v := range s.snap.Views {
+		if r := s.recs[v.Name]; r != nil && !v.Dropped {
+			out = append(out, r.cfg)
 		}
 	}
 	return out
@@ -435,26 +426,61 @@ func (s *Supervisor) Definitions() []config.Server {
 func (s *Supervisor) Lookup(name string) (config.Server, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p := s.procs[name]; p != nil {
-		return p.cfg, true
+	if r := s.currentLocked(name); r != nil {
+		return r.cfg, true
 	}
 	return config.Server{}, false
 }
 
-// pruneTemporary removes temporary servers whose checkout no longer exists.
-func (s *Supervisor) pruneTemporary() {
+// Known says the loop holds a record of name: a configured server, a
+// temporary copy, or a removed record that still holds a run. A stop by
+// name reaches each of them.
+func (s *Supervisor) Known(name string) bool {
 	s.mu.Lock()
-	var gone []string
-	for name, p := range s.procs {
-		if p.temp == nil {
-			continue
+	defer s.mu.Unlock()
+	if s.snap == nil {
+		return false
+	}
+	for _, v := range s.snap.Views {
+		if v.Name == name {
+			return true
 		}
-		if _, err := os.Stat(p.temp.Worktree); errors.Is(err, os.ErrNotExist) {
-			gone = append(gone, name)
+	}
+	return false
+}
+
+// pruneTemporary dismisses temporary servers whose checkout no longer
+// exists.
+func (s *Supervisor) pruneTemporary() {
+	type copyAt struct {
+		id             loop.RecordID
+		name, worktree string
+	}
+	var copies []copyAt
+	s.mu.Lock()
+	for _, v := range s.snap.Views {
+		if r := s.recs[v.Name]; r != nil && r.temp != nil && !v.Dropped {
+			copies = append(copies, copyAt{v.ID, v.Name, r.temp.Worktree})
 		}
 	}
 	s.mu.Unlock()
-	for _, name := range gone {
-		_ = s.Dismiss(name)
+	// The checkouts are looked up without the lock: a file system may be
+	// slow to answer.
+	for _, c := range copies {
+		if _, err := os.Stat(c.worktree); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		// Dismissal is for the copy that was checked: the loop refuses it
+		// for a copy of the name that replaced it. A surviving copy stays
+		// registered for the next prune or explicit stop.
+		_ = s.stop(c.name, c.id, "", true)
 	}
+}
+
+// claimsPort says cfg gives port to the daemon or to a configured server.
+func claimsPort(cfg *config.Config, port int) bool {
+	if cfg.Port == port {
+		return true
+	}
+	return slices.ContainsFunc(cfg.Servers, func(sv config.Server) bool { return sv.Port == port })
 }

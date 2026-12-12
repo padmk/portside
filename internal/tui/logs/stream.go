@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,12 +17,16 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/padmk/portside/internal/client"
+	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
 const (
 	// retryDelay is the wait before a lost stream connects again.
 	retryDelay = 2 * time.Second
+	// nextDelay is the wait before a stream the daemon ended (its run
+	// ended, or a run started) opens the next one.
+	nextDelay = 100 * time.Millisecond
 	// timesWait bounds how long a new connection waits for the times of
 	// its scrollback before it shows the lines without them.
 	timesWait = 3 * time.Second
@@ -82,7 +87,9 @@ func newFeed(ctx context.Context) *feed {
 // openFeed starts streaming a server's logs until close or the end of
 // ctx: the terminal WebSocket replays the scrollback and continues with
 // live output, so the two join without a gap or a repeat; on a lost
-// connection it tries again after retryDelay.
+// connection it tries again after retryDelay. A stream is bound to one
+// run, so when the daemon ends it the feed opens a new one, whose
+// scrollback replaces the pane's lines.
 func openFeed(ctx context.Context, c *client.Client, server string) *feed {
 	f := newFeed(ctx)
 	go func() { //nolint:contextcheck // the feed runs under f.ctx, derived from ctx
@@ -190,20 +197,41 @@ func (f *feed) run(c *client.Client, server string) {
 		path = "/api/containers/" + url.PathEscape(ref) + "/job"
 	}
 	for f.ctx.Err() == nil {
-		if err := f.connect(c, path); err != nil && f.ctx.Err() == nil {
+		delay := retryDelay
+		err := f.connect(c, path)
+		switch {
+		case errors.Is(err, errStreamEnded):
+			delay = nextDelay
+		case err != nil && f.ctx.Err() == nil:
 			f.publishErr(err)
 		}
 		select {
 		case <-f.ctx.Done():
 			return
-		case <-time.After(retryDelay):
+		case <-time.After(delay):
 		}
 	}
 }
 
+// errStreamEnded is the end of a stream the daemon closed after saying so:
+// what follows is on a new stream.
+var errStreamEnded = errors.New("the stream ended")
+
 type wsRead struct {
+	kind websocket.MessageType
 	data []byte
 	err  error
+}
+
+// status says whether r is a status message rather than output, and
+// whether it ends the stream.
+func (r wsRead) status() (isStatus, ended bool) {
+	if r.kind != websocket.MessageText {
+		return false, false
+	}
+	var st server.TermStatus
+	_ = json.Unmarshal(r.data, &st) // a message that does not parse is no output either
+	return true, st.T == "ended"
 }
 
 // connect streams one connection until it fails. The first message is
@@ -237,9 +265,9 @@ func (f *feed) connect(c *client.Client, path string) error {
 	go func() {
 		defer ui.RecoverWith(f.publishPanic)
 		for {
-			_, data, err := ws.Read(ctx)
+			kind, data, err := ws.Read(ctx)
 			select {
-			case reads <- wsRead{data, err}:
+			case reads <- wsRead{kind, data, err}:
 			case <-ctx.Done():
 				return
 			}
@@ -264,6 +292,12 @@ func (f *feed) connect(c *client.Client, path string) error {
 			if r.err != nil {
 				return r.err
 			}
+			if isStatus, ended := r.status(); ended {
+				f.publishReset(backlog, nil, early, gap)
+				return errStreamEnded
+			} else if isStatus {
+				continue
+			}
 			early = append(early, r.data...)
 			if len(early) > 2*maxPending {
 				early, _ = dropOldest(early, maxPending)
@@ -278,6 +312,11 @@ func (f *feed) connect(c *client.Client, path string) error {
 		case r := <-reads:
 			if r.err != nil {
 				return r.err
+			}
+			if isStatus, ended := r.status(); ended {
+				return errStreamEnded
+			} else if isStatus {
+				continue
 			}
 			f.publishData(r.data)
 		}

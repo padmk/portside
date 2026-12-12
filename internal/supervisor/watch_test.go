@@ -1,7 +1,6 @@
 package supervisor
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +15,13 @@ import (
 // while src/app.py contains "bad". It returns the directory and $RUNS.
 func watchSupervisor(t *testing.T, cmd string) (*Supervisor, string, string) {
 	t.Helper()
+	return watchSupervisorWith(t, cmd, nil)
+}
+
+// watchSupervisorWith is watchSupervisor with edit applied to web's
+// definition first.
+func watchSupervisorWith(t *testing.T, cmd string, edit func(*config.Server)) (*Supervisor, string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "src", "app.py"), "ok")
 	runs := filepath.Join(t.TempDir(), "runs")
@@ -29,8 +35,10 @@ func watchSupervisor(t *testing.T, cmd string) (*Supervisor, string, string) {
 	cfg := &config.Config{Shell: "sh", Port: 19000, Env: map[string]string{"RUNS": runs}, Servers: []config.Server{
 		{Name: "web", Cmd: cmd, Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, Watch: w},
 	}}
-	s := New(cfg, t.TempDir())
-	s.env.env, s.env.fetched = os.Environ(), time.Now()
+	if edit != nil {
+		edit(&cfg.Servers[0])
+	}
+	s := testSupervisor(t, cfg, stateDir(t))
 	s.watchQuiet = time.Second
 	t.Cleanup(func() { s.Shutdown(nil) })
 	return s, dir, runs
@@ -64,7 +72,8 @@ func waitWatchIdle(t *testing.T, s *Supervisor) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		s.mu.Lock()
-		busy := s.procs["web"].watch != nil && s.procs["web"].watch.restarting
+		r := s.currentLocked("web")
+		busy := r.watch != nil && r.watch.restarting
 		s.mu.Unlock()
 		if !busy {
 			return
@@ -82,9 +91,16 @@ func logText(s *Supervisor) string {
 }
 
 func triggerOf(s *Supervisor) string {
+	return triggerName(loopViewOf(s, "web").Trigger)
+}
+
+// watchedFiles returns web's status and the files its last scan found.
+func watchedFiles(s *Supervisor) (Status, map[string]fileStamp) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.procs["web"].trigger
+	r := s.currentLocked("web")
+	v, _ := s.snap.view("web")
+	return Status(v.Status), r.watch.files
 }
 
 // The first scan only records the files; changes in a burst restart a
@@ -116,7 +132,7 @@ func TestWatchRestartsOnceAfterQuiet(t *testing.T) {
 	s.checkWatches(t0.Add(7 * time.Second))
 	waitRuns(t, runs, 2)
 	waitWatchIdle(t, s)
-	waitStatus(t, s, "web", Starting)
+	waitStatusOf(t, s, "web", Starting)
 	if log := logText(s); !strings.Contains(log, "restarting: changed src/app.py (+1 more)") || !strings.Contains(log, "stopped") {
 		t.Errorf("log: %q", log)
 	}
@@ -142,10 +158,8 @@ func TestWatchDoesNotStartADownServer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, dir, runs := watchSupervisor(t, tc.script)
-			if err := s.Start("web", StartOptions{}); err != nil {
-				t.Fatal(err)
-			}
-			waitStatus(t, s, "web", tc.status)
+			_ = s.Start("web", StartOptions{}) // a run that ends at once may fail its start
+			waitStatusOf(t, s, "web", tc.status)
 			t0 := time.Now()
 			s.checkWatches(t0)
 			writeFile(t, filepath.Join(dir, "src", "app.py"), "fixed")
@@ -154,9 +168,7 @@ func TestWatchDoesNotStartADownServer(t *testing.T) {
 			}
 			time.Sleep(300 * time.Millisecond)
 			waitRuns(t, runs, 1)
-			s.mu.Lock()
-			st, files := s.procs["web"].status(), s.procs["web"].watch.files
-			s.mu.Unlock()
+			st, files := watchedFiles(s)
 			if st != tc.status || files != nil {
 				t.Errorf("status %s, scanned %v", st, files)
 			}
@@ -182,9 +194,7 @@ func TestWatchIgnoresStoppedServer(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	waitRuns(t, runs, 1)
-	s.mu.Lock()
-	st, files := s.procs["web"].status(), s.procs["web"].watch.files
-	s.mu.Unlock()
+	st, files := watchedFiles(s)
 	if st != Stopped || files != nil {
 		t.Errorf("status %s, scanned %v", st, files)
 	}
@@ -228,7 +238,7 @@ func TestWatchRestartsDoNotStack(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "src", "app.py"), "one")
 	s.checkWatches(t0.Add(time.Second))
 	s.checkWatches(t0.Add(2 * time.Second))
-	waitStatus(t, s, "web", Stopping)
+	waitStatusOf(t, s, "web", Stopping)
 	writeFile(t, filepath.Join(dir, "src", "app.py"), "two!")
 	s.checkWatches(t0.Add(3 * time.Second))
 	waitRuns(t, runs, 2)
@@ -242,19 +252,11 @@ func TestWatchRestartsDoNotStack(t *testing.T) {
 
 // A task restarts on a change while it runs, and not once it is done.
 func TestWatchTask(t *testing.T) {
-	s, dir, runs := watchSupervisor(t, `echo run >> "$RUNS"; [ -e "$RUNS.go" ] || exec sleep 60`)
-	s.mu.Lock()
-	s.procs["web"].cfg.Oneshot = true
-	s.mu.Unlock()
-	since := time.Now()
-	if err := s.Start("web", StartOptions{Since: since}); err != nil {
+	s, dir, runs := watchSupervisorWith(t, `echo run >> "$RUNS"; [ -e "$RUNS.go" ] || exec sleep 60`, func(sv *config.Server) { sv.Oneshot = true })
+	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	waitRuns(t, runs, 1)
-	// Something waiting for the task (a dependent, ensure) is never told
-	// it stopped: the restart keeps it wanted and the next run satisfies it.
-	waited := make(chan error, 1)
-	go func() { waited <- s.WaitReady(context.Background(), "web", since, 10*time.Second) }()
 	t0 := time.Now()
 	s.checkWatches(t0)
 	writeFile(t, runs+".go", "") // the next run ends at once
@@ -262,10 +264,7 @@ func TestWatchTask(t *testing.T) {
 	s.checkWatches(t0.Add(time.Second))
 	s.checkWatches(t0.Add(2 * time.Second))
 	waitRuns(t, runs, 2)
-	waitStatus(t, s, "web", Exited)
-	if err := <-waited; err != nil {
-		t.Fatalf("a waiter failed across the watch restart: %v", err)
-	}
+	waitStatusOf(t, s, "web", Exited)
 	if tr := triggerOf(s); tr != triggerWatch {
 		t.Errorf("trigger %q", tr)
 	}
@@ -294,9 +293,8 @@ func TestWatchFileLimit(t *testing.T) {
 	if v := viewOf(s, "web"); !strings.Contains(v.Note, watchNote(2)) {
 		t.Errorf("note %q", v.Note)
 	}
-	s.mu.Lock()
-	n := len(s.procs["web"].watch.files)
-	s.mu.Unlock()
+	_, files := watchedFiles(s)
+	n := len(files)
 	if n != 2 {
 		t.Errorf("%d files watched, want 2", n)
 	}

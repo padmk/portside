@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/logbuf"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -16,7 +16,7 @@ const (
 	// work of cleaning, matching and drawing one line stays bounded.
 	maxPartial = 64 << 10
 	// maxRedraw is how many recent terminal rows a line moving the cursor
-	// up can write over, as supervisor.CursorUp bounds it.
+	// up can write over, as logbuf.CursorUp bounds it.
 	maxRedraw = 100
 	// gapLabel is the rule shown where output was dropped.
 	gapLabel = "some output was not shown"
@@ -26,7 +26,7 @@ const (
 // unfinished last line and the line it shows, and the buffer lines of the
 // latest rows, so that a line moving the cursor up (docker compose
 // redrawing the rows it keeps free) writes over them as
-// supervisor.PlainLines does. A row the pane left out is written by
+// logbuf.PlainLines does. A row the pane left out is written by
 // adding a line at the end, which keeps the order while such rows are the
 // latest, as the free rows of a redraw are.
 type ingestState struct {
@@ -137,7 +137,7 @@ func (p *Pane) ingest(data string, at time.Time) {
 		last, first = last[cut:], at
 	}
 	in.partial, in.partialAt = last, first
-	if last != "" && in.row >= len(in.rows) && supervisor.CursorUp(last) == 0 {
+	if last != "" && in.row >= len(in.rows) && logbuf.CursorUp(last) == 0 {
 		in.open = p.appendLine(Clean(last, first))
 	}
 }
@@ -175,7 +175,7 @@ func complete(s string) bool {
 // overwrite that leaves no text keeps the row's text.
 func (p *Pane) place(raw string, at time.Time) {
 	in := &p.in
-	in.row = max(in.row-supervisor.CursorUp(raw), 0)
+	in.row = max(in.row-logbuf.CursorUp(raw), 0)
 	l := Clean(raw, at)
 	switch {
 	case in.row >= len(in.rows):

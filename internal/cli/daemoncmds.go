@@ -5,14 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/padmk/portside/internal/app"
@@ -20,8 +18,9 @@ import (
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/daemon"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/service"
+	"github.com/padmk/portside/internal/stopmark"
+	"github.com/padmk/portside/internal/supervisor"
 )
 
 func cmdDaemon(e *env, args []string) error {
@@ -41,9 +40,17 @@ func cmdDaemon(e *env, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(e.out, "%s daemon running (pid %d) at %s\n", app.Name, h.PID, c.Base)
+		fmt.Fprintf(e.out, "%s daemon running (pid %d) at %s\n", app.Name, h.PID, c.Base())
 	case "stop":
-		ran, err := stopDaemon(e)
+		fs := flag.NewFlagSet("daemon stop", flag.ContinueOnError)
+		all := fs.Bool("all", false, "")
+		if _, err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if *all {
+			return stopEverything(e)
+		}
+		ran, kept, err := stopDaemon(e)
 		if err != nil {
 			return err
 		}
@@ -51,21 +58,17 @@ func cmdDaemon(e *env, args []string) error {
 			fmt.Fprintln(e.out, "daemon is not running")
 			return nil
 		}
-		fmt.Fprintln(e.out, "daemon stopped; servers it ran were stopped too. Any command starts it again.")
+		fmt.Fprintln(e.out, detachedText(kept))
 		if service.Query().Installed && service.OwnsState() {
 			fmt.Fprintf(e.errOut, "note: the login service starts it at your next login; `%s service uninstall` turns that off\n", app.ID)
 		}
 	case "restart":
 		fs := flag.NewFlagSet("daemon restart", flag.ContinueOnError)
-		inPlace := fs.Bool("in-place", false, "only upgrade a running daemon in place")
 		if _, err := parse(fs, args[1:]); err != nil {
 			return err
 		}
 		if _, err := config.Load(e.cfgPath); err != nil {
 			return fmt.Errorf("refusing to restart daemon: %w", err)
-		}
-		if *inPlace {
-			return daemonUpgrade(e, c)
 		}
 		return daemonRestart(e, c)
 	case "info":
@@ -77,10 +80,10 @@ func cmdDaemon(e *env, args []string) error {
 			return silentError{3}
 		}
 		if !h.Verified {
-			fmt.Fprintf(e.out, "%s unverified  pid %d  version %s  %s: it cannot prove it is this account's daemon\n", e.paint(yellow, "●"), h.PID, h.Version, c.Base)
+			fmt.Fprintf(e.out, "%s unverified  pid %d  version %s  %s: it cannot prove it is this account's daemon\n", e.paint(yellow, "●"), h.PID, h.Version, c.Base())
 			return silentError{3}
 		}
-		fmt.Fprintf(e.out, "%s running  pid %d  version %s  %s\n", e.paint(green, "●"), h.PID, h.Version, c.Base)
+		fmt.Fprintf(e.out, "%s running  pid %d  version %s  %s\n", e.paint(green, "●"), h.PID, h.Version, c.Base())
 	case "logs":
 		fs := flag.NewFlagSet("daemon logs", flag.ContinueOnError)
 		n := fs.Int("n", 100, "")
@@ -126,17 +129,11 @@ func cmdService(e *env, args []string) error {
 		}
 		c := client.New(e.port())
 		if _, err := c.Ping(e.ctx); err == nil {
-			// Hand over from a manually started daemon; restore brings servers back.
+			// Hand over from a manually started daemon; the servers keep
+			// running and the service's daemon adopts them.
 			_ = shutdown(e, c, restartBody)
 			_ = waitGone(e)
 		}
-		// Locations an earlier version kept under XDG variables move now that
-		// no daemon uses them, before the service is pinned to them again.
-		cfgPath, notes := paths.MoveLegacyForService(e.cfgPath)
-		for _, note := range notes {
-			fmt.Fprintf(e.errOut, "%s: %s\n", app.ID, note)
-		}
-		e.cfgPath = cfgPath
 		if err := service.Install(e.cfgPath); err != nil {
 			return err
 		}
@@ -154,20 +151,7 @@ func cmdService(e *env, args []string) error {
 		}
 		lingerHint(e)
 	case "uninstall":
-		// The daemon may run outside the service (started by the app or a
-		// command), so it is stopped first, the same way as `daemon stop`.
-		ran, err := stopDaemon(e)
-		if err != nil {
-			return err
-		}
-		if err := service.Uninstall(); err != nil {
-			return err
-		}
-		if ran {
-			fmt.Fprintln(e.out, "Service removed and the daemon stopped, with the servers it ran. Any command starts it again on demand.")
-		} else {
-			fmt.Fprintln(e.out, "Service removed; no daemon was running. Any command starts one on demand.")
-		}
+		return uninstall(e)
 	case "status":
 		st := service.Query()
 		switch {
@@ -184,30 +168,165 @@ func cmdService(e *env, args []string) error {
 	return nil
 }
 
-// stopDaemon stops the daemon of this state directory, with its servers,
-// and returns once no daemon holds the state lock. It reports whether one
-// was running. The stop marker, written first, keeps background clients
-// (the menu bar app) from starting a daemon again, and a daemon taking over
-// from an upgrade in place finds it and stops instead of serving.
-//
-// The lock, not an answer on the port, tells whether a daemon runs: the
-// replacement of an upgrade in place holds the lock it inherited while it
-// does not answer yet, and a stop request can reach the old daemon just
-// before it re-executes. So every daemon that answers while the lock is
-// held is asked to stop once, a replacement too.
-func stopDaemon(e *env) (bool, error) {
-	if err := daemon.MarkStopped(); err != nil {
-		return false, err
+// detachedText is what `daemon stop` prints once the daemon stopped and
+// kept servers running: kept is their count from its last state, -1 when
+// it could not be read.
+func detachedText(kept int) string {
+	more := fmt.Sprintf("; `%s daemon stop --all` stops them too.", app.ID)
+	switch kept {
+	case -1:
+		return "The daemon stopped. Servers it started may still be running" + more
+	case 0:
+		return "The daemon stopped. No server was running."
+	case 1:
+		return "The daemon stopped. 1 server keeps running" + more
 	}
-	wait := stopWait(e.cfgPath)
-	deadline := time.Now().Add(wait)
+	return fmt.Sprintf("The daemon stopped. %d servers keep running", kept) + more
+}
+
+// uninstallService removes the login service's registration; tests
+// replace it, so no test reaches the account's service manager.
+var uninstallService = service.Uninstall
+
+// uninstall is `service uninstall`: no manager may start a daemon again,
+// so the registration goes first (the marker `all`, written before it,
+// makes a start in between finish the stop instead of serving). Then the
+// daemon (it may run outside the service) and every server stop, as with
+// `daemon stop --all`, and this command keeps daemon.lock through the
+// purge: it removes the run directories only when every run ended.
+// Otherwise it leaves them and says what remains. The lock file always
+// stays: every daemon and stop of this state directory locks that one
+// file, so none can hold a lock on a file another no longer sees.
+func uninstall(e *env) error {
+	if err := stopmark.MarkAll(); err != nil {
+		return err
+	}
+	if err := uninstallService(); err != nil {
+		return err
+	}
+	fmt.Fprintln(e.out, "Service removed.")
+	lock, err := stopAll(e)
+	if lock == nil {
+		return err
+	}
+	defer lock.Close()
+	stateDir := paths.StateDir()
+	if err != nil {
+		fmt.Fprintf(e.errOut, "kept the run directories in %s; `%s daemon stop --all` tries again\n", paths.ShortenHome(stateDir), app.ID)
+		return err
+	}
+	if err := supervisor.PurgeRuns(stateDir); err != nil {
+		return fmt.Errorf("every server stopped, but the run directories could not be removed: %w", err)
+	}
+	fmt.Fprintln(e.out, stoppedEverything)
+	return nil
+}
+
+// stoppedEverything is what a stop-all that ended every run prints.
+const stoppedEverything = "Stopped the daemon and every server it started."
+
+// stopDaemon stops the daemon of this state directory and returns once no
+// daemon holds the state lock. Its servers keep running for the next
+// daemon (detach). It reports whether one was running, and how many
+// servers it ran (-1 when its state could not be read). The stop marker,
+// written first, keeps background clients (the menu bar app) and the
+// service manager from starting a daemon again.
+func stopDaemon(e *env) (ran bool, kept int, err error) {
+	if err := stopmark.MarkDetach(); err != nil {
+		return false, 0, err
+	}
+	ran, kept, err = askToStop(e, nil, time.Now().Add(stopWait(e.cfgPath)))
+	if err != nil && ran {
+		// It refused and runs on: nothing stopped, so this stop's marker
+		// may not keep the daemon from running. A marker another stop
+		// wrote since (an `all`) stays.
+		if cerr := stopmark.ClearDetach(); cerr != nil {
+			fmt.Fprintf(e.errOut, "note: the stop marker could not be removed: %v\n", cerr)
+		}
+	}
+	return ran, kept, err
+}
+
+// stopEverything is `daemon stop --all`. Its verdict is printed while it
+// still holds daemon.lock.
+func stopEverything(e *env) error {
+	lock, err := stopAll(e)
+	if err == nil {
+		fmt.Fprintln(e.out, stoppedEverything)
+	}
+	if lock != nil {
+		lock.Close()
+	}
+	return err
+}
+
+// stopAllDeadline arms a stop-all's deadline; tests shorten it.
+var stopAllDeadline = daemon.StopAllDeadline
+
+// stopAll is the stop of everything (design 6.5): the marker says `all`,
+// one absolute deadline is armed, every daemon that holds the state lock
+// is asked to stop (it detaches), and once none does this command takes
+// the lock and stops every run left, whichever daemon started it: the
+// one verdict, which it prints. It returns the lock when it took it, and
+// an error, after listing what remains, unless every run ended.
+func stopAll(e *env) (*os.File, error) {
+	if err := stopmark.MarkAll(); err != nil {
+		return nil, err
+	}
+	cfg := daemon.StopConfig(e.cfgPath)
+	deadline := stopAllDeadline(cfg)
+	if _, _, err := askToStop(e, map[string]bool{"all": true}, deadline); err != nil {
+		listRemaining(e)
+		return nil, err
+	}
+	lock, err := daemon.Lock()
+	if err != nil {
+		listRemaining(e)
+		return nil, fmt.Errorf("%w; run `%s daemon stop --all` again", err, app.ID)
+	}
+	v := supervisor.StopAllIn(cfg, paths.StateDir(), deadline)
+	if v.SaveErr != "" {
+		fmt.Fprintf(e.errOut, "note: the state was not saved: %s\n", v.SaveErr)
+	}
+	if !v.OK() {
+		for _, l := range v.Left {
+			fmt.Fprintf(e.errOut, "%s %s\n", e.paint(red, "✗"), daemon.SurvivorText(l))
+		}
+		return lock, fmt.Errorf("not every server stopped: %w", v.Err)
+	}
+	return lock, nil
+}
+
+// listRemaining lists, read-only, the run directories a stop-all that
+// could not take the state lock leaves.
+func listRemaining(e *env) {
+	left, err := supervisor.Remaining(paths.StateDir())
+	if err != nil {
+		fmt.Fprintf(e.errOut, "the run directories cannot be read: %v\n", err)
+		return
+	}
+	for _, l := range left {
+		fmt.Fprintf(e.errOut, "%s may still be running: %s\n", e.paint(yellow, "!"), daemon.SurvivorText(l))
+	}
+}
+
+// askToStop asks every daemon that holds this state directory's lock to
+// stop, with body, and returns once none holds it, failing at deadline.
+// It reports whether one was running and how many live servers the first
+// one it asked had (-1 when its state could not be read).
+//
+// The lock, not an answer on the port, tells whether a daemon runs: a
+// daemon still starting holds the lock while it does not answer yet. So
+// every daemon that answers while the lock is held is asked to stop once.
+func askToStop(e *env, body any, deadline time.Time) (ran bool, kept int, err error) {
+	wait := time.Until(deadline).Round(time.Second)
 	// Requests end at the deadline too, so one that hangs cannot outlast it.
 	ctx, cancel := context.WithDeadline(e.ctx, deadline)
 	defer cancel()
 	bounded := *e
 	bounded.ctx = ctx
 	port := e.port()
-	ran := false
+	kept = -1
 	var asked *client.Health // the daemon run last asked to stop
 	for client.DaemonRunning() {
 		ran = true
@@ -217,26 +336,42 @@ func stopDaemon(e *env) (bool, error) {
 			c = client.New(p)
 		}
 		if h, err := c.Ping(ctx); err == nil && (asked == nil || !sameDaemon(h, *asked)) {
-			if err := shutdown(&bounded, c, nil); err == nil {
+			n := liveServers(&bounded, c)
+			if err := c.Do(ctx, http.MethodPost, "/api/shutdown", body, nil); err == nil {
+				if asked == nil {
+					kept = n
+				}
 				asked = &h
 			} else if again, pingErr := c.Ping(ctx); pingErr == nil && sameDaemon(again, h) {
-				// It refused and runs on: nothing stopped, so nothing may
-				// keep the daemon from running.
-				daemon.ClearStopped()
-				return true, err
+				return true, kept, err
 			}
-			// Otherwise it re-executed or went away meanwhile; the next
-			// round finds what holds the lock.
+			// Otherwise it went away meanwhile; the next round finds what
+			// holds the lock.
 		}
 		if err := pause(e.ctx, deadline); err != nil {
-			return true, notStopped(err, wait)
+			return true, kept, notStopped(err, wait)
 		}
 	}
-	return ran, nil
+	return ran, kept, nil
 }
 
-// sameDaemon reports whether two health answers come from one daemon run:
-// an upgrade in place keeps the pid and changes the start time.
+// liveServers counts the servers with a live process in the state of the
+// daemon c talks to: -1 when it cannot be read.
+func liveServers(e *env, c *client.Client) int {
+	st, err := e.stateFrom(c)
+	if err != nil {
+		return -1
+	}
+	n := 0
+	for _, v := range st.Servers {
+		if v.PID != 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// sameDaemon reports whether two health answers come from one daemon run.
 func sameDaemon(a, b client.Health) bool {
 	return a.PID == b.PID && a.StartedAt.Equal(b.StartedAt)
 }
@@ -288,90 +423,45 @@ func notStopped(err error, wait time.Duration) error {
 // stop wins, so the restart starts no daemon.
 var errStoppedMeanwhile = fmt.Errorf("a stop was requested during the restart, so the daemon stays stopped; `%s daemon start` starts it", app.ID)
 
-// stoppedMeanwhile reports whether the stop marker appeared since a
-// restart began, when there was none (marked false).
-func stoppedMeanwhile(marked bool) bool { return !marked && daemon.Stopped() }
-
 // restartBody tells /api/shutdown that a new daemon follows, so the stop is
 // not recorded as deliberate.
 var restartBody = map[string]bool{"restart": true}
 
-// shutdown asks the daemon to exit through the API. A daemon from before
-// verified requests cannot prove itself, so the client sends it nothing
-// signed (or it refuses signatures as unauthenticated); when it is provably
-// this account's daemon (the process of this user listening on its port,
-// with the pid it reports, holding this state directory's lock), it gets
-// SIGTERM instead, which stops it the way a restart does: no stop marker,
-// servers restored by the next daemon.
+// shutdown asks the daemon to exit through the API.
 func shutdown(e *env, c *client.Client, body any) error {
-	err := c.Do(e.ctx, http.MethodPost, "/api/shutdown", body, nil)
-	var apiErr *client.APIError
-	if !errors.Is(err, client.ErrUnverified) && (!errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized) {
-		return err
-	}
-	h, pingErr := c.Ping(e.ctx)
-	if pingErr != nil || h.PID <= 0 {
-		return err
-	}
-	if !daemonListens(e.ctx, c.Port, h.PID) || syscall.Kill(h.PID, 0) != nil {
-		return err
-	}
-	// A daemon of this account with another state directory is not this
-	// one: this state directory's lock must be held, and by that process
-	// where its open files can be seen.
-	ph := client.PortHolder(e.ctx, c.Port)
-	if !client.DaemonRunning() || (ph.StateDir != "" && !paths.SamePath(ph.StateDir, paths.StateDir())) {
-		if ph.Own {
-			return errors.New(ph.Refusal(c.Port))
-		}
-		return err
-	}
-	fmt.Fprintf(e.errOut, "note: the daemon (pid %d, %s) predates verified requests; stopping it with SIGTERM\n", h.PID, h.Version)
-	return syscall.Kill(h.PID, syscall.SIGTERM)
+	return c.Do(e.ctx, http.MethodPost, "/api/shutdown", body, nil)
 }
 
-// daemonListens reports whether pid, a process of this account, listens on
-// port at 127.0.0.1 and at ::1 wherever something answers there. lsof and
-// ss list only what this account may see, so a listener of another account
-// at either address counts against it.
-func daemonListens(ctx context.Context, port, pid int) bool {
-	owners := ports.LoopbackListeners(ctx, port)
-	if owners["127.0.0.1"] != pid {
-		return false
-	}
-	if owners["::1"] == pid {
-		return true
-	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort("::1", strconv.Itoa(port)), 500*time.Millisecond)
-	if err != nil {
-		return true // nothing listens there
-	}
-	conn.Close()
-	return false
-}
+// The service manager as `daemon restart` uses it; tests replace them, so
+// no test reaches the account's service manager.
+var (
+	serviceOwns    = service.Owns
+	serviceRunning = func() bool { return service.Query().Running }
+	restartService = service.Restart
+)
 
-// daemonRestart replaces a running daemon with this binary in place,
-// keeping its servers running. A daemon too old for that, or none at all,
-// is stopped and started again, through the login service when it runs
-// this daemon, so the service keeps supervising it.
+// daemonRestart stops a running daemon and starts this binary's, through
+// the login service when it runs this daemon, so the service keeps
+// supervising it. The servers keep running: the new daemon adopts them,
+// and starts the wanted ones that are not running. It is an explicit
+// start: it ends a deliberate stop (the stop marker) before it asks for
+// a daemon, unless a stop of everything is under way; a stop requested
+// after that wins over the restart.
 func daemonRestart(e *env, c *client.Client) error {
-	marked := daemon.Stopped()
 	old, pingErr := c.Ping(e.ctx)
 	running := pingErr == nil
-	// One that cannot prove itself gets no signed request; shutdown stops it
-	// when it is this account's daemon.
 	if running && old.Verified {
 		if err := refuseDowngrade(old); err != nil {
 			return err
 		}
-		if done, err := upgradeInPlace(e, c, old); done || err != nil {
-			return err
-		}
 	}
-	if service.Owns(e.cfgPath) {
+	if err := stopmark.ClearForStart(); err != nil {
+		return err
+	}
+	if serviceOwns(e.cfgPath) {
 		// A daemon started outside the service holds the lock, so a service
 		// restart alone would not replace it.
-		if running && !service.Query().Running {
+		if running && !serviceRunning() {
 			if err := shutdown(e, c, restartBody); err != nil {
 				return err
 			}
@@ -380,19 +470,19 @@ func daemonRestart(e *env, c *client.Client) error {
 			}
 			running = false
 		}
-		if stoppedMeanwhile(marked) {
+		if stopmark.Stopped() {
 			return errStoppedMeanwhile
 		}
-		err := service.Restart()
+		err := restartService()
 		if err == nil {
 			deadline := time.Now().Add(100 * time.Second)
 			for time.Now().Before(deadline) {
-				if stoppedMeanwhile(marked) {
+				if stopmark.Stopped() {
 					return errStoppedMeanwhile
 				}
 				next := e.nextClient()
 				if h, err := next.Ping(e.ctx); err == nil && h.Verified && (!running || h.PID != old.PID) {
-					fmt.Fprintf(e.out, "daemon restarted by the login service (pid %d) at %s; servers that were running are being restored\n", h.PID, next.Base)
+					fmt.Fprintf(e.out, "daemon restarted by the login service (pid %d) at %s; servers kept running\n", h.PID, next.Base())
 					return nil
 				}
 				time.Sleep(200 * time.Millisecond)
@@ -411,7 +501,7 @@ func daemonRestart(e *env, c *client.Client) error {
 			return err
 		}
 	}
-	if stoppedMeanwhile(marked) {
+	if stopmark.Stopped() {
 		return errStoppedMeanwhile
 	}
 	next := e.nextClient()
@@ -419,37 +509,12 @@ func daemonRestart(e *env, c *client.Client) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(e.out, "daemon restarted (pid %d) at %s; servers that were running are being restored\n", h.PID, next.Base)
-	return nil
-}
-
-// daemonUpgrade replaces a running daemon with this binary in place and
-// fails instead of stopping it when that is not possible, so its servers
-// never restart. The menu bar app runs it for a daemon older than itself.
-func daemonUpgrade(e *env, c *client.Client) error {
-	old, err := c.Ping(e.ctx)
-	if err != nil {
-		return fmt.Errorf("no daemon is running: %w", err)
-	}
-	if !old.Verified {
-		return c.Unverified()
-	}
-	if err := refuseDowngrade(old); err != nil {
-		return err
-	}
-	done, err := upgradeInPlace(e, c, old)
-	if err != nil {
-		return err
-	}
-	if !done {
-		return fmt.Errorf("the daemon (version %s) cannot be upgraded in place; `%s daemon restart` replaces it and restarts its servers", old.Version, app.ID)
-	}
+	fmt.Fprintf(e.out, "daemon restarted (pid %d) at %s; servers kept running\n", h.PID, next.Base())
 	return nil
 }
 
 // refuseDowngrade fails when the running daemon is a newer release than
-// this command: downgrades are not supported. The daemon checks the same
-// for the binary it is asked to run.
+// this command: downgrades are not supported.
 func refuseDowngrade(old client.Health) error {
 	if !app.Newer(old.Version) {
 		return nil
@@ -468,63 +533,6 @@ func (e *env) nextClient() *client.Client {
 		return client.New(p)
 	}
 	return client.New(e.configPort())
-}
-
-// upgradeInPlace asks the daemon to re-execute this binary and waits until
-// the new one answers with this version. It reports false without an error
-// when the daemon predates in-place upgrades.
-func upgradeInPlace(e *env, c *client.Client, old client.Health) (bool, error) {
-	marked := daemon.Stopped()
-	exe, err := os.Executable()
-	if err != nil {
-		return false, nil //nolint:nilerr // without its own path this binary cannot take over; the caller restarts instead
-	}
-	err = c.Do(e.ctx, http.MethodPost, "/api/upgrade", map[string]any{"exe": exe}, nil)
-	if errors.Is(err, client.ErrUnverified) {
-		return false, nil
-	}
-	if apiErr, ok := errors.AsType[*client.APIError](err); ok {
-		// Not found or not implemented: a daemon without in-place upgrades.
-		// Unauthorized: one from before verified requests.
-		if apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusNotImplemented || apiErr.Status == http.StatusUnauthorized {
-			return false, nil
-		}
-		return true, fmt.Errorf("the daemon keeps running %s: %s", old.Version, apiErr.Msg)
-	}
-	// On success the old daemon drops the connection as it turns into the
-	// new one, so err is usually a transport error here.
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		// The new daemon then stops instead of serving, or a stop follows it.
-		if stoppedMeanwhile(marked) {
-			return true, errStoppedMeanwhile
-		}
-		next := e.nextClient()
-		h, err := next.Ping(e.ctx)
-		if err == nil && h.Verified && h.PID == old.PID && !h.StartedAt.Equal(old.StartedAt) {
-			if h.Version != app.Version {
-				return true, fmt.Errorf("the daemon now runs version %s, not %s", h.Version, app.Version)
-			}
-			fmt.Fprintf(e.out, "daemon %s in place to %s (pid %d) at %s; servers kept running\n", app.Replacement(old.Version), h.Version, h.PID, next.Base)
-			return true, nil
-		}
-		if err == nil && h.Verified && h.PID != old.PID {
-			fmt.Fprintf(e.out, "daemon restarted (pid %d) at %s; servers that were running are being restored\n", h.PID, next.Base)
-			return true, nil
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	// The new binary did not come up. A fresh daemon recovers the servers
-	// as after a crash, unless a stop came meanwhile.
-	if stoppedMeanwhile(marked) {
-		return true, errStoppedMeanwhile
-	}
-	next := e.nextClient()
-	h, err := next.Ensure(e.ctx)
-	if err != nil {
-		return true, fmt.Errorf("the upgraded daemon did not answer and none could be started: %w; `%s daemon logs` shows why", err, app.ID)
-	}
-	return true, fmt.Errorf("the upgraded daemon did not answer; started a fresh one (pid %d), which restores servers that were running; `%s daemon logs` shows why", h.PID, app.ID)
 }
 
 // waitGone waits until no daemon holds the state lock, as long as a stop
@@ -580,7 +588,7 @@ func daemonInfo(e *env, c *client.Client, args []string) error {
 	if answered && !h.Verified && cfgErr != nil {
 		err = c.Unverified()
 	} else if answered {
-		out := map[string]any{"running": true, "verified": h.Verified, "url": c.Base, "port": c.Port, "pid": h.PID, "version": h.Version,
+		out := map[string]any{"running": true, "verified": h.Verified, "url": c.Base(), "port": c.Port(), "pid": h.PID, "version": h.Version,
 			"config": e.cfgPath, "stateDir": paths.StateDir(), "cli": app.Version, "tokenFile": filepath.Join(paths.StateDir(), paths.TokenName)}
 		if cfgErr != nil {
 			// The daemon goes on with the last config that loaded.
@@ -597,7 +605,7 @@ func daemonInfo(e *env, c *client.Client, args []string) error {
 		}
 		return printJSON(e, out)
 	}
-	out := map[string]any{"running": false, "stopped": daemon.Stopped(), "config": e.cfgPath, "stateDir": paths.StateDir(), "cli": app.Version, "error": err.Error()}
+	out := map[string]any{"running": false, "stopped": stopmark.Stopped(), "config": e.cfgPath, "stateDir": paths.StateDir(), "cli": app.Version, "error": err.Error()}
 	if cfgErr != nil {
 		out["configError"] = cfgErr.Error()
 		if perr := printJSON(e, out); perr != nil {
@@ -622,13 +630,8 @@ func lingerHint(e *env) {
 	}
 }
 
-// cmdVersion prints the version; `version --handoff` adds the handoff
-// formats this binary reads, which a daemon checks before an upgrade in
-// place hands its servers to it.
-func cmdVersion(e *env, args []string) error {
+// cmdVersion prints the version.
+func cmdVersion(e *env, _ []string) error {
 	fmt.Fprintf(e.out, "%s %s (%s/%s)\n", app.ID, app.Version, runtime.GOOS, runtime.GOARCH)
-	if len(args) == 1 && args[0] == "--handoff" {
-		fmt.Fprintln(e.out, daemon.HandoffFormats())
-	}
 	return nil
 }

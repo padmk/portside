@@ -1,11 +1,14 @@
 package supervisor
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/padmk/portside/internal/config"
 )
@@ -74,24 +77,24 @@ func worktreeConfig(main string) *config.Config {
 func TestForCheckoutCreatesTemporaryCopy(t *testing.T) {
 	main, wt := repoWithWorktree(t)
 	cfg := worktreeConfig(main)
-	state := t.TempDir()
-	s := New(cfg, state)
+	state := stateDir(t)
+	s := testSupervisor(t, cfg, state)
 
 	// The configured server's own checkout, also from a subdirectory.
 	for _, dir := range []string{main, filepath.Join(main, "apps")} {
-		if got, err := s.ForCheckout("web", dir); err != nil || got != "web" {
+		if got, err := s.ForCheckout("web", dir, time.Now().Add(time.Minute)); err != nil || got != "web" {
 			t.Fatalf("own checkout %s: %q, %v", dir, got, err)
 		}
 	}
 
-	name, err := s.ForCheckout("web", filepath.Join(wt, "apps"))
+	name, err := s.ForCheckout("web", filepath.Join(wt, "apps"), time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if name != "web--feature-x" {
 		t.Fatalf("name = %q", name)
 	}
-	if again, err := s.ForCheckout("web", wt); err != nil || again != name {
+	if again, err := s.ForCheckout("web", wt, time.Now().Add(time.Minute)); err != nil || again != name {
 		t.Fatalf("second call: %q, %v", again, err)
 	}
 	sv, ok := s.Lookup(name)
@@ -129,7 +132,7 @@ func TestForCheckoutCreatesTemporaryCopy(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("worktree add: %v\n%s", err, out)
 	}
-	second, err := s.ForCheckout("web", other)
+	second, err := s.ForCheckout("web", other, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,14 +144,14 @@ func TestForCheckoutCreatesTemporaryCopy(t *testing.T) {
 func TestForCheckoutRejectsOtherRepository(t *testing.T) {
 	main, _ := repoWithWorktree(t)
 	_, unrelated := repoWithWorktree(t)
-	s := New(worktreeConfig(main), t.TempDir())
-	if _, err := s.ForCheckout("web", unrelated); err == nil || !strings.Contains(err.Error(), "not a worktree of the repository") {
+	s := testSupervisor(t, worktreeConfig(main), stateDir(t))
+	if _, err := s.ForCheckout("web", unrelated, time.Now().Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "not a worktree of the repository") {
 		t.Errorf("unrelated checkout: %v", err)
 	}
-	if _, err := s.ForCheckout("web", t.TempDir()); err == nil || !strings.Contains(err.Error(), "not a git checkout") {
+	if _, err := s.ForCheckout("web", t.TempDir(), time.Now().Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "not a git checkout") {
 		t.Errorf("plain directory: %v", err)
 	}
-	if _, err := s.ForCheckout("nope", main); err == nil {
+	if _, err := s.ForCheckout("nope", main, time.Now().Add(time.Minute)); err == nil {
 		t.Error("unknown server accepted")
 	}
 }
@@ -158,34 +161,33 @@ func TestForCheckoutRejectsOtherRepository(t *testing.T) {
 // and runs no copy; the main checkout of a server in a linked worktree does.
 func TestForCheckoutRequiresRegisteredWorktree(t *testing.T) {
 	main, wt := repoWithWorktree(t)
-	s := New(worktreeConfig(main), t.TempDir())
+	s := testSupervisor(t, worktreeConfig(main), stateDir(t))
 	for _, target := range []string{filepath.Join(main, ".git"), filepath.Join(main, ".git", "worktrees", filepath.Base(wt))} {
 		fake := realDir(t.TempDir())
 		if err := os.WriteFile(filepath.Join(fake, ".git"), []byte("gitdir: "+target+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if name, err := s.ForCheckout("web", fake); err == nil || !strings.Contains(err.Error(), "not a worktree of the repository") {
+		if name, err := s.ForCheckout("web", fake, time.Now().Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "not a worktree of the repository") {
 			t.Errorf(".git pointing at %s: %q, %v", target, name, err)
 		}
 	}
 
 	cfg := worktreeConfig(wt)
-	s = New(cfg, t.TempDir())
-	if name, err := s.ForCheckout("web", main); err != nil || name == "web" {
+	s = testSupervisor(t, cfg, stateDir(t))
+	if name, err := s.ForCheckout("web", main, time.Now().Add(time.Minute)); err != nil || name == "web" {
 		t.Errorf("main checkout of a server in a linked worktree: %q, %v", name, err)
 	}
 }
 
 // A worktree copy keeps the definition it was created with: a config
-// change of its origin leaves it alone. It survives an upgrade in place
-// with that definition, and is absent after a cold start of the daemon,
-// until the next ensure for the worktree creates it again.
+// change of its origin leaves it alone. It is absent after a cold start of
+// the daemon, until the next ensure for the worktree creates it again.
 func TestTemporaryServersPersistAndGo(t *testing.T) {
 	main, wt := repoWithWorktree(t)
 	cfg := worktreeConfig(main)
-	state := t.TempDir()
-	s := New(cfg, state)
-	name, err := s.ForCheckout("web", wt)
+	state := stateDir(t)
+	s := testSupervisor(t, cfg, state)
+	name, err := s.ForCheckout("web", wt, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,24 +202,17 @@ func TestTemporaryServersPersistAndGo(t *testing.T) {
 		t.Fatalf("after reload: %+v %v, want %+v", sv, ok, frozen)
 	}
 
-	// A daemon that took over in place restores it, still as created.
-	up := New(edited, state)
-	up.Adopt(nil)
-	if sv := lookup(up); !up.IsTemporary(name) || sv.Cmd != frozen.Cmd || sv.Port != frozen.Port || sv.Dir != frozen.Dir {
-		t.Fatalf("after an upgrade: temporary=%v %+v, want %+v", up.IsTemporary(name), sv, frozen)
-	}
-
-	// A cold start does not; the next ensure creates it from the config
-	// of then.
-	cold := New(edited, state)
-	cold.Recover(true)
+	// A cold start (another boot) does not; the next ensure creates it
+	// from the config of then.
+	cold := testSupervisor(t, edited, afterReboot(t, state))
+	cold.Recover()
 	if cold.IsTemporary(name) {
 		t.Fatal("restored after a cold start")
 	}
-	if again, err := cold.ForCheckout("web", wt); err != nil || again != name || lookup(cold).Cmd != edited.Servers[1].Cmd {
+	if again, err := cold.ForCheckout("web", wt, time.Now().Add(time.Minute)); err != nil || again != name || lookup(cold).Cmd != edited.Servers[1].Cmd {
 		t.Fatalf("ensure after a cold start: %q, %v, %+v", again, err, lookup(cold))
 	}
-	s2 := up
+	s2 := s
 
 	// Stopping it on request removes it.
 	if err := s2.Dismiss(name); err != nil {
@@ -226,14 +221,9 @@ func TestTemporaryServersPersistAndGo(t *testing.T) {
 	if _, ok := s2.Lookup(name); ok {
 		t.Error("still present after Dismiss")
 	}
-	s3 := New(cfg, state)
-	s3.Adopt(nil)
-	if s3.IsTemporary(name) {
-		t.Error("restored after Dismiss")
-	}
 
 	// It goes when its origin leaves the config.
-	name, _ = s2.ForCheckout("web", wt)
+	name, _ = s2.ForCheckout("web", wt, time.Now().Add(time.Minute))
 	s2.Apply(&config.Config{Port: 7878, Servers: cfg.Servers[:1]})
 	if _, ok := s2.Lookup(name); ok {
 		t.Error("kept without its origin")
@@ -241,12 +231,120 @@ func TestTemporaryServersPersistAndGo(t *testing.T) {
 
 	// And when its checkout is deleted.
 	s2.Apply(cfg)
-	name, _ = s2.ForCheckout("web", wt)
+	name, _ = s2.ForCheckout("web", wt, time.Now().Add(time.Minute))
 	if err := os.RemoveAll(wt); err != nil {
 		t.Fatal(err)
 	}
 	s2.pruneTemporary()
 	if _, ok := s2.Lookup(name); ok {
 		t.Error("kept after its checkout was deleted")
+	}
+}
+
+// Pruning copies whose checkouts are gone dismisses one at a time; a copy
+// the config replaces by a configured server of its name meanwhile is not
+// pruned: the configured server keeps running.
+func TestPruneKeepsReplacementServer(t *testing.T) {
+	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{
+		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second,
+		Cmd: `trap 'sleep 1; exit 0' INT; echo up; while :; do sleep 0.1; done`,
+	}}}
+	s := testSupervisor(t, cfg, stateDir(t))
+	var names []string
+	for _, label := range []string{"a", "b"} {
+		dir := filepath.Join(t.TempDir(), label)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		name, err := s.addTemporary(cfg.Servers[0], dir, ".", time.Now().Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Start(name, StartOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		waitLog(t, s, name, upLine)
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	done := make(chan struct{})
+	go func() {
+		s.pruneTemporary()
+		close(done)
+	}()
+	defer receiveWithin(t, done)
+	var first, next string
+	waitFor(t, "the first dismissal", func() bool {
+		for i, name := range names {
+			if viewOf(s, name).Status == Stopping {
+				first, next = name, names[1-i]
+				return true
+			}
+		}
+		return false
+	})
+	newDef := cfg.Servers[0]
+	newDef.Name = next
+	newDef.Cmd = "sleep 60"
+	s.Apply(&config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{cfg.Servers[0], newDef}})
+	startOnceNotBusy(t, s, next)
+	waitFor(t, "the replacement running", func() bool {
+		return !s.IsTemporary(next) && viewOf(s, next).Status == Running
+	})
+	receiveWithin(t, done)
+	waitFor(t, first+" gone", func() bool { _, ok := s.Logs(first); return !ok })
+	if v := viewOf(s, next); v.Status != Running {
+		t.Errorf("prune stopped replacement %s, status %s", next, v.Status)
+	}
+}
+
+// A temporary copy keeps its frozen definition, but its launch reads the
+// global settings: a reload that changes them while the copy's spec is
+// being built builds it again, and the copy starts with the new ones.
+func TestReloadDuringACopysSpecRebuildsItForTheGlobalSettings(t *testing.T) {
+	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{Name: "web", Cmd: "sleep 60", Dir: t.TempDir(), Port: freePort(t), Enabled: true, Stop: time.Second}}}
+	s := testSupervisor(t, cfg, stateDir(t))
+	name, err := s.addTemporary(cfg.Servers[0], t.TempDir(), ".", time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var specs atomic.Int32
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	s.SetPortRelease(func(ctx context.Context, _ int) {
+		if specs.Add(1) > 1 {
+			return
+		}
+		entered <- struct{}{}
+		<-release
+	})
+	started := make(chan error, 1)
+	go func() { started <- s.Start(name, StartOptions{}) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("the spec was not built")
+	}
+	next := *cfg
+	next.Shell = "bash"
+	applied := make(chan struct{})
+	go func() { s.Apply(&next); close(applied) }()
+	waitFor(t, "the reload to take the config", func() bool { return s.Config().Shell == "bash" })
+	close(release)
+	receiveWithin(t, applied)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the copy running", func() bool { return viewOf(s, name).PID != 0 })
+	if n := specs.Load(); n != 2 {
+		t.Fatalf("%d specs, want 2", n)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _, run, _ := s.liveRunLocked(name)
+	if m := s.metaLocked(run); m == nil || m.Shell != "bash" {
+		t.Fatalf("the copy launched with %+v", m)
 	}
 }

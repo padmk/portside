@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/logbuf"
 )
 
 // Limits that keep a plain logs reply readable for an agent.
@@ -24,11 +24,12 @@ const (
 // ?since= (a duration such as 10m, or an RFC 3339 time) keeps later lines;
 // ?timestamps=1 prefixes each line with its local time.
 type logQuery struct {
-	lines   int
-	match   *regexp.Regexp
-	context int
-	since   time.Time
-	times   bool
+	lines    int
+	match    *regexp.Regexp
+	context  int
+	since    time.Time
+	hasSince bool
+	times    bool
 }
 
 func parseLogQuery(r *http.Request) (logQuery, error) {
@@ -47,6 +48,7 @@ func parseLogQuery(r *http.Request) (logQuery, error) {
 		q.context = min(n, maxContext)
 	}
 	if since := v.Get("since"); since != "" {
+		q.hasSince = true
 		if d, err := time.ParseDuration(since); err == nil && d > 0 {
 			q.since = time.Now().Add(-d)
 		} else if t, err := time.Parse(time.RFC3339, since); err == nil {
@@ -62,14 +64,16 @@ func parseLogQuery(r *http.Request) (logQuery, error) {
 // writeLines answers with the lines q selects as plain text. Long lines are
 // cut, and the oldest lines are dropped to fit the reply size; notes go
 // first, in brackets, so a reader knows what it is not seeing.
-func writeLines(w http.ResponseWriter, q logQuery, all []supervisor.Line, notes ...string) {
+func writeLines(w http.ResponseWriter, q logQuery, all []logbuf.Line, notes ...string) {
 	now := time.Now()
-	if !q.since.IsZero() {
-		from := len(all)
-		for from > 0 && !all[from-1].At.IsZero() && !all[from-1].At.Before(q.since) {
-			from--
+	if q.hasSince {
+		var recent []logbuf.Line
+		for _, line := range all {
+			if !line.At.IsZero() && !line.At.Before(q.since) {
+				recent = append(recent, line)
+			}
 		}
-		all = all[from:]
+		all = recent
 	}
 	if q.times {
 		notes = append([]string{"times are local; now " + now.Format("2006-01-02 15:04:05")}, notes...)
@@ -113,7 +117,7 @@ func writeLines(w http.ResponseWriter, q logQuery, all []supervisor.Line, notes 
 
 // pick returns the indexes of the trailing lines, or of the trailing
 // matches with their context, with -1 where a gap is, as grep shows "--".
-func (q logQuery) pick(lines []supervisor.Line) []int {
+func (q logQuery) pick(lines []logbuf.Line) []int {
 	var out []int
 	if q.match == nil {
 		for i := max(len(lines)-q.lines, 0); i < len(lines); i++ {

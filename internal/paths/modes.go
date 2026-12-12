@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // The config can hold secrets in server environments and the logs can hold
@@ -19,10 +18,10 @@ const (
 
 // stateEntries are the files the daemon and its clients keep at the top of
 // the state directory. In a state directory chosen by the user only these,
-// the logs directory and the directory itself are tightened.
+// the logs and shims directories and the directory itself are tightened.
 var stateEntries = []string{
 	TokenName, "auto-port", "container-stops.json", LockName, "daemon.log",
-	PortName, DashboardHostName, "handoff.json", "last-good-config.json",
+	PortName, DashboardHostName, "last-good-config.json",
 	"remote-tokens.json", "remote.json", "share-devices.json", "share-target",
 	"remote-instance", "state.json", "stopped", TUIPrefsName,
 }
@@ -53,28 +52,14 @@ func WriteFileMode(path string, data []byte, mode os.FileMode) error {
 
 const tempSuffix = ".tmp"
 
-// tempTarget returns the file name a temporary file left by WriteFile was
-// meant to replace, and whether name is such a file.
-func tempTarget(name string) (string, bool) {
-	base, ok := strings.CutSuffix(name, tempSuffix)
-	if !ok || !strings.HasPrefix(base, ".") {
-		return "", false
-	}
-	i := strings.LastIndex(base, "-")
-	if i <= 1 {
-		return "", false
-	}
-	return base[1:i], true
-}
-
 // Restrict removes group and other access from the product's config and state.
 //
 // The default config and state directories belong to the product, so they are
 // tightened with everything in them. A config file elsewhere is tightened on
 // its own, and a state directory elsewhere is tightened itself together with
-// the product's files and logs in it; other files in such directories keep
-// their modes. Parent directories such as ~/.config are left alone, and
-// symlinks are not followed.
+// the product's files, logs and run directories in it; other files in such
+// directories keep their modes. Parent directories such as ~/.config are
+// left alone, and symlinks are not followed.
 func Restrict(cfgPath, stateDir string) {
 	if SamePath(stateDir, defaultStateDir()) {
 		restrictTree(stateDir)
@@ -84,6 +69,7 @@ func Restrict(cfgPath, stateDir string) {
 			restrict(filepath.Join(stateDir, name))
 		}
 		restrictTree(LogDir(stateDir))
+		restrictTree(ShimsDir(stateDir))
 	}
 	if dir := filepath.Dir(cfgPath); SamePath(dir, defaultConfigDir()) {
 		restrictTree(dir)

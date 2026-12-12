@@ -115,7 +115,14 @@ export function App() {
       )}
       {/* While the daemon is unreachable the last state stays on screen, dimmed and out of reach. */}
       <main className="main" key={machine} inert={offline} data-offline={offline || undefined}>
-        {connection === 'unauthorized' ? (
+        {connection === 'retired' ? (
+          <div className="boot" role="status">
+            <Mark className="boot-mark" />
+            <p>
+              {t('auth.retired')} <code className="mono">portside open</code>
+            </p>
+          </div>
+        ) : connection === 'unauthorized' ? (
           <div className="boot" role="status">
             <Mark className="boot-mark" />
             <h1 className="boot-title">{t('auth.title')}</h1>
@@ -170,7 +177,7 @@ export function App() {
       {dialog?.kind === 'shortcuts' && <ShortcutsDialog />}
       {dialog?.kind === 'computers' && <ComputersDialog />}
       {dialog?.kind === 'palette' && state && <Palette state={state} />}
-      {dialog?.kind === 'stopAndStart' && <FreePortConfirm key={dialog.name} holder={dialog.holder} thenStart={dialog.name} onClose={closeDialog} />}
+      {dialog?.kind === 'freePort' && <FreePortConfirm key={dialog.name} holder={dialog.holder} server={dialog.name} onClose={closeDialog} />}
       {dialog?.kind === 'stopAll' && (
         <ConfirmDialog
           title={t('confirm.stopAllTitle')}

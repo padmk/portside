@@ -1,21 +1,20 @@
 package supervisor
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"regexp"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/creack/pty"
-
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/paths"
+	"github.com/padmk/portside/internal/shim"
+	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
 func TestHealthNeedsSuccessOrRedirect(t *testing.T) {
@@ -46,12 +45,13 @@ func startedFor(t *testing.T, s *Supervisor, d time.Duration) Status {
 }
 
 func TestReadyLogHoldsStartingUntilTheLine(t *testing.T) {
-	s := lifecycleSupervisor(t, "echo booting; sleep 3; echo 'Worker ready'; sleep 60", config.RestartNo)
-	s.procs["web"].cfg.ReadyLog = `Worker ready$`
+	s := hookServer(t, "echo booting; sleep 3; echo 'Worker ready'; sleep 60", config.RestartNo, func(sv *config.Server) {
+		sv.ReadyLog = `Worker ready$`
+	})
 	if st := startedFor(t, s, 2*time.Second); st != Starting {
 		t.Fatalf("status before the line: %s", st)
 	}
-	if err := s.WaitReady(context.Background(), "web", time.Time{}, 5*time.Second); err != nil {
+	if err := s.Start("web", untilReady(5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if st := s.Snapshot(19000)[0].Status; st != Running {
@@ -60,110 +60,82 @@ func TestReadyLogHoldsStartingUntilTheLine(t *testing.T) {
 }
 
 func TestReadyAfterDelaysRunning(t *testing.T) {
-	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
-	s.procs["web"].cfg.ReadyAfter = 3 * time.Second
+	s := hookServer(t, "sleep 60", config.RestartNo, func(sv *config.Server) { sv.ReadyAfter = 3 * time.Second })
 	if st := startedFor(t, s, 2*time.Second); st != Starting {
 		t.Fatalf("status before ready_after: %s", st)
 	}
-	if err := s.WaitReady(context.Background(), "web", time.Time{}, 5*time.Second); err != nil {
+	if err := s.Start("web", untilReady(5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestReadyLogSeesALineInAFlood(t *testing.T) {
-	p := &proc{logs: NewMemoryLog()}
-	p.logs.WatchLines(newReadyMatcher(p, regexp.MustCompile(`^Worker ready$`), nil, time.Time{}).watch)
-	for i := range 20000 {
-		fmt.Fprintf(p.logs, "\x1b[2mline %d\x1b[0m\r\n", i)
-		if i == 12345 {
-			fmt.Fprint(p.logs, "Worker re")
-			fmt.Fprint(p.logs, "ady\r\n")
-		}
+// A ready_log pattern sees a line as the terminal shows it: without its
+// terminal codes and carriage return.
+func TestReadyLineMatchSeesThePlainLine(t *testing.T) {
+	match := readyLineMatch(regexp.MustCompile(`^Worker ready$`))
+	if !match("\x1b[32mWorker ready\x1b[0m\r") {
+		t.Fatal("a colored line ending in a carriage return did not match")
 	}
-	if !p.logReady.Load() {
-		t.Fatal("the ready line was missed")
+	if match("Worker ready not yet\r") {
+		t.Fatal("a longer line matched")
 	}
 }
 
-// adopt hands script, running in a terminal, to s as server web, as an
-// upgrade in place does with h's fields filled in.
-func adopt(t *testing.T, s *Supervisor, script string, h Handoff) {
+// An adopted run whose ready line is older than the ready_log wait stays
+// ready: the first daemon matched the line and wrote the ready marker, so
+// the next daemon serves the run to its dependents and to Ensure.
+func TestAdoptedReadyRunServesDependentsWhenItsLineIsOld(t *testing.T) {
+	state := stateDir(t)
+	dir := t.TempDir()
+	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{
+		{Name: "web", Cmd: "echo 'Worker ready'; exec sleep 60", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, ReadyLog: `Worker ready$`},
+		{Name: "api", Cmd: "exec sleep 60", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, DependsOn: []string{"web"}},
+	}}
+	first := New(cfg, state)
+	first.env.Store(os.Environ())
+	if err := first.Start("web", untilReady(10*time.Second)); err != nil {
+		t.Fatalf("web in the first daemon: %v", err)
+	}
+	// The first daemon detaches: web keeps running for the next one.
+	ask(t, first.h, "detach", func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} })
+	if err := first.h.close(soon()); err != nil {
+		t.Fatal(err)
+	}
+	ageRunStart(t, state, 3*time.Minute)
+
+	second := New(cfg, state)
+	second.env.Store(os.Environ())
+	t.Cleanup(func() { second.Shutdown(nil) })
+	if err := second.Start("web", untilReady(10*time.Second)); err != nil {
+		t.Fatalf("adopted web: %v", err)
+	}
+	if err := second.Start("api", untilReady(15*time.Second)); err != nil {
+		t.Fatalf("dependent api did not start on the adopted web: %v", err)
+	}
+}
+
+// ageRunStart moves the start time of the only run in state back by by,
+// as if the run had started that long ago.
+func ageRunStart(t *testing.T, state string, by time.Duration) {
 	t.Helper()
-	cmd := exec.Command("sh", "-c", script)
-	f, err := pty.Start(cmd)
+	entries, err := os.ReadDir(paths.ShimsDir(state))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("run directories: %d, %v; want one", len(entries), err)
+	}
+	file := filepath.Join(paths.ShimsDir(state), entries[0].Name(), shim.ChildFile)
+	var child shim.Child
+	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid := cmd.Process.Pid
-	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
-	fd, err := syscall.Dup(int(f.Fd()))
-	if err != nil {
+	if err := json.Unmarshal(data, &child); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
-	h.Name, h.PID, h.PIDStart, h.PTY, h.Want = "web", pid, processStart(pid), fd, true
-	if h.StartedAt.IsZero() {
-		h.StartedAt = time.Now().Add(-time.Minute)
+	child.At = child.At.Add(-by)
+	if data, err = json.Marshal(child); err != nil {
+		t.Fatal(err)
 	}
-	if got := s.Adopt([]Handoff{h}); len(got) != 1 {
-		t.Fatalf("adopted %v", got)
-	}
-	s.Recover(true)
-}
-
-func TestAdoptedServerKeepsWaitingForItsReadyLine(t *testing.T) {
-	waiting := false
-	for _, c := range []struct {
-		name, pending, script string
-		ready                 bool
-	}{
-		{"line still to come", "", "sleep 1; echo 'Worker ready'; sleep 60", true},
-		{"line split by the upgrade", "Worker re", "sleep 1; echo 'ady'; sleep 60", true},
-		{"pattern after other text", "Not ", "sleep 1; echo 'Worker ready'; sleep 60", false},
-		{"a character split by the upgrade", "Za\xc5", `sleep 1; printf '\274\303\263\305\202\304\207\n'; sleep 60`, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s := lifecycleSupervisor(t, "unused", config.RestartNo)
-			cfg := s.procs["web"].cfg
-			cfg.ReadyLog = `^(Worker ready|Zażółć)$`
-			// Through JSON, as the handoff file carries it.
-			var h Handoff
-			data, _ := json.Marshal(Handoff{Config: cfg, Status: Starting, LogReady: &waiting, LogLine: []byte(c.pending)})
-			if err := json.Unmarshal(data, &h); err != nil {
-				t.Fatal(err)
-			}
-			adopt(t, s, c.script, h)
-			if st := s.Snapshot(19000)[0].Status; st != Starting {
-				t.Fatalf("adopted server before its ready line: %s", st)
-			}
-			time.Sleep(2500 * time.Millisecond)
-			if st := s.Snapshot(19000)[0].Status; (st == Running) != c.ready {
-				t.Fatalf("status %s, want ready %v", st, c.ready)
-			}
-		})
-	}
-}
-
-func TestAdoptedServerKeepsItsLostReadiness(t *testing.T) {
-	s := lifecycleSupervisor(t, "unused", config.RestartNo)
-	cfg := s.procs["web"].cfg
-	cfg.Port = 1 // nothing listens there
-	adopt(t, s, "sleep 60", Handoff{Config: cfg, Status: Running, Note: "not listening on :1", MissingSince: time.Now().Add(-time.Minute)})
-	if v := s.Snapshot(19000)[0]; !v.Unready || v.Health(false).Ready {
-		t.Fatalf("lost readiness hidden by the upgrade: unready %v, health %+v", v.Unready, v.Health(false))
-	}
-}
-
-func TestReadyLogWaitsForTheWholeLine(t *testing.T) {
-	p := &proc{logs: NewMemoryLog()}
-	p.logs.WatchLines(newReadyMatcher(p, regexp.MustCompile(`^Worker ready$`), nil, time.Time{}).watch)
-	fmt.Fprint(p.logs, "Worker ready")
-	fmt.Fprint(p.logs, " not yet\r\n")
-	if p.logReady.Load() {
-		t.Fatal("a line that only began like the pattern matched")
-	}
-	fmt.Fprint(p.logs, "Worker ready\r\n")
-	if !p.logReady.Load() {
-		t.Fatal("the whole line did not match")
+	if err := os.WriteFile(file, data, paths.FileMode); err != nil {
+		t.Fatal(err)
 	}
 }

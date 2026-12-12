@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/logbuf"
 	"github.com/padmk/portside/internal/supervisor"
 )
 
@@ -24,15 +25,15 @@ func query(t *testing.T, rawQuery string) logQuery {
 	return q
 }
 
-func mkLines(texts ...string) []supervisor.Line {
-	out := make([]supervisor.Line, len(texts))
+func mkLines(texts ...string) []logbuf.Line {
+	out := make([]logbuf.Line, len(texts))
 	for i, s := range texts {
 		out[i].Text = s
 	}
 	return out
 }
 
-func render(q logQuery, lines []supervisor.Line, notes ...string) (string, *httptest.ResponseRecorder) {
+func render(q logQuery, lines []logbuf.Line, notes ...string) (string, *httptest.ResponseRecorder) {
 	rec := httptest.NewRecorder()
 	writeLines(rec, q, lines, notes...)
 	return rec.Body.String(), rec
@@ -40,7 +41,7 @@ func render(q logQuery, lines []supervisor.Line, notes ...string) (string, *http
 
 func TestParseLogQueryDefaults(t *testing.T) {
 	q := query(t, "")
-	if q.lines != 200 || q.match != nil || q.context != 0 || !q.since.IsZero() || q.times {
+	if q.lines != 200 || q.match != nil || q.context != 0 || q.hasSince || q.times {
 		t.Errorf("defaults = %+v", q)
 	}
 }
@@ -255,23 +256,23 @@ func TestWriteLinesMatchWithContext(t *testing.T) {
 
 func TestWriteLinesSince(t *testing.T) {
 	now := time.Now()
-	lines := []supervisor.Line{
+	lines := []logbuf.Line{
 		{At: now.Add(-3 * time.Hour), Text: "old"},
 		{At: now.Add(-90 * time.Minute), Text: "older than since"},
 		{At: now.Add(-30 * time.Minute), Text: "recent"},
 		{At: now.Add(-1 * time.Minute), Text: "newest"},
 	}
-	body, _ := render(logQuery{lines: 10, since: now.Add(-time.Hour)}, lines)
+	body, _ := render(logQuery{lines: 10, hasSince: true, since: now.Add(-time.Hour)}, lines)
 	if body != "recent\nnewest\n" {
 		t.Errorf("body = %q", body)
 	}
-	body, _ = render(logQuery{lines: 10, since: now.Add(time.Minute)}, lines)
+	body, _ = render(logQuery{lines: 10, hasSince: true, since: now.Add(time.Minute)}, lines)
 	if body != "" {
 		t.Errorf("body with a future since = %q", body)
 	}
 	// A line exactly at since is kept.
 	at := now.Add(-time.Hour)
-	body, _ = render(logQuery{lines: 10, since: at}, []supervisor.Line{{At: at.Add(-time.Second), Text: "x"}, {At: at, Text: "edge"}})
+	body, _ = render(logQuery{lines: 10, hasSince: true, since: at}, []logbuf.Line{{At: at.Add(-time.Second), Text: "x"}, {At: at, Text: "edge"}})
 	if body != "edge\n" {
 		t.Errorf("body at the edge = %q", body)
 	}
@@ -279,20 +280,40 @@ func TestWriteLinesSince(t *testing.T) {
 
 func TestWriteLinesSinceDropsLinesWithoutTime(t *testing.T) {
 	now := time.Now()
-	lines := []supervisor.Line{{Text: "undated"}, {At: now, Text: "dated"}}
-	body, _ := render(logQuery{lines: 10, since: now.Add(-time.Hour)}, lines)
+	lines := []logbuf.Line{{Text: "undated"}, {At: now, Text: "dated"}}
+	body, _ := render(logQuery{lines: 10, hasSince: true, since: now.Add(-time.Hour)}, lines)
 	if body != "dated\n" {
 		t.Errorf("body = %q", body)
 	}
 }
 
+func TestWriteLinesSinceKeepsRedrawnRowBeforeHistory(t *testing.T) {
+	logs := logbuf.NewMemoryLog()
+	logs.AppendHistory([]byte("previous row\nundated context\n"))
+	_, _ = logs.Write([]byte("\x1b[2AERROR fresh\n"))
+	for _, raw := range []string{"since=10m&lines=1", "since=10m&match=error&context=1"} {
+		body, _ := render(query(t, raw), logs.TimedLines())
+		if body != "ERROR fresh\n" {
+			t.Errorf("%s: body = %q, want the fresh redrawn row alone", raw, body)
+		}
+	}
+}
+
+func TestWriteLinesSinceExplicitZero(t *testing.T) {
+	lines := []logbuf.Line{{Text: "undated"}, {At: time.Now(), Text: "dated"}}
+	body, _ := render(query(t, "since=0001-01-01T00:00:00Z"), lines)
+	if body != "dated\n" {
+		t.Errorf("body = %q, want only dated rows", body)
+	}
+}
+
 func TestWriteLinesSinceThenTail(t *testing.T) {
 	now := time.Now()
-	var lines []supervisor.Line
+	var lines []logbuf.Line
 	for i := range 10 {
-		lines = append(lines, supervisor.Line{At: now.Add(time.Duration(i-10) * time.Minute), Text: fmt.Sprint("l", i)})
+		lines = append(lines, logbuf.Line{At: now.Add(time.Duration(i-10) * time.Minute), Text: fmt.Sprint("l", i)})
 	}
-	body, _ := render(logQuery{lines: 2, since: now.Add(-5*time.Minute - time.Second)}, lines)
+	body, _ := render(logQuery{lines: 2, hasSince: true, since: now.Add(-5*time.Minute - time.Second)}, lines)
 	if body != "l8\nl9\n" {
 		t.Errorf("body = %q", body)
 	}
@@ -302,7 +323,7 @@ func TestWriteLinesTimestamps(t *testing.T) {
 	now := time.Now()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 34, 56, 0, time.Local)
 	old := time.Date(2020, 3, 4, 5, 6, 7, 0, time.Local)
-	lines := []supervisor.Line{
+	lines := []logbuf.Line{
 		{At: old, Text: "ancient"},
 		{Text: "unknown"},
 		{At: today, Text: "today"},
@@ -323,7 +344,7 @@ func TestWriteLinesTimestamps(t *testing.T) {
 
 func TestWriteLinesTimestampsLeaveGapMarkerBare(t *testing.T) {
 	now := time.Now()
-	lines := []supervisor.Line{{At: now, Text: "hit"}, {At: now, Text: "x"}, {At: now, Text: "x"}, {At: now, Text: "hit"}}
+	lines := []logbuf.Line{{At: now, Text: "hit"}, {At: now, Text: "x"}, {At: now, Text: "x"}, {At: now, Text: "hit"}}
 	q := logQuery{lines: 10, times: true, match: regexp.MustCompile("hit")}
 	body, _ := render(q, lines)
 	got := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
@@ -333,7 +354,7 @@ func TestWriteLinesTimestampsLeaveGapMarkerBare(t *testing.T) {
 }
 
 func TestWriteLinesNoTimestampNoteByDefault(t *testing.T) {
-	body, _ := render(logQuery{lines: 5}, []supervisor.Line{{At: time.Now(), Text: "x"}})
+	body, _ := render(logQuery{lines: 5}, []logbuf.Line{{At: time.Now(), Text: "x"}})
 	if body != "x\n" {
 		t.Errorf("body = %q", body)
 	}
@@ -365,8 +386,8 @@ func TestWriteLinesCutsLongLines(t *testing.T) {
 }
 
 func TestWriteLinesCutLineWithTimestamp(t *testing.T) {
-	line := supervisor.Line{Text: strings.Repeat("a", maxLineBytes)}
-	body, _ := render(logQuery{lines: 1, times: true}, []supervisor.Line{line})
+	line := logbuf.Line{Text: strings.Repeat("a", maxLineBytes)}
+	body, _ := render(logQuery{lines: 1, times: true}, []logbuf.Line{line})
 	got := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
 	last := got[len(got)-1]
 	// The stamp counts toward the limit.
@@ -383,9 +404,9 @@ func tail(s string, n int) string {
 }
 
 func TestWriteLinesCapsReply(t *testing.T) {
-	var lines []supervisor.Line
+	var lines []logbuf.Line
 	for i := range 1000 {
-		lines = append(lines, supervisor.Line{Text: fmt.Sprintf("%04d", i) + strings.Repeat("x", 996)})
+		lines = append(lines, logbuf.Line{Text: fmt.Sprintf("%04d", i) + strings.Repeat("x", 996)})
 	}
 	body, _ := render(logQuery{lines: 1000}, lines, "note")
 	// Each kept line costs 1001 bytes: 261 of them fit in 256 KiB.
@@ -403,9 +424,9 @@ func TestWriteLinesCapsReply(t *testing.T) {
 }
 
 func TestWriteLinesUnderCapHasNoNote(t *testing.T) {
-	var lines []supervisor.Line
+	var lines []logbuf.Line
 	for range 200 {
-		lines = append(lines, supervisor.Line{Text: strings.Repeat("y", 1000)})
+		lines = append(lines, logbuf.Line{Text: strings.Repeat("y", 1000)})
 	}
 	body, _ := render(logQuery{lines: 200}, lines)
 	if strings.Contains(body, "left out") || strings.Count(body, "\n") != 200 {
@@ -415,9 +436,9 @@ func TestWriteLinesUnderCapHasNoNote(t *testing.T) {
 
 func TestWriteLinesCapKeepsNewestEvenWhenLarge(t *testing.T) {
 	// Every line is a maximal 4 KiB line plus its cut note.
-	var lines []supervisor.Line
+	var lines []logbuf.Line
 	for i := range 100 {
-		lines = append(lines, supervisor.Line{Text: fmt.Sprintf("%03d", i) + strings.Repeat("z", maxLineBytes)})
+		lines = append(lines, logbuf.Line{Text: fmt.Sprintf("%03d", i) + strings.Repeat("z", maxLineBytes)})
 	}
 	body, _ := render(logQuery{lines: 100}, lines)
 	if !strings.Contains(body, "earlier lines left out") || !strings.Contains(body, "099z") {
@@ -492,7 +513,7 @@ func TestStampedLinesEmpty(t *testing.T) {
 
 func TestStampedLinesFeedWriteLines(t *testing.T) {
 	data := "2020-03-04T05:06:07Z a\n2020-03-04T05:06:08Z b\n"
-	body, _ := render(logQuery{lines: 10, since: time.Date(2020, 3, 4, 5, 6, 8, 0, time.UTC)}, stampedLines([]byte(data)))
+	body, _ := render(logQuery{lines: 10, hasSince: true, since: time.Date(2020, 3, 4, 5, 6, 8, 0, time.UTC)}, stampedLines([]byte(data)))
 	if body != "b\n" {
 		t.Errorf("body = %q", body)
 	}
@@ -500,7 +521,7 @@ func TestStampedLinesFeedWriteLines(t *testing.T) {
 
 func TestClearLogsUnknownServer(t *testing.T) {
 	cfg := &config.Config{Servers: []config.Server{{Name: "web"}}}
-	sup := supervisor.New(cfg, t.TempDir())
+	sup := supervisor.New(cfg, shortStateDir(t))
 	defer sup.Shutdown(nil)
 	srv := &Server{sup: sup}
 	for _, name := range []string{"missing", "web"} {

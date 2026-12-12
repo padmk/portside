@@ -313,7 +313,7 @@ func (p *Pane) resolveKill(arg string) tea.Cmd {
 	return func() tea.Msg { return act }
 }
 
-// Do runs the list's keys; kill, stop-and-start, open and copy-url go to the
+// Do runs the list's keys; kill, free-port, open and copy-url go to the
 // root model as ui.ActMsg on the cursor's listener, and esc clears the
 // filter, then closes the pane.
 func (p *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {

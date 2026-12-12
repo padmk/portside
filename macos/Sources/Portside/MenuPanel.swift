@@ -162,7 +162,7 @@ struct MenuPanel: View {
                 Button("Start Daemon") { store.startDaemon() }
             } else {
                 Button("Restart Daemon") { store.restartDaemon() }
-                Button("Stop Daemon and Servers") { store.stopDaemon() }
+                Button("Stop Daemon") { store.stopDaemon() }
             }
             Divider()
             Button("About \(Brand.name)") { actions.about() }
@@ -196,8 +196,8 @@ struct MenuPanel: View {
         case .starting(let msg):
             banner(icon: "bolt.horizontal.circle", text: "Starting the daemon... " + msg, tint: .orange)
         case .stopped:
-            banner(icon: "pause.circle", text: "The daemon is stopped. Servers are not running.", tint: .secondary,
-                   button: ("Start", { store.startDaemon() }))
+            banner(icon: "pause.circle", text: "The daemon is stopped. Servers it started may still be running.", tint: .secondary,
+                   button: ("Start", { store.startDaemon() }), secondary: ("Stop Servers", { store.stopServers() }))
         case .configError(let err):
             banner(icon: "exclamationmark.triangle", text: "Config error: " + err, tint: .red,
                    button: ("Edit", { store.open("config") }))
@@ -211,19 +211,22 @@ struct MenuPanel: View {
             banner(icon: "arrow.up.circle",
                    text: "The daemon runs version \(running), newer than this app. Update the app, for example: brew upgrade --cask portside",
                    tint: .blue, button: nil)
-        case let .differs(running, failure):
+        case .differs(let running):
             banner(icon: "arrow.triangle.2.circlepath",
-                   text: "The daemon runs version \(running), which differs from this app."
-                       + (failure.map { " Updating it failed: " + $0 } ?? ""), tint: .blue,
+                   text: "The daemon runs version \(running), which differs from this app.", tint: .blue,
                    button: ("Restart", { store.restartDaemon() }))
         }
     }
 
-    private func banner(icon: String, text: String, tint: Color, button: (String, () -> Void)? = nil) -> some View {
+    private func banner(icon: String, text: String, tint: Color, button: (String, () -> Void)? = nil,
+                        secondary: (String, () -> Void)? = nil) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon).foregroundStyle(tint)
             Text(text).font(.system(size: 11.5)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
+            if let secondary {
+                Button(secondary.0, action: secondary.1).controlSize(.small)
+            }
             if let button {
                 Button(button.0, action: button.1).controlSize(.small)
             }
@@ -370,8 +373,8 @@ struct MenuPanel: View {
                 iconButton("stop.fill", "Stop") { store.perform("stop", v.name) }
             } else if v.canStart || v.heldWhileRetrying {
                 if let holder = v.external, store.forwardedFrom(v) == nil {
-                    iconButton("arrow.right.circle", "Stop the other process and start") {
-                        actions.stopAndStart(v)
+                    iconButton("arrow.right.circle", "Free port") {
+                        actions.freePort(v)
                     }
                     .disabled(!holder.known)
                 } else {
@@ -416,7 +419,7 @@ struct MenuPanel: View {
         // A server that would start, or that waits to retry: the daemon frees a
         // forwarded port itself; only a foreign holder needs stopping.
         if v.canStop ? v.heldWhileRetrying : v.canStart, v.external?.known == true, store.forwardedFrom(v) == nil {
-            Button("Stop the Other Process and Start...") { actions.stopAndStart(v) }
+            Button("Free Port...") { actions.freePort(v) }
         }
         Divider()
         Button("Show Logs") { actions.openLogs(v.name) }

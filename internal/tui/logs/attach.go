@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/coder/websocket"
@@ -24,29 +22,24 @@ import (
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
-const (
-	// detachKey is ctrl-], which ends an attached session.
-	detachKey = 0x1d
-	// exitPoll is how often an attached session checks that the process
-	// it attached to still runs: the terminal stream outlives it.
-	exitPoll = time.Second
-)
+// detachKey is ctrl-], which ends an attached session.
+const detachKey = 0x1d
 
 // Attach suspends the terminal UI and connects the terminal to a server's
-// pseudo-terminal until ctrl-], the end of the process attached to, a
-// lost connection, the end of input or a SIGTERM or SIGHUP; the UI then
-// comes back as it was. The session also ends with the program
-// (env.ProgramContext).
+// pseudo-terminal until ctrl-], the end of the run attached to (the
+// daemon ends the stream after the run's last output), a lost
+// connection, the end of input or a SIGTERM or SIGHUP; the UI then comes
+// back as it was. A server with no run to attach to ends the session at
+// once. The session also ends with the program (env.ProgramContext).
 func Attach(env *ui.Env, server string) tea.Cmd {
 	return AttachContext(env.ProgramContext(), env, server)
 }
 
 // AttachContext is Attach for a session that also ends with ctx, the
-// program's lifetime. The client and the process attached to are taken
-// from env now; the session never reads env.
+// program's lifetime. The client is taken from env now; the session
+// never reads env.
 func AttachContext(ctx context.Context, env *ui.Env, server string) tea.Cmd {
-	v, _ := env.Server(server)
-	s := &session{ctx: ctx, client: env.Client, server: server, pid: v.PID,
+	s := &session{ctx: ctx, client: env.Client, server: server, run: true,
 		stdin: os.Stdin, stdout: os.Stdout}
 	return ui.Exec(s, func(err error) tea.Msg {
 		n := endNotice(server, err)
@@ -61,15 +54,14 @@ var (
 	errInputDone = errors.New("input ended")
 )
 
-// exitedError ends a session whose process ended or was replaced.
-type exitedError struct{ restarted bool }
+// exitedError ends a session whose run ended (why, as the daemon said)
+// or that had no run to attach to.
+type exitedError struct{ why string }
 
-func (e exitedError) Error() string {
-	if e.restarted {
-		return "the process restarted"
-	}
-	return "the process exited"
-}
+func (e exitedError) Error() string { return e.why }
+
+// errNotRunning ends a session whose server had no run to attach to.
+var errNotRunning = exitedError{why: "it is not running"}
 
 // lostError ends a session whose connection failed.
 type lostError struct{ err error }
@@ -97,8 +89,9 @@ type session struct {
 	ctx    context.Context
 	client *client.Client
 	server string
-	// pid is the process attached to, 0 when none ran.
-	pid int
+	// run: the stream is a server's terminal, bound to one run, whose
+	// status messages end the session.
+	run bool
 	// path is the terminal WebSocket, the server's terminal when empty;
 	// banner is the line printed before it connects.
 	path, banner string
@@ -185,12 +178,6 @@ func (s *session) Run() (err error) {
 			}
 		}
 	})
-	if s.pid > 0 {
-		wg.Go(func() {
-			defer ui.RecoverWith(panicked)
-			s.watchExit(ctx, cancel)
-		})
-	}
 
 	// The input reader can be cancelled, so it never takes a key meant for
 	// the UI after the session ends.
@@ -230,12 +217,18 @@ func (s *session) Run() (err error) {
 	defer reader.Cancel()
 
 	for {
-		_, data, err := ws.Read(ctx)
+		kind, data, err := ws.Read(ctx)
 		if err != nil {
 			if cause := context.Cause(ctx); cause != nil {
 				return cause
 			}
 			return lostError{err}
+		}
+		if s.run && kind == websocket.MessageText {
+			if err := sessionStatus(data); err != nil {
+				return err
+			}
+			continue
 		}
 		if _, err := s.stdout.Write(data); err != nil {
 			return err
@@ -243,35 +236,18 @@ func (s *session) Run() (err error) {
 	}
 }
 
-// watchExit ends the session when the process it attached to is gone:
-// the server shows no process or another one.
-func (s *session) watchExit(ctx context.Context, cancel context.CancelCauseFunc) {
-	t := time.NewTicker(exitPoll)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		var st server.State
-		rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
-		err := s.client.Do(rctx, http.MethodGet, "/api/state", nil, &st)
-		rcancel()
-		if err != nil {
-			continue // a lost connection ends the stream too
-		}
-		pid := 0
-		for _, v := range st.Servers {
-			if v.Name == s.server {
-				pid = v.PID
-			}
-		}
-		if pid != s.pid {
-			cancel(exitedError{restarted: pid != 0})
-			return
-		}
+// sessionStatus is the end a server terminal's status message says, nil
+// for none.
+func sessionStatus(data []byte) error {
+	var st server.TermStatus
+	_ = json.Unmarshal(data, &st) // a message that does not parse says nothing
+	switch {
+	case st.T == "run" && st.D == "":
+		return errNotRunning
+	case st.T == "ended":
+		return exitedError{why: st.D}
 	}
+	return nil
 }
 
 // ContainerShell suspends the terminal UI for a shell in a running

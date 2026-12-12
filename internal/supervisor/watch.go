@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
 // A server with watch patterns restarts when the files they match change.
@@ -70,19 +71,21 @@ const (
 	watchOn                      // changes restart it
 )
 
-// watchModeLocked tells what changes do to p. Only a live process (a
-// server starting or running, or a task's run) is restarted by them; a
-// server that is down (stopped, crashed or exited) and a disabled or
-// removed one ignore them, and changes never start it. A server stopping,
-// restarting or still in its preflight takes them in, so a restart never
-// stacks on another.
-func watchModeLocked(p *proc) watchMode {
+// watchModeLocked tells what changes do to the server of view v. Only a
+// live process (a server starting or running, or a task's run) is
+// restarted by them; a server that is down (stopped, crashed or exited)
+// and a disabled or removed one ignore them, and changes never start it.
+// A server stopping, restarting or starting without its process yet
+// takes them in, so a restart never stacks on another.
+func (s *Supervisor) watchModeLocked(r *rec, v loop.View) watchMode {
+	info, live := s.snap.Runs[v.Run]
+	live = live && info.Phase == loop.Live && info.Running
 	switch {
-	case p.removed || !p.cfg.Enabled:
+	case v.Dropped || !r.cfg.Enabled:
 		return watchOff
-	case p.watch.restarting || p.status() == Stopping || (p.status() == Starting && p.live() == nil):
+	case r.watch.restarting || v.Status == loop.Stopping || (v.Starting || v.Status == loop.Starting) && !live:
 		return watchAbsorb
-	case p.live() != nil && (p.status() == Starting || p.status() == Running):
+	case live && (v.Status == loop.Starting || v.Status == loop.Running):
 		return watchOn
 	}
 	return watchOff
@@ -123,58 +126,56 @@ func (s *Supervisor) wakeWatchesLocked() {
 
 // watchJob is one server's scan.
 type watchJob struct {
-	name  string
-	p     *proc
+	r     *rec
 	key   string
 	dir   string
 	watch *config.Watch
 }
 
 // watchStart is a restart that changed files asked for, of the live run
-// r with the start sequence seq.
+// run, queued when the server's count of start requests was starts.
 type watchStart struct {
-	name string
-	p    *proc
-	r    *run
-	seq  int
+	r      *rec
+	name   string
+	run    loop.RunID
+	starts int
 }
 
 // checkWatches scans the watched files of servers that changes can
-// restart, at now, and starts what they ask for. It reports whether any
-// server has watch patterns, or starts are refused (an upgrade in place
-// can fail, and the scans then go on).
+// restart, at now, and asks for the restarts they call for. It reports
+// whether any server has watch patterns, or the daemon is not serving.
 func (s *Supervisor) checkWatches(now time.Time) bool {
 	s.mu.Lock()
-	if s.startsRefusedLocked() {
+	if s.ending {
 		s.mu.Unlock()
 		return true
 	}
 	var jobs []watchJob
 	watched := false
 	active := 0 // servers whose files are compared, due now or not
-	for _, name := range s.order {
-		p := s.procs[name]
-		if p == nil {
+	for _, v := range s.snap.Views {
+		r := s.recs[v.Name]
+		if r == nil || v.Dropped {
 			continue
 		}
-		if p.cfg.Watch == nil {
-			p.watch = nil
+		if r.cfg.Watch == nil {
+			r.watch = nil
 			continue
 		}
 		watched = true
-		key := p.cfg.Dir + "\x00" + p.cfg.Watch.String()
-		if p.watch == nil || p.watch.key != key {
-			p.watch = &watchState{key: key}
+		key := r.cfg.Dir + "\x00" + r.cfg.Watch.String()
+		if r.watch == nil || r.watch.key != key {
+			r.watch = &watchState{key: key}
 		}
-		if watchModeLocked(p) == watchOff {
-			p.watch.files, p.watch.changed = nil, nil
+		if s.watchModeLocked(r, v) == watchOff {
+			r.watch.files, r.watch.changed = nil, nil
 			continue
 		}
 		active++
-		if now.Before(p.watch.nextScan) {
+		if now.Before(r.watch.nextScan) {
 			continue
 		}
-		jobs = append(jobs, watchJob{name: name, p: p, key: key, dir: p.cfg.Dir, watch: p.cfg.Watch})
+		jobs = append(jobs, watchJob{r: r, key: key, dir: r.cfg.Dir, watch: r.cfg.Watch})
 	}
 	limit := s.watchLimit
 	s.mu.Unlock()
@@ -192,13 +193,14 @@ func (s *Supervisor) checkWatches(now time.Time) bool {
 	var starts []watchStart
 	changedView := false
 	for i, j := range jobs {
-		p := j.p
-		if s.startsRefusedLocked() || s.procs[j.name] != p || p.watch == nil || p.watch.key != j.key {
+		r := j.r
+		v, ok := s.snap.view(r.name)
+		if !ok || v.Dropped || s.recs[r.name] != r || s.ending || r.watch == nil || r.watch.key != j.key {
 			continue
 		}
-		w := p.watch
+		w := r.watch
 		w.nextScan = now.Add(max(s.watchEvery, took[i]*watchShare*time.Duration(active)))
-		mode := watchModeLocked(p)
+		mode := s.watchModeLocked(r, v)
 		if mode == watchOff {
 			w.files, w.changed = nil, nil
 			continue
@@ -209,7 +211,7 @@ func (s *Supervisor) checkWatches(now time.Time) bool {
 		}
 		if w.over && !w.logged {
 			w.logged = true
-			log.Printf("watch: %s: the patterns match more than %d files; only the first are watched", j.name, limit)
+			log.Printf("watch: %s: the patterns match more than %d files; only the first are watched", v.Name, limit)
 		}
 		if w.files == nil {
 			w.files = scans[i]
@@ -236,10 +238,10 @@ func (s *Supervisor) checkWatches(now time.Time) bool {
 		if len(w.changed) == 0 || now.Sub(w.lastChange) < s.watchQuiet*9/10 {
 			continue
 		}
-		fmt.Fprintf(p.logs, "\r\n\x1b[2m── %s  restarting: changed %s ──\x1b[0m\r\n", time.Now().Format("15:04:05"), changedSummary(w.changed))
+		fmt.Fprintf(r.logs, "\r\n\x1b[2m── %s  restarting: changed %s ──\x1b[0m\r\n", time.Now().Format("15:04:05"), changedSummary(w.changed))
 		w.changed = nil
 		w.restarting = true
-		starts = append(starts, watchStart{name: j.name, p: p, r: p.live(), seq: p.startSeq})
+		starts = append(starts, watchStart{r: r, name: v.Name, run: v.Run, starts: r.starts})
 	}
 	if changedView {
 		s.changedLocked()
@@ -251,39 +253,22 @@ func (s *Supervisor) checkWatches(now time.Time) bool {
 	return watched
 }
 
-// watchRestart restarts a server's live run for changed files, the way an
-// explicit restart does (the stop sequence, port checks, a fresh round of
-// automatic restarts). Only the run the changes were seen for: a start or
-// stop someone else asks for meanwhile wins, and a run that ended
-// meanwhile is not started again.
+// watchRestart asks the loop to restart the run the changes were seen
+// for (WatchRestart), which it does only while that run is the server's
+// live one. A start asked for the server since the restart was queued
+// wins: the restart is dropped.
 func (s *Supervisor) watchRestart(st watchStart) {
-	defer func() {
-		s.mu.Lock()
-		if st.p.watch != nil {
-			st.p.watch.restarting = false
-		}
-		s.mu.Unlock()
-	}()
 	s.mu.Lock()
-	refused := s.startsRefusedLocked()
-	s.mu.Unlock()
-	if refused {
-		return
+	r := st.r
+	if r.watch != nil {
+		r.watch.restarting = false
 	}
-	p := st.p
-	// The start again is reserved before the stop, as a start asked for
-	// while a server stops, so the server stays wanted throughout and
-	// nothing waiting for it sees it stopped; wait launches it once the
-	// group has exited, unless a stop comes first.
-	s.mu.Lock()
-	if s.procs[st.name] != p || p.startSeq != st.seq || st.r == nil || p.live() != st.r || processEndedLocked(p) || p.stopping() != nil || p.next() != nil || s.groupStoppingLocked(p) || s.startsRefusedLocked() || !p.cfg.Enabled || p.removed {
-		s.mu.Unlock()
-		return
-	}
-	p.retries = 0
-	effs := s.transitionLocked(p, evRestartRun{req: startRequest{trigger: triggerWatch}})
+	ok := s.recs[r.name] == r && r.starts == st.starts
+	id := s.recordIDLocked(r.name)
 	s.mu.Unlock()
-	_ = s.runEffects(effs) // a group left after SIGKILL is in the note (evGroupSurvived)
+	if ok {
+		s.inform(loop.WatchRestart{Name: st.name, Record: id, Run: st.run})
+	}
 }
 
 // scanWatched records the files below dir that w matches, at most limit

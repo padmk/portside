@@ -1,23 +1,44 @@
-// Package supervisor runs dev servers in pseudo-terminals and tracks their
-// lifecycle: start (with dependencies), readiness, graceful stop, crash
-// handling with restart policies, resource usage and scrollback.
+// Package supervisor runs dev servers, each under a shim of its own, and
+// tracks their lifecycle: start (with dependencies), readiness, graceful
+// stop, crash handling with restart policies, resource usage and
+// scrollback.
+//
+// Every lifecycle decision is made by the loop (package loop), which one
+// goroutine, the host (host.go), owns; its effects are carried out by the
+// executor (exec.go). Supervisor is the handle over the host and the
+// shell around it: it posts requests and findings to the host, builds the
+// views from the host's snapshots, and keeps what is not lifecycle state
+// (definitions, temporary copies, hook streaks, schedules, watch scans,
+// usage, listeners, scrollback) in its records under s.mu, which is never
+// held while waiting for the host.
 package supervisor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/logbuf"
 	"github.com/padmk/portside/internal/notify"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/shellenv"
+	"github.com/padmk/portside/internal/shim/seglog"
+	"github.com/padmk/portside/internal/supervisor/loop"
+	"github.com/padmk/portside/internal/supervisor/shimclient"
 )
 
 // Status is the lifecycle state of a server.
@@ -39,138 +60,115 @@ var ErrPortBusy = errors.New("port is in use by another process")
 const (
 	defaultCols = 160
 	defaultRows = 48
-	maxBackoff  = 30 * time.Second
-	maxRetries  = 5
 )
 
-// restartDelay is the first automatic restart's delay; each further one doubles it.
-var restartDelay = time.Second
+// rec is what the shell keeps about one server the loop knows by name: a
+// configured server or a temporary copy of one. A dropped record still
+// ending its run is shown from that run's definition (runMeta).
+type rec struct {
+	name string
+	// record is the id of the record the latest published view named for
+	// name; an exit of another record is not written to this one.
+	record loop.RecordID
+	// cfg is the definition: the configured one or a copy's frozen one.
+	cfg  config.Server
+	temp *temporary
+	logs *logbuf.LogBuffer
+	cols uint16
+	rows uint16
 
-type proc struct {
-	cfg          config.Server // latest configuration
-	runningEnv   []string
-	runningShell string
-	runningTool  string        // version manager the live process runs under, "" for none
-	launch       *launchInputs // what runningEnv was built from; nil when unknown
-	detected     *string       // tool detection for cfg as last sampled; nil before the first sample
-	// ph is where the server is in its lifecycle (phase.go), which its
-	// status and whether it is wanted follow from; only transition.go
-	// changes it.
-	ph phase
-	// doneAt is when the task's last run that exited with code 0 ended.
-	doneAt       time.Time
+	runDiagnostics
+	// watch is what the scans of the watch patterns found (see watch.go);
+	// nil without patterns. starts counts the start requests posted for
+	// the server, which a queued watch restart compares.
+	watch  *watchState
+	starts int
+
+	// restartAt is when a due automatic restart starts, for its note;
+	// restartRetries the round's count it was computed for.
+	restartAt      time.Time
+	restartRetries int
+}
+
+// runDiagnostics holds the samples and readiness timestamp for the
+// record's most recently bound run. A new run starts with no samples.
+type runDiagnostics struct {
+	boundRun loop.RunID
+	readyAt  time.Time
+	// detected is the tool a restart would use, sampled against this run.
+	detected     *string
 	listenPorts  []int
 	listenHost   string
 	missingSince time.Time
-	running      config.Server // configuration the live process was started with
-	note         string        // short human explanation of the status
-	startedAt    time.Time
-	readyAt      time.Time
-	logReady     atomic.Bool   // a line of this generation's output matched ready_log
-	readyMatch   *readyMatcher // matches ready_log while waiting for it; nil otherwise
-	exitedAt     time.Time
-	// settledAt is when the latest run or start attempt ended: an exit, a
-	// failed start or a stop of a server waiting to start. A task's waiters
-	// compare it with when they asked (see taskStateLocked).
-	settledAt time.Time
-	exitCode  int
-	hasExit   bool
-	// ending is closed once the latest Stop or Shutdown has ended the whole
-	// process group, which can outlive the leader; nil before the first
-	// (see Supervisor.endings).
-	ending   chan struct{}
-	startSeq int // bumped by every start request and Stop; a launch proceeds only with the latest
-	// preflights counts the starts between their checks under the lock and
-	// their launch (the port release, the shell environment); an upgrade in
-	// place waits until there are none.
-	preflights atomic.Int32
-	// preflightToken is the token of the start that entered its preflight
-	// last: one a Stop or a newer start replaced launches nothing, so it
-	// holds no upgrade up.
-	preflightToken atomic.Int64
-	retries        int
-	trigger        string // what began the latest round of runs and automatic restarts (triggerStart and others)
-	// streak counts crash reports in a row without the server ready in
-	// between; incident is the event of a problem a hook reported that has
-	// not ended (see readyLocked), and incidentSince when that began.
-	streak        int
-	incident      string
-	incidentSince time.Time
-	gen           int // increments on every start; stale goroutines compare it
-	logs          *LogBuffer
-	hist          history
-	cpu           float64
-	mem           int64
-	listening     bool
-	exposure      ports.Exposure // where the live listeners can be reached from; "" until read
-	kind          string         // the tool the live command starts, read with a network exposure (discover.CommandKind)
-	external      *ports.Listener
-	cols          uint16
-	rows          uint16
-	removed       bool
-	temp          *temporary // set for a temporary copy of a configured server
-	// The schedule's next run, the expression it was computed for, and
-	// when the latest scheduled run began (see schedule.go).
-	nextRun      time.Time
-	scheduleExpr string
-	lastRun      time.Time
-	// watch is what the scans of the watch patterns found (see watch.go);
-	// nil without patterns.
-	watch *watchState
+	listening    bool
+	exposure     ports.Exposure  // where the live listeners can be reached from; "" until read
+	kind         string          // the tool the live command starts (discover.CommandKind)
+	external     *ports.Listener // foreign holder found while staging or while down
+	cpu          float64
+	mem          int64
+	hist         history
 }
 
-// run is a server's live process: the leader of its process group, the
-// terminal it writes to and the reader that copies that into the logs.
-type run struct {
-	pid      int
-	pidStart string // the leader's start time, which tells it from a recycled pid
-	process  process
-	pty      *os.File
-	reader   *outputReader
-	done     chan struct{} // closed once wait has recorded the exit
-	copied   chan struct{} // closed when all terminal output has been read
+// runMeta is the shell's part of a run's spec: the definition and the
+// launch it was started with, so a later daemon shows and compares the
+// run it finds as this one does.
+type runMeta struct {
+	Def    config.Server `json:"def"`
+	Shell  string        `json:"shell"`
+	Tool   string        `json:"tool,omitempty"`
+	Inputs *launchInputs `json:"inputs,omitempty"`
 }
 
-// livePID is the pid of p's live process, 0 when none runs.
-func (p *proc) livePID() int {
-	if r := p.live(); r != nil {
-		return r.pid
-	}
-	return 0
+// runWatch is the shell's handle on a live run: the watcher that follows
+// its child and the time the child started (child.json), which the watcher
+// reads. It is not durable; the run's meta is in the loop's snapshot.
+type runWatch struct {
+	started time.Time
+	// stop ends the run's watcher.
+	stop func()
 }
 
-// Supervisor owns all managed processes.
+// Supervisor owns all managed servers.
 type Supervisor struct {
-	mu      sync.Mutex
-	saveErr string // why the last state write failed; "" when it worked
-	// endings holds the process-group terminations under way, also of
-	// servers removed from the config meanwhile: Shutdown waits for them, an
-	// upgrade waits until no stop is among them, and a start of the same
-	// name waits for its own.
-	endings map[chan struct{}]ending
-	tempMu  sync.Mutex // serializes creating temporary servers
-	cfg     *config.Config
-	order   []string
-	procs   map[string]*proc
-	env     shellEnv
-	logDir  string
-	state   string
-	changes notify.Signals
-	closing bool
-	// shutdownAccepted is set once a shutdown was accepted, before it
-	// begins (RefuseStarts); see startsRefusedLocked.
-	shutdownAccepted bool
-	// shutdown is the daemon's shutdown once it has begun (closing is set
-	// too), nil before.
-	shutdown *shutdown
-	// handoff is set while the servers are being handed to the binary this
-	// daemon re-executes; closing is set too.
-	handoff  bool
+	h *host
+
+	mu sync.Mutex
+	// outbox holds the hook and schedule results for the loop, which flush
+	// delivers in order; flushing says a flush is running.
+	outbox   []loop.Event
+	flushing bool
+	recs     map[string]*rec
+	watches  map[loop.RunID]*runWatch
+	logBufs  map[string]*logbuf.LogBuffer
+	// snap is the host's last snapshot the shell has taken in. It carries
+	// the applied configuration, which is read through appliedLocked.
+	snap *hostSnapshot
+	// adoptedGen is the applied generation whose definitions the configured
+	// records hold (see adoptLocked).
+	adoptedGen uint64
+	// started is set once the host exists; before, snapshots only stamp.
+	started bool
+	// ending is set once the shutdown began: starts are refused and
+	// nothing more is written but the loop's final save. shutdown is its
+	// answer.
+	ending   bool
+	shutdown <-chan struct{}
+	saveErr  string // why the last state write failed; "" when it worked
+	// hasImage: the state file was read and is valid; keepFailed: an unreadable state file could not
+	// be kept, so no save may replace it.
+	hasImage, keepFailed bool
+	unreadable           string // why the previous state could not be read; "" when it was
+
+	tempMu   sync.Mutex // serializes creating temporary servers
+	env      shellenv.Cache
+	logDir   string
+	state    string
+	changes  notify.Signals
 	notifier func(title, msg string)
 	selfPID  int
 	// release frees a port this daemon holds for another purpose before a
 	// server that needs it starts.
-	release func(port int)
+	release func(context.Context, int)
 	// publishedPort reports whether a running container of a server's
 	// compose project publishes a port, for when the listener's owner is
 	// hidden (a root docker-proxy).
@@ -195,36 +193,8 @@ type Supervisor struct {
 	// activePorts holds the ports of servers that are starting or running,
 	// updated on every change, for readers that must not take mu.
 	activePorts atomic.Pointer[map[int]bool]
-	// previous is the state file as the previous daemon left it, read once
-	// in New so that nothing this process saves hides it from Recover.
-	previous persisted
-	// adoptedRemoved lists adopted servers that are no longer configured;
-	// Recover stops them once it has read the previous state.
-	adoptedRemoved []string
-	// handoffExited holds handed-off servers that exited during the upgrade,
-	// and handoffRestarts those of them that their restart policy restarts;
-	// Recover reads both.
-	handoffExited   map[string]bool
-	handoffRestarts []handoffRestart
-	// upgraded says this daemon took over from an upgrade in place, which
-	// keeps pending retries whatever restore says.
-	upgraded bool
-	// handedOver holds the servers adopted from the daemon this one
-	// replaced; Recover leaves them to their own state.
-	handedOver map[string]bool
-	// observers start the output readers, exit waits and readiness checks
-	// of the adopted runs: Recover starts them once it has run, or, when it
-	// was told not to restore (a stop came during the upgrade), Shutdown
-	// does, once nothing can start any more.
-	observers []func()
-	// handoffEnd is signalled when an upgrade in place fails or turns into
-	// a shutdown (see awaitHandoffLocked).
-	handoffEnd *sync.Cond
-	// now is the wall clock that schedules and automatic restarts follow.
+	// now is the wall clock that schedules follow.
 	now func() time.Time
-	// sys starts, finds and signals the servers' processes and runs the
-	// timers of their restarts (see system.go).
-	sys system
 	// processes reads the process table for usage samples.
 	processes func(context.Context) map[int]procSample
 	// watchEvery and watchQuiet are WatchInterval and WatchQuiet, and
@@ -252,40 +222,441 @@ func (s *Supervisor) AddDesktopClient() func() {
 	}
 }
 
-// New creates a supervisor for cfg. Logs and state go below stateDir.
-func New(cfg *config.Config, stateDir string) *Supervisor {
-	return newWithClock(cfg, stateDir, time.Now)
+// Inventory is what a daemon's start reads of the run directories before
+// it chooses any port or admits any start (design 6.4, step 5): the sweep
+// of the shims directory, then every run directory's spec.json. It is
+// local file I/O only.
+type Inventory struct {
+	shims   string
+	entries []shimclient.Entry
+	// err is why the shims directory could not be read.
+	err error
 }
 
-// newWithClock is New with now as the wall clock schedules follow.
-func newWithClock(cfg *config.Config, stateDir string, now func() time.Time) *Supervisor {
+// ReadInventory sweeps the shims directory below stateDir and reads every
+// run directory in it.
+func ReadInventory(stateDir string) Inventory {
+	inv := Inventory{shims: paths.ShimsDir(stateDir)}
+	if err := os.MkdirAll(inv.shims, paths.DirMode); err != nil {
+		log.Printf("state: %v", err) // the starts that need it fail and say why
+	}
+	if err := shimclient.Sweep(inv.shims); err != nil {
+		log.Printf("shims: sweep: %v", err) // what it leaves is swept at the next start
+	}
+	inv.entries, inv.err = shimclient.Inventory(inv.shims)
+	return inv
+}
+
+// Listed fails when the shims directory could not be listed: then no run
+// is known, not none (known limit L47), and a daemon chooses no port and
+// starts nothing until it can be read. The error says what to do.
+func (inv Inventory) Listed() error {
+	if inv.err == nil {
+		return nil
+	}
+	return fmt.Errorf("cannot list the run directories in %s (%w), so the servers that may still run are not known; the daemon starts nothing and takes no port until it can be read; `%s doctor` checks it", paths.ShortenHome(inv.shims), inv.err, app.ID)
+}
+
+// Ports reports the ports the runs found were launched on, which no
+// automatic port may take while they live.
+func (inv Inventory) Ports() func(port int) bool {
+	held := map[int]bool{}
+	for _, e := range inv.entries {
+		if e.Err == nil && e.Spec.Port > 0 {
+			held[e.Spec.Port] = true
+		}
+	}
+	return func(port int) bool { return held[port] }
+}
+
+// Unreadable names what the inventory could not read: the shims
+// directory, or each run directory whose spec.json it could not read,
+// with why. Such a run shows as a removed server's run that is never
+// signalled, and its port is not known.
+func (inv Inventory) Unreadable() []string {
+	if inv.err != nil {
+		return []string{paths.ShortenHome(inv.shims) + ": " + inv.err.Error()}
+	}
+	var out []string
+	for _, e := range inv.entries {
+		if e.Err != nil {
+			out = append(out, paths.ShortenHome(runDir(inv.shims, e.ID))+": "+e.Err.Error())
+		}
+	}
+	return out
+}
+
+// New creates a supervisor for cfg that serves at once. Its state goes
+// below stateDir: the state file, the shims directory with a run
+// directory per run, and the servers' logs. It sweeps the shims directory,
+// reads every run directory and the state file, and starts the loop,
+// which shows the runs it finds and, when the config restores, starts the
+// servers the state file wants.
+func New(cfg *config.Config, stateDir string) *Supervisor {
+	return newWithClock(cfg, stateDir, time.Now, ReadInventory(stateDir))
+}
+
+// Open is New for a daemon's start: it takes the inventory the daemon read
+// before it chose its ports.
+func Open(cfg *config.Config, stateDir string, inv Inventory) *Supervisor {
+	return newWithClock(cfg, stateDir, time.Now, inv)
+}
+
+// newWithClock is New with now as the wall clock schedules follow and inv
+// the inventory.
+func newWithClock(cfg *config.Config, stateDir string, now func() time.Time, inv Inventory) *Supervisor {
 	s := &Supervisor{
-		procs:      map[string]*proc{},
+		recs:       map[string]*rec{},
+		watches:    map[loop.RunID]*runWatch{},
+		logBufs:    map[string]*logbuf.LogBuffer{},
 		logDir:     paths.LogDir(stateDir),
 		state:      statePath(stateDir),
 		notifier:   Notify,
 		selfPID:    os.Getpid(),
 		sampleNow:  make(chan struct{}, 1),
 		now:        now,
-		sys:        hostSystem{},
 		processes:  sampleProcesses,
 		watchEvery: WatchInterval,
 		watchQuiet: WatchQuiet,
 		watchLimit: WatchFileLimit,
 		watchWake:  make(chan struct{}, 1),
 	}
-	s.handoffEnd = sync.NewCond(&s.mu)
-	s.applyLocked(cfg)
-	s.previous = s.load()
-	s.restoreHistoryLocked(s.previous.Servers)
-	for _, p := range s.procs {
-		syncScheduleLocked(p, s.now()) // Recover saves the state
+	if err := os.MkdirAll(s.logDir, paths.DirMode); err != nil {
+		log.Printf("state: %v", err) // the starts that need it fail and say why
 	}
+	for _, why := range inv.Unreadable() {
+		log.Printf("shims: cannot read %s; `%s doctor` names it", why, app.ID)
+	}
+	shims, entries := inv.shims, inv.entries
+	launcher, launchErr := shimclient.DetectLauncher(stateDir)
+	boot, _ := shimclient.BootID() // "": classify cannot tell a reboot from a loss
+	exe, err := os.Executable()
+	if err != nil && launchErr == nil {
+		launchErr = fmt.Errorf("cannot find this program to start a server: %w", err)
+	}
+
+	img := s.load(cfg)
+	for _, sv := range cfg.Servers {
+		s.addRecLocked(sv, nil, hasRun(entries, sv.Name))
+	}
+	for _, c := range img.Copies {
+		if _, configured := cfg.Server(c.Def.Name); configured {
+			// The loop gives a configured server the name and keeps no copy
+			// under it, so the copy's definition goes nowhere.
+			continue
+		}
+		t, _ := decodeTemporary(c.Opaque) // readStateFile decoded every definition
+		s.addRecLocked(t.Config, t, hasRun(entries, c.Def.Name))
+	}
+	h := newHost(hostConfig{
+		Shims: shims, Exe: exe, Launcher: launcher, LaunchErr: launchErr, Boot: boot,
+		Spec: s.specFor, Save: s.save, Output: s.output,
+		FireEffects: s.fireEffects, FireRecover: s.fireRecover, StartFailed: s.startFailed,
+		Changed: s.took,
+	}, loop.Config{
+		Servers: configuredDefs(cfg), Global: cfg, Restore: cfg.Restore,
+		Epoch: strconv.FormatInt(time.Now().UnixNano(), 36), Boot: boot,
+	}, img, entries)
+	s.mu.Lock()
+	s.h, s.started = h, true
+	s.mu.Unlock()
+	s.took(h.snapshot())
+	// A schedule new to this daemon starts from the daemon's start, as its
+	// next run did before the loop kept it.
+	s.mu.Lock()
+	s.syncSchedulesLocked()
+	s.mu.Unlock()
 	return s
 }
 
+// hasRun says the inventory found a run of server.
+func hasRun(entries []shimclient.Entry, server string) bool {
+	return slices.ContainsFunc(entries, func(e shimclient.Entry) bool { return e.Err == nil && e.Spec.Server == server })
+}
+
+func decodeMeta(raw json.RawMessage) *runMeta {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m runMeta
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	return &m
+}
+
+// configuredDefs is what the loop reads of the configured servers.
+func configuredDefs(cfg *config.Config) []loop.ServerDef {
+	out := make([]loop.ServerDef, 0, len(cfg.Servers))
+	for _, sv := range cfg.Servers {
+		out = append(out, loopDef(cfg, sv))
+	}
+	return out
+}
+
+// loopDef is the part of a server's definition the loop reads, with cfg's
+// top-level settings as they apply to it.
+func loopDef(cfg *config.Config, sv config.Server) loop.ServerDef {
+	policy := loop.RestartNo
+	switch sv.Restart {
+	case config.RestartOnFailure:
+		policy = loop.RestartOnFailure
+	case config.RestartAlways:
+		policy = loop.RestartAlways
+	}
+	return loop.ServerDef{
+		Name: sv.Name, Port: sv.Port, Restart: policy, Grace: loop.Duration(sv.Stop),
+		DependsOn: slices.Clone(sv.DependsOn), Task: sv.Oneshot, Enabled: sv.Enabled,
+		Digest: launchDigest(cfg, sv),
+	}
+}
+
+// launchDigest stands for what a start's spec and readiness read of sv
+// and of cfg's top-level settings (shell, login_env, path_prepend, and env
+// merged with sv's as the launch merges them), so a reload that changes
+// any of them restarts a run started from the old ones (the loop only
+// compares it).
+func launchDigest(cfg *config.Config, sv config.Server) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q %q %d %q %q %q %d %q\n", sv.Dir, sv.Cmd, sv.Port, sv.Wrap, sv.Umask, sv.Health, sv.ReadyAfter, sv.ReadyLog)
+	fmt.Fprintf(h, "%q %t %q\n", cfg.Shell, cfg.OwnEnv, cfg.PathPrepend)
+	env := map[string]string{}
+	maps.Copy(env, cfg.Env)
+	maps.Copy(env, sv.Env)
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		fmt.Fprintf(h, "%q=%q\n", k, env[k])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// addRecLocked creates the shell's record of sv. With found the log
+// buffer starts empty: the display of the run the inventory found seeds
+// it.
+func (s *Supervisor) addRecLocked(sv config.Server, temp *temporary, found bool) *rec {
+	r := &rec{name: sv.Name, cfg: sv, temp: temp, cols: defaultCols, rows: defaultRows}
+	lb := s.logBufs[sv.Name]
+	if lb == nil {
+		lb = logbuf.New(s.logDir, sv.Name, !found)
+		s.logBufs[sv.Name] = lb
+	}
+	r.logs = lb
+	s.recs[sv.Name] = r
+	return r
+}
+
+// bindLocked is the shell's record for a live view the loop published. A
+// record the shell made before the loop named it (at startup) is bound to
+// the view's id in place; a record of another id is replaced by a new one.
+// It is nil when the view has no definition the shell can read.
+func (s *Supervisor) bindLocked(v loop.View, applied *config.Config) *rec {
+	r := s.recs[v.Name]
+	switch {
+	case r == nil:
+		return s.recordLocked(v, applied)
+	case r.record == "":
+		r.record = v.ID
+		return r
+	case r.record == v.ID:
+		return r
+	default:
+		return s.recordLocked(v, applied)
+	}
+}
+
+// recordLocked creates the shell's record of a live view the loop
+// published: a copy from its frozen definition, a configured server from
+// the applied configuration. It returns nil when the view has neither. Its
+// log buffer is opened without reading a file.
+func (s *Supervisor) recordLocked(v loop.View, applied *config.Config) *rec {
+	r := &rec{name: v.Name, record: v.ID, cols: defaultCols, rows: defaultRows}
+	if v.Origin != "" {
+		t, err := decodeTemporary(v.Definition)
+		if err != nil {
+			return nil
+		}
+		r.temp, r.cfg = t, t.Config
+	} else {
+		sv, ok := applied.Server(v.Name)
+		if !ok {
+			return nil
+		}
+		r.cfg = sv
+	}
+	r.logs = s.logBufLocked(v.Name)
+	s.recs[v.Name] = r
+	return r
+}
+
+// logFor is the log buffer of name, created when missing.
+func (s *Supervisor) logFor(name string) *logbuf.LogBuffer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.logBufLocked(name)
+}
+
+// logBufLocked is the log buffer of name, created with no file read when
+// missing.
+func (s *Supervisor) logBufLocked(name string) *logbuf.LogBuffer {
+	lb := s.logBufs[name]
+	if lb == nil {
+		lb = logbuf.New(s.logDir, name, false)
+		s.logBufs[name] = lb
+	}
+	return lb
+}
+
+// output is the host's display sink: a run's output goes to its server's
+// log buffer.
+func (s *Supervisor) output(run loop.RunID, server string, p []byte, history bool) {
+	lb := s.logFor(server)
+	if history {
+		lb.AppendHistory(p)
+		return
+	}
+	_, _ = lb.Write(p)
+}
+
+// took takes in a snapshot the host published (on the host goroutine, or
+// in New): it stamps the times the views changed, keeps the shell's
+// records and run watchers in step with the loop's, and tells
+// subscribers.
+func (s *Supervisor) took(snap *hostSnapshot) {
+	s.mu.Lock()
+	if s.snap != nil && snap != s.snap {
+		select {
+		case <-s.snap.Changed():
+		default:
+			// An older snapshot than the one taken in: keep the newer.
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.snap = snap
+	now := time.Now()
+	adopt := snap.Applied.Gen != s.adoptedGen
+	applied := s.appliedLocked()
+	named := map[string]bool{}
+	for _, v := range snap.Views {
+		named[v.Name] = true
+		if v.Dropped {
+			continue
+		}
+		r := s.bindLocked(v, applied)
+		if r == nil {
+			continue
+		}
+		s.stampLocked(r, v, snap, now)
+		if adopt {
+			s.adoptLocked(r, v, applied)
+		}
+	}
+	if adopt {
+		s.adoptedGen = snap.Applied.Gen
+		s.wakeWatchesLocked()
+	}
+	// A record the loop no longer has goes: a dismissed copy with its
+	// logs, a copy a reload dropped, or a configured server the config
+	// removed once its run is gone.
+	for name, r := range s.recs {
+		if named[name] {
+			continue
+		}
+		if _, configured := applied.Server(name); configured && r.temp == nil {
+			continue
+		}
+		delete(s.recs, name)
+		if lb := s.logBufs[name]; lb != nil {
+			delete(s.logBufs, name)
+			if r.temp != nil {
+				_ = seglog.RemoveAll(s.logDir, name) // no run of it is left to write
+			}
+		}
+	}
+	for id, info := range snap.Runs {
+		if w := s.watches[id]; w == nil && s.started && info.Phase == loop.Live && info.Held && info.Running && !info.Stopping {
+			s.watchRunLocked(id, info)
+		}
+	}
+	for id, w := range s.watches {
+		if _, live := snap.Runs[id]; !live {
+			w.stop()
+			delete(s.watches, id)
+		}
+	}
+	s.activeLocked(snap)
+	s.mu.Unlock()
+	s.changes.Notify()
+}
+
+// adoptLocked gives a configured record the definition the applied
+// configuration holds for it, once a new generation applied, and syncs its
+// schedule. A server enabled now computes its next run from now, so a run
+// due while it was disabled is skipped. A copy keeps the definition it was
+// stamped with.
+func (s *Supervisor) adoptLocked(r *rec, v loop.View, applied *config.Config) {
+	cur := v.Schedule
+	sv, ok := config.Server{}, false
+	if applied != nil {
+		sv, ok = applied.Server(v.Name)
+	}
+	if ok && r.temp == nil {
+		if !r.cfg.Enabled && sv.Enabled {
+			cur = loop.ScheduleState{Expr: v.Schedule.Expr, Last: v.Schedule.Last}
+		}
+		r.cfg = sv
+	}
+	s.setScheduleLocked(r, v, cur, s.now())
+}
+
+// stampLocked binds the run and records the wall-clock times of view changes.
+func (s *Supervisor) stampLocked(r *rec, v loop.View, snap *hostSnapshot, now time.Time) {
+	if v.Run != "" && v.Run != r.boundRun {
+		r.runDiagnostics = runDiagnostics{boundRun: v.Run}
+	}
+	if r.temp != nil && v.Definition != "" {
+		// The loop keeps only definitions the shell admitted, so one that
+		// does not decode is not a case to act on: the one in use stays.
+		if t, err := decodeTemporary(v.Definition); err == nil {
+			r.temp, r.cfg = t, t.Config
+		}
+	}
+	if v.RestartPending && v.Retries != r.restartRetries {
+		d := min(time.Duration(loop.RestartDelay)<<max(v.Retries-1, 0), time.Duration(loop.MaxBackoff))
+		r.restartAt, r.restartRetries = now.Add(d), v.Retries
+	}
+	if !v.RestartPending {
+		r.restartAt, r.restartRetries = time.Time{}, 0
+	}
+	if info, ok := snap.Runs[v.Run]; ok && info.Ready && info.Lost == "" && r.readyAt.IsZero() {
+		r.readyAt = now
+		r.missingSince, r.listenPorts = time.Time{}, nil
+		s.requestExposureLocked()
+	}
+}
+
+// activeLocked keeps the ports of starting and running servers for
+// WantsPort.
+func (s *Supervisor) activeLocked(snap *hostSnapshot) {
+	active := map[int]bool{}
+	for _, v := range snap.Views {
+		if v.Status != loop.Starting && v.Status != loop.Running && !v.Starting {
+			continue
+		}
+		if info, ok := snap.Runs[v.Run]; ok {
+			active[info.Port] = true
+		} else if r := s.recs[v.Name]; r != nil && !v.Dropped {
+			active[r.cfg.Port] = true
+		}
+	}
+	delete(active, 0)
+	s.activePorts.Store(&active)
+}
+
+// changedLocked tells subscribers that the shell's data changed.
+func (s *Supervisor) changedLocked() { s.changes.Notify() }
+
 // SetPortRelease registers fn, called with a server's port before it starts.
-func (s *Supervisor) SetPortRelease(fn func(port int)) {
+func (s *Supervisor) SetPortRelease(fn func(context.Context, int)) {
 	s.mu.Lock()
 	s.release = fn
 	s.mu.Unlock()
@@ -299,7 +670,7 @@ func (s *Supervisor) SetPublishedPorts(fn func(server string, port int) bool) {
 	s.mu.Unlock()
 }
 
-// SetForwarded registers fn, which reports a port forwarded to another
+// SetForwarded registers a nonblocking lookup of ports forwarded to another
 // computer. Such a port is not probed for a stopped server (a connection
 // would reach the other computer) and is shown as forwarded instead.
 func (s *Supervisor) SetForwarded(fn func(port int) (string, bool)) {
@@ -318,19 +689,38 @@ func (s *Supervisor) WantsPort(port int) bool {
 
 // forwardedFromLocked returns the computer a stopped server's port is
 // forwarded to, or "".
-func (s *Supervisor) forwardedFromLocked(p *proc) string {
-	if s.forwarded == nil || p.live() != nil || p.cfg.Port <= 0 {
+func (s *Supervisor) forwardedFromLocked(r *rec, live bool) string {
+	if s.forwarded == nil || live || r.cfg.Port <= 0 {
 		return ""
 	}
-	name, _ := s.forwarded(p.cfg.Port)
+	name, _ := s.forwarded(r.cfg.Port)
 	return name
+}
+
+// ConfigRead is the revision of the configuration file the loop last read
+// and why that read did not parse ("" when it did), published with the
+// configuration itself.
+func (s *Supervisor) ConfigRead() (rev, errText string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snap.Applied.Rev, s.snap.Applied.Err
 }
 
 // Config returns the configuration currently applied.
 func (s *Supervisor) Config() *config.Config {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cfg
+	return s.appliedLocked()
+}
+
+// appliedLocked is the configuration the latest snapshot applies.
+func (s *Supervisor) appliedLocked() *config.Config { return globalOf(s.snap.Applied.Global) }
+
+// globalOf is the applied configuration the loop holds unread; nil before any
+// configuration was applied.
+func globalOf(h any) *config.Config {
+	cfg, _ := h.(*config.Config)
+	return cfg
 }
 
 // Subscribe returns a channel that receives a signal whenever state changes.
@@ -339,282 +729,103 @@ func (s *Supervisor) Subscribe() chan struct{} { return s.changes.Subscribe() }
 // Unsubscribe stops change signals to ch.
 func (s *Supervisor) Unsubscribe(ch chan struct{}) { s.changes.Unsubscribe(ch) }
 
-func (s *Supervisor) changedLocked() {
-	active := map[int]bool{}
-	for _, p := range s.procs {
-		if st := p.status(); st != Starting && st != Running {
-			continue
-		}
-		if p.live() != nil {
-			active[p.running.Port] = true
-		} else {
-			active[p.cfg.Port] = true
-		}
+// liveRunLocked returns the record name resolves to, its view and its
+// live run's id and info; the run is "" when none holds the name.
+func (s *Supervisor) liveRunLocked(name string) (*rec, loop.View, loop.RunID, runInfo) {
+	v, ok := s.snap.view(name)
+	if !ok || v.Dropped {
+		return nil, v, "", runInfo{}
 	}
-	delete(active, 0)
-	s.activePorts.Store(&active)
-	s.changes.Notify()
+	r := s.recs[name]
+	info, live := s.snap.Runs[v.Run]
+	if !live || (info.Phase != loop.Live && info.Phase != loop.Spawning) {
+		return r, v, "", runInfo{}
+	}
+	return r, v, v.Run, info
 }
 
-// Apply swaps in a new configuration. Running servers keep running; if their
-// definition changed they are flagged as stale until restarted. Servers that
-// disappeared from the file are stopped, and Apply returns once their
-// process groups are gone, so a rename (the old name removed, the new one
-// added stopped) never has two groups of one server.
-func (s *Supervisor) Apply(cfg *config.Config) { s.ApplyStarting(cfg, "") }
-
-// ApplyStarting is Apply that also starts start, when it names an enabled
-// configured server that is down once cfg applies, as Start does. The start
-// is reserved under the lock that adds the server, so a Stop of it from the
-// moment its name exists wins.
-//
-// Servers cfg drops end before cfg applies: they are marked removed (no
-// start of theirs goes ahead) and stopped, and only then do the names cfg
-// adds exist, so a new name (a rename, or a configured server taking a
-// temporary copy's name) is never started next to the old group.
-func (s *Supervisor) ApplyStarting(cfg *config.Config, start string) {
-	s.mu.Lock()
-	var going []string
-	for name, p := range s.procs {
-		if droppedBy(cfg, name, p) {
-			p.removed = true
-			if p.live() != nil || p.ending != nil || p.request() != nil {
-				going = append(going, name)
-			}
-		}
+// metaLocked is the definition run started with, else nil.
+func (s *Supervisor) metaLocked(run loop.RunID) *runMeta {
+	info, ok := s.snap.Runs[run]
+	if !ok {
+		return nil
 	}
-	s.mu.Unlock()
-	for _, name := range going {
-		_ = s.Stop(name)
-	}
-
-	s.mu.Lock()
-	removed, ending := s.applyLocked(cfg)
-	s.syncSchedulesLocked()
-	var launch *proc
-	var deps []*proc
-	var token int
-	since := time.Now()
-	if p := s.procs[start]; start != "" && p != nil && p.temp == nil && p.cfg.Enabled && !s.startsRefusedLocked() && p.live() == nil && p.request() == nil {
-		p.retries = 0
-		s.transitionLocked(p, evRequest{req: startRequest{trigger: triggerStart, at: since}})
-		launch, deps, token = p, s.depsLocked(p, StartOptions{trigger: triggerStart}), p.startSeq
-	}
-	s.changedLocked()
-	s.mu.Unlock()
-	// Removed servers that came back to life meanwhile, which the first
-	// round could not end.
-	for _, name := range removed {
-		_ = s.Stop(name)
-	}
-	for _, e := range ending {
-		<-e
-	}
-	if launch != nil {
-		_ = s.launch(launch, deps, StartOptions{trigger: triggerStart, Since: since}, token)
-	}
+	return decodeMeta(json.RawMessage(info.Meta))
 }
 
-// Dropped returns the servers, temporary copies among them, that applying
-// cfg would remove.
-func (s *Supervisor) Dropped(cfg *config.Config) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []string
-	for name, p := range s.procs {
-		if droppedBy(cfg, name, p) {
-			out = append(out, name)
-		}
-	}
-	return out
-}
-
-// droppedBy reports whether cfg drops the server p, known as name: it is
-// not among cfg's servers, a temporary copy whose origin cfg drops, or a
-// temporary copy whose name cfg gives to a configured server.
-func droppedBy(cfg *config.Config, name string, p *proc) bool {
-	_, configured := cfg.Server(name)
-	if p.temp == nil {
-		return !configured
-	}
-	_, origin := cfg.Server(p.temp.Origin)
-	return configured || !origin
-}
-
-// applyLocked applies cfg and returns the removed servers that still run,
-// for the caller to stop, and the ends of the groups that removed servers
-// without a live leader are still ending.
-func (s *Supervisor) applyLocked(cfg *config.Config) (removed []string, ending []chan struct{}) {
-	s.cfg = cfg
-	s.env.setOwn(cfg.OwnEnv)
-	keep := map[string]bool{}
-	for _, sv := range cfg.Servers {
-		keep[sv.Name] = true
-		if p, ok := s.procs[sv.Name]; ok && p.temp == nil {
-			if !p.cfg.Enabled && sv.Enabled {
-				p.nextRun = time.Time{} // runs due while disabled stay skipped
-			}
-			p.cfg = sv
-			p.removed = false
-			continue
-		} else if ok && p.live() != nil {
-			// A configured server now has the name of a temporary copy
-			// that ApplyStarting could not end; it carries on as that
-			// server.
-			p.temp = nil
-			p.cfg = sv
-			p.removed = false
-			continue
-		} else if ok {
-			// A configured server now has the name of a temporary copy
-			// that has ended: the server starts fresh.
-			p.logs.Close()
-		}
-		s.procs[sv.Name] = &proc{
-			cfg:  sv,
-			logs: newLogBuffer(s.logDir, sv.Name),
-			cols: defaultCols,
-			rows: defaultRows,
-		}
-	}
-	for name, p := range s.procs {
-		// A temporary copy keeps the definition it was created with, for
-		// as long as its origin is configured.
-		if keep[name] || (p.temp != nil && !p.removed && s.originLocked(p)) {
-			continue
-		}
-		if p.live() != nil {
-			// Its process ends first; wait then forgets the server.
-			p.removed = true
-			removed = append(removed, name)
-			continue
-		}
-		// Without a process (also a start under way, in its preflight or
-		// waiting for a dependency) nothing is left to end: the start goes
-		// no further, as the server is gone.
-		p.removed = true
-		if p.request() != nil {
-			s.transitionLocked(p, evStop{})
-		}
-		if p.ending != nil {
-			ending = append(ending, p.ending)
-		}
-		p.logs.Close()
-		delete(s.procs, name)
-	}
-	cancelled := false
-	for _, p := range s.procs {
-		if p.pending() != nil && p.cfg.Restart == config.RestartNo {
-			s.transitionLocked(p, evCancelPending{})
-			cancelled = true
-		}
-	}
-	if cancelled {
-		s.saveLocked()
-	}
-	s.reorderLocked()
-	s.wakeWatchesLocked()
-	return removed, ending
-}
-
-func (p *proc) alive() bool {
-	st := p.status()
-	return st == Starting || st == Running || st == Stopping
-}
-
-func (p *proc) stale(cfg *config.Config, base []string, volatile map[string]bool) bool {
-	if p.live() == nil || p.status() == Stopping {
+// stale reports whether r's live run, started from m, runs another
+// definition or launch than r's now.
+func (r *rec) stale(m *runMeta, cfg *config.Config, base []string, volatile map[string]bool) bool {
+	if m == nil {
 		return false
 	}
-	a, b := p.running, p.cfg
-	if a.Cmd != b.Cmd || a.Dir != b.Dir || a.Port != b.Port || a.Health != b.Health || a.Wrap != b.Wrap || a.Umask != b.Umask || a.Oneshot != b.Oneshot || p.runningShell != cfg.Shell {
+	a, b := m.Def, r.cfg
+	if a.Cmd != b.Cmd || a.Dir != b.Dir || a.Port != b.Port || a.Health != b.Health || a.Wrap != b.Wrap || a.Umask != b.Umask || a.Oneshot != b.Oneshot || m.Shell != cfg.Shell {
 		return true
 	}
-	if l := p.launch; l != nil {
-		if !slices.Equal(l.Path, cfg.PathPrepend) || !maps.Equal(l.Env, cfg.Env) || !maps.Equal(a.Env, b.Env) {
-			return true
-		}
-		if p.detected != nil && *p.detected != l.Detect {
-			return true
-		}
-	}
-	// Until the login environment has been read (as after an upgrade, which
-	// keeps servers started by the previous binary), it cannot be compared.
-	if base == nil {
+	l := m.Inputs
+	if l == nil {
 		return false
 	}
-	if l := p.launch; l != nil {
-		return !sameEnv(l.Base, base, volatile)
+	if !slices.Equal(l.Path, cfg.PathPrepend) || !maps.Equal(l.Env, cfg.Env) || !maps.Equal(a.Env, b.Env) {
+		return true
 	}
-	// Started by a daemon that kept only the resulting environment.
-	return !sameEnv(p.runningEnv, launchEnv(base, b, cfg.PathPrepend, cfg.Env), volatile)
+	if r.detected != nil && *r.detected != l.Detect {
+		return true
+	}
+	// Until the login environment has been read, it cannot be compared.
+	return base != nil && !shellenv.Same(l.Base, base, volatile)
 }
 
-// Input writes keystrokes to a server's terminal.
-func (s *Supervisor) Input(name string, data []byte) error {
-	s.mu.Lock()
-	p, ok := s.procs[name]
-	var f *os.File
-	if ok && p.live() != nil {
-		f = p.live().pty
-	}
-	s.mu.Unlock()
-	if f == nil {
-		return fmt.Errorf("%s is not running", name)
-	}
-	_, err := f.Write(data)
-	return err
-}
-
-// Resize changes a server's terminal size; new processes inherit it too.
-func (s *Supervisor) Resize(name string, cols, rows uint16) {
-	if cols < 20 || rows < 5 || cols > 500 || rows > 300 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p, ok := s.procs[name]
-	if !ok {
-		return
-	}
-	p.cols, p.rows = cols, rows
-	if p.live() != nil {
-		_ = setTerminalSize(p.live().pty, cols, rows)
-	}
-}
+// requestWait bounds a request that answers once the loop decided it
+// without waiting for a run's stop: a start's launch, a reload.
+const requestWait = 2 * time.Minute
 
 // ActivePort is the port a server's live process uses, which can differ from
 // the configured one until a restart applies an edit.
 func (s *Supervisor) ActivePort(name string) (int, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok := s.procs[name]
-	if !ok {
+	r, _, run, info := s.liveRunLocked(name)
+	if r == nil {
 		return 0, false
 	}
-	if p.live() != nil {
-		return p.running.Port, true
+	if run != "" {
+		return info.Port, true
 	}
-	return p.cfg.Port, true
+	return r.cfg.Port, true
 }
 
 // Logs returns the server's log buffer.
-func (s *Supervisor) Logs(name string) (*LogBuffer, bool) {
+func (s *Supervisor) Logs(name string) (*logbuf.LogBuffer, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok := s.procs[name]
-	if !ok {
+	r := s.recs[name]
+	if r == nil {
 		return nil, false
 	}
-	return p.logs, true
+	return r.logs, true
 }
 
-// ClearLogs empties a server's scrollback.
-func (s *Supervisor) ClearLogs(name string) {
-	if lb, ok := s.Logs(name); ok {
-		lb.Clear()
-		s.mu.Lock()
-		s.changedLocked()
-		s.mu.Unlock()
+// ClearLogs empties a server's scrollback and the own output of every run
+// the host holds for its record, so a terminal opened later replays none
+// of it. The error says the scrollback was cleared but a run's own output
+// may not be.
+func (s *Supervisor) ClearLogs(name string) error {
+	s.mu.Lock()
+	r := s.recs[name]
+	v, _ := s.snap.view(name)
+	s.mu.Unlock()
+	if r == nil {
+		return nil
 	}
+	r.logs.Clear()
+	defer s.changes.Notify()
+	if v.ID == "" {
+		return nil
+	}
+	if _, err := call(s.h, time.Now().Add(shimclient.IODeadline), func(h *host) bool { h.clearOutput(v.ID); return true }); err != nil {
+		return fmt.Errorf("the log was cleared, but the running process's terminal output may not be: %w", err)
+	}
+	return nil
 }

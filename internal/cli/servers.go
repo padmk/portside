@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -170,8 +172,14 @@ type bulkResp struct {
 	Results []struct {
 		Name  string `json:"name"`
 		Error string `json:"error"`
+		// Server is the target's view, for a request that waits and
+		// found it ready.
+		Server *supervisor.View `json:"server"`
 	} `json:"results"`
 }
+
+// bulkWait is how long `up --wait` and `restart --wait` wait for readiness.
+const bulkWait = 3 * time.Minute
 
 func bulk(e *env, action string, args []string, allowWait bool) error {
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
@@ -188,22 +196,33 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 	if err != nil {
 		return err
 	}
+	waits := allowWait && *wait
+	body := map[string]any{"action": action, "names": names, "all": *all}
+	ctx := e.ctx
+	if waits {
+		// The daemon answers each target once the run this request admitted
+		// is ready, or with why not.
+		body["wait"], body["timeout"] = true, bulkWait.String()
+		var cancel context.CancelFunc
+		ctx, cancel = client.Waiting(ctx, bulkWait)
+		defer cancel()
+	}
 	var res bulkResp
-	if err := c.Do(e.ctx, http.MethodPost, "/api/bulk", map[string]any{"action": action, "names": names, "all": *all}, &res); err != nil {
+	if err := c.Do(ctx, http.MethodPost, "/api/bulk", body, &res); err != nil {
 		return err
 	}
 	failed := false
 	for _, r := range res.Results {
 		if r.Error != "" {
 			failed = true
-			fmt.Fprintf(e.errOut, "%s %s: %s\n", e.paint(red, "✗"), r.Name, withPortHint(r.Error))
+			fmt.Fprintln(e.errOut, failureLine(e, r.Name, r.Error))
 		}
 	}
-	if failed && !(allowWait && *wait) {
-		return silentError{1}
+	if waits {
+		return reportReady(e, res, failed)
 	}
-	if allowWait && *wait {
-		return waitAndReport(e, c, names, *all)
+	if failed {
+		return silentError{1}
 	}
 	// The action ran: a daemon too old to list the servers for gets a note
 	// instead of the list, not a failure. The list comes from the daemon
@@ -211,8 +230,7 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 	// daemon exits, and starting another daemon to list would restore its
 	// servers.
 	st, err := e.stateFrom(c)
-	var apiErr *client.APIError
-	if err != nil && e.conn == nil && !errors.As(err, &apiErr) {
+	if err != nil && e.conn == nil && connectionLost(err) {
 		fmt.Fprintln(e.errOut, "note: the daemon no longer answers; it is stopping or has stopped")
 		return nil
 	} else if err != nil {
@@ -227,36 +245,27 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 	return nil
 }
 
-func waitAndReport(e *env, c *client.Client, names []string, all bool) error {
-	st, err := e.state()
-	if err != nil {
-		return err
+// connectionLost reports whether err is the connection to the daemon
+// failing (refused, reset or closed before the whole answer), not an
+// answer the command could not use or the command's own cancellation.
+func connectionLost(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
 	}
-	want := map[string]bool{}
-	for _, n := range names {
-		want[n] = true
-	}
-	failed := false
-	for _, s := range st.Servers {
-		if !all && !want[s.Name] && !want[s.Group] {
+	var urlErr *url.Error
+	var opErr *net.OpError
+	return errors.As(err, &urlErr) || errors.As(err, &opErr) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// reportReady prints the address of each target the bulk request res
+// answered ready, from the views that answer carries; failed says a target
+// failed already.
+func reportReady(e *env, res bulkResp, failed bool) error {
+	for _, r := range res.Results {
+		if r.Error != "" || r.Server == nil {
 			continue
 		}
-		if all && !s.Enabled {
-			continue
-		}
-		// The start above ran a task already: wait for that run instead of
-		// running it again.
-		body := map[string]any{"timeout": "3m"}
-		if s.Oneshot {
-			body["wait"] = true
-		}
-		var v supervisor.View
-		err := c.Do(e.ctx, http.MethodPost, "/api/servers/"+url.PathEscape(s.Name)+"/ensure", body, &v)
-		if err != nil {
-			failed = true
-			fmt.Fprintf(e.errOut, "%s %s: %v\n", e.paint(red, "✗"), s.Name, waitError(err))
-			continue
-		}
+		v := *r.Server
 		e.localize(&v)
 		addr := v.URL
 		if v.Oneshot {
@@ -270,9 +279,19 @@ func waitAndReport(e *env, c *client.Client, names []string, all bool) error {
 	return nil
 }
 
+// failureLine is the line about target name whose action failed with msg.
+// A Stop that ended its server but could not save that it should stay
+// stopped is a warning, not a failure to stop: the server is down.
+func failureLine(e *env, name, msg string) string {
+	if strings.HasPrefix(msg, supervisor.StopNotSaved) {
+		return fmt.Sprintf("%s %s %s", e.paint(yellow, "!"), name, msg)
+	}
+	return fmt.Sprintf("%s %s: %s", e.paint(red, "✗"), name, withPortHint(msg))
+}
+
 // portHint is how to free a port another process holds, which a start
 // never does itself.
-var portHint = "; free the port with Stop it and start in the dashboard or `" + app.ID + " tui`, or end that process yourself"
+var portHint = "; free the port with Free port in the dashboard or `" + app.ID + " tui`, or end that process yourself"
 
 // withPortHint adds portHint to a start's error about a busy port.
 func withPortHint(msg string) string {
@@ -331,8 +350,14 @@ func cmdEnsure(e *env, args []string) error {
 		}
 		body["dir"] = *dir
 	}
+	wait := supervisor.ReadyTimeout
+	if d, err := time.ParseDuration(*timeout); err == nil && d > 0 {
+		wait = d
+	}
+	ctx, cancel := client.Waiting(e.ctx, wait)
+	defer cancel()
 	var v supervisor.View
-	err = c.Do(e.ctx, http.MethodPost, "/api/servers/"+url.PathEscape(names[0])+"/ensure", body, &v)
+	err = c.Do(ctx, http.MethodPost, "/api/servers/"+url.PathEscape(names[0])+"/ensure", body, &v)
 	if err != nil {
 		var apiErr *client.APIError
 		if *asJSON && errors.As(err, &apiErr) && len(apiErr.Body) > 0 {

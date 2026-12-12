@@ -87,11 +87,11 @@ func TestContainerActionsRunOnTheCursorAndAskBeforeDown(t *testing.T) {
 	}
 }
 
-func TestStopAndStartIsAServerAction(t *testing.T) {
+func TestFreePortIsAServerAction(t *testing.T) {
 	m := testModel(t)
-	why := m.off("stop-and-start", ui.ServerItem("blog"))
+	why := m.off("free-port", ui.ServerItem("blog"))
 	if why != "its port is not held by another process" {
-		t.Errorf("stop-and-start on a stopped server: %q", why)
+		t.Errorf("free-port on a stopped server: %q", why)
 	}
 }
 
@@ -184,15 +184,11 @@ func TestKillOnAManagedPortAsksToStopTheServer(t *testing.T) {
 	if !ok || c.Title != "Stop server api" || !strings.Contains(c.Body, "Stop server api on port 3102?") || c.Confirm != "Stop" {
 		t.Fatalf("kill on a managed port asks %+v", c)
 	}
-	// The yes stops the server the dialog named, whatever the port's row
-	// shows by then.
-	again, ok := c.Yes().(ui.RunMsg)
-	if !ok || again.Action != "stop" || again.Item != ui.ServerItem("api") {
+	// The yes asks the daemon to free the port from the process the dialog
+	// named, which stops only the run holding that process.
+	again, ok := c.Yes().(ports.FreeMsg)
+	if !ok || again.Holder.PID != l.PID || again.Holder.Port != l.Port || again.Force {
 		t.Fatalf("the confirmation runs %+v", again)
-	}
-	m.Update(again)
-	if _, ok := m.stops[ui.ServerItem("api")]; !ok {
-		t.Errorf("the confirmed kill does not stop api: %v", m.stops)
 	}
 }
 
@@ -234,8 +230,8 @@ func TestCommandsResolveTheirArgumentByKind(t *testing.T) {
 	}
 	// Global actions carry their real reason in the palette.
 	for _, it := range m.paletteItems() {
-		if it.Command == "upgrade" && it.Off != m.systemOff("upgrade") {
-			t.Errorf("upgrade entry off %q, want %q", it.Off, m.systemOff("upgrade"))
+		if it.Command == "restart-daemon" && it.Off != m.systemOff("restart-daemon") {
+			t.Errorf("restart-daemon entry off %q, want %q", it.Off, m.systemOff("restart-daemon"))
 		}
 	}
 }
@@ -315,7 +311,7 @@ func TestPaletteRanksTheActionWordFirst(t *testing.T) {
 	if len(res) == 0 || res[0] != "Restart "+target {
 		t.Fatalf("res ranks %q first, want Restart %s", res, target)
 	}
-	if d, w := slices.Index(res, "Restart the daemon in place"), slices.Index(res, "Restart web"); d < 0 || w < 0 || d < w {
+	if d, w := slices.Index(res, "Restart the daemon with this binary"), slices.Index(res, "Restart web"); d < 0 || w < 0 || d < w {
 		t.Errorf("res ranks the daemon at %d, Restart web at %d", d, w)
 	}
 	if !slices.Contains(shown("rw"), "Restart web") {
@@ -361,12 +357,13 @@ func TestMenuKeepsItsPaneWhenTheContainersPaneGoes(t *testing.T) {
 	press(m, "enter")
 }
 
-// Stop it and start ends another process, so it asks first, naming the
-// process, its PID, the port and what happens, with Cancel as the default;
+// Free port ends another process, so it asks first, naming the process,
+// its PID, the port and that the server does not start by itself, with
+// Cancel as the default;
 // once confirmed it asks the daemon to stop the process the dialog named
 // (pid and start time), which the daemon checks again, also when another
 // process took the port meanwhile.
-func TestStopAndStartAsksAndNamesTheHolder(t *testing.T) {
+func TestFreePortAsksAndNamesTheHolder(t *testing.T) {
 	m := testModel(t)
 	hold := func(pid int, command, start string) {
 		st := *m.env.State
@@ -389,18 +386,18 @@ func TestStopAndStartAsksAndNamesTheHolder(t *testing.T) {
 		}
 	}
 	m.Update(ui.StateMsg{State: &blocked})
-	if why := m.off("stop-and-start", ui.ServerItem("blog")); why != "" {
-		t.Errorf("stop-and-start on a blocked server: %q", why)
+	if why := m.off("free-port", ui.ServerItem("blog")); why != "" {
+		t.Errorf("free-port on a blocked server: %q", why)
 	}
 	ask := func() {
-		_, cmd := m.Update(ui.ActMsg{ID: "stop-and-start", Item: ui.ServerItem("blog")})
+		_, cmd := m.Update(ui.ActMsg{ID: "free-port", Item: ui.ServerItem("blog")})
 		drive(m, cmd)
 	}
 	ask()
 	if m.confirm == nil {
-		t.Fatal("stop-and-start ran without asking")
+		t.Fatal("free-port ran without asking")
 	}
-	for _, want := range []string{"python3 (pid 4242)", "port 3000", "SIGTERM", "blog starts"} {
+	for _, want := range []string{"python3 (pid 4242)", "port 3000", "SIGTERM", "blog does not start by itself"} {
 		if !strings.Contains(m.confirm.Title+" "+m.confirm.Body, want) {
 			t.Errorf("the dialog %q / %q does not say %q", m.confirm.Title, m.confirm.Body, want)
 		}
@@ -417,7 +414,7 @@ func TestStopAndStartAsksAndNamesTheHolder(t *testing.T) {
 	yes := m.confirm.Yes
 	hold(5555, "node", "Thu Nov 26 11:00:00 2026")
 	msg, ok := yes().(ports.FreeMsg)
-	if !ok || msg.Holder.PID != 4242 || msg.Holder.Start != "Thu Nov 26 10:00:00 2026" || msg.ThenStart != "blog" || msg.Force {
+	if !ok || msg.Holder.PID != 4242 || msg.Holder.Start != "Thu Nov 26 10:00:00 2026" || msg.Force {
 		t.Errorf("the confirmed request: %+v", msg)
 	}
 }

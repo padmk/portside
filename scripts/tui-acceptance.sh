@@ -86,6 +86,8 @@ export PORTSIDE_CONFIG="$work/portside.toml" PORTSIDE_STATE_DIR="$work/state"
 "$bin" daemon >"$work/daemon.log" 2>&1 &
 daemon=$!
 cleanup() {
+	# A plain stop or SIGTERM leaves the servers running for the next daemon.
+	"$bin" daemon stop --all >/dev/null 2>&1 || true
 	kill "$daemon" 2>/dev/null || true
 	wait "$daemon" 2>/dev/null || true
 }

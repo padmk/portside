@@ -2,7 +2,6 @@ package remote
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -239,10 +238,9 @@ func TestExecResultCarriesItsSession(t *testing.T) {
 	}
 }
 
-// TestRestartFallbackIsDisclosedAndCleared: the restart confirmation says
-// that an old daemon is stopped and started, which restarts its servers,
-// and a failed fallback ends the reconnect state.
-func TestRestartFallbackIsDisclosedAndCleared(t *testing.T) {
+// TestRestartDaemonDisclosesTheServerRestart: the confirmation says the
+// servers restart, and confirming runs a command.
+func TestRestartDaemonDisclosesTheServerRestart(t *testing.T) {
 	env := testEnv(ui.Session{})
 	env.State, env.Connected = &server.State{}, true
 	env.State.Daemon.Version = app.Version
@@ -251,17 +249,8 @@ func TestRestartFallbackIsDisclosedAndCleared(t *testing.T) {
 	if !ok {
 		t.Fatal("restart-daemon does not ask first")
 	}
-	if !strings.Contains(cm.Body, "in place") || !strings.Contains(cm.Body, "stopped and started instead, which restarts its servers") {
-		t.Errorf("confirmation = %q", cm.Body)
-	}
-	h.begin(cm.Yes().(beginMsg))
-	seq := h.restart.seq
-	if cmd, _ := h.Update(env, sentMsg{seq: seq, old: true}); cmd == nil || h.Restarting() == "" {
-		t.Fatal("an old daemon gets no fallback")
-	}
-	h.Update(env, execDoneMsg{what: "restart-daemon", err: errors.New("exit status 1"), seq: seq})
-	if h.Restarting() != "" {
-		t.Error("the reconnect banner stays after the fallback failed")
+	if !strings.Contains(cm.Body, "servers that were running are restarted") || cm.Yes == nil {
+		t.Errorf("confirmation = %+v", cm)
 	}
 }
 

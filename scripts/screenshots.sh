@@ -170,7 +170,7 @@ export HOME="$HOMEDIR" SHELL=/bin/bash PORTSIDE_CONFIG="$DEMO/portside.toml" POR
 cleanup() {
   # Demo app instances would start the demo daemon again, so they go first.
   pkill -f "$REPO/dist/macos/Portside.app/Contents/MacOS/Portside" 2>/dev/null || true
-  "$PS" daemon stop >/dev/null 2>&1 || true
+  "$PS" daemon stop --all >/dev/null 2>&1 || true # a plain stop leaves the servers running for the next daemon
   if [ "$DOCKER" = 1 ]; then
     # Only projects whose containers all run from the demo directory.
     for entry in $DEMO_PROJECTS; do
@@ -178,6 +178,7 @@ cleanup() {
       case "$dirs" in "$DEMO"/*|"$(cd "$DEMO" && pwd -P)"/*) [ "$(printf '%s\n' "$dirs" | wc -l)" -eq 1 ] && compose_demo "${entry%%:*}" "${entry#*:}" down -v -t 0 >/dev/null 2>&1 || true ;; esac
     done
   fi
+  rm -rf "$DEMO"
 }
 trap cleanup EXIT
 

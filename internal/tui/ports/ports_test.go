@@ -46,8 +46,8 @@ func TestRolesAndOffReasons(t *testing.T) {
 		if got := Off(env, "kill", c.l); got != c.kill {
 			t.Errorf("kill on %d: %q, want %q", c.l.Port, got, c.kill)
 		}
-		if got := Off(env, "stop-and-start", c.l); got != c.take {
-			t.Errorf("stop-and-start on %d: %q, want %q", c.l.Port, got, c.take)
+		if got := Off(env, "free-port", c.l); got != c.take {
+			t.Errorf("free-port on %d: %q, want %q", c.l.Port, got, c.take)
 		}
 	}
 	if !KillStops(managed) || KillStops(other) {
@@ -186,20 +186,20 @@ func TestRemoteAuxiliaryPortHasNoProxyFallback(t *testing.T) {
 	}
 }
 
-// Stop it and start is offered only for a holder the daemon could name,
-// with the start time the kill action checks.
-func TestStopAndStartNeedsAKnownHolder(t *testing.T) {
+// Free port is offered only for a holder the daemon could name, with the
+// start time the kill action checks.
+func TestFreePortNeedsAKnownHolder(t *testing.T) {
 	env := &ui.Env{State: &server.State{Servers: []supervisor.View{
 		{Name: "api", Status: supervisor.Blocked, Port: 3002, External: &ports.Listener{Port: 3002}},
 		{Name: "web", Status: supervisor.Blocked, Port: 3003, External: &ports.Listener{Port: 3003, PID: 20}},
 		{Name: "blog", Status: supervisor.Blocked, Port: 3004, External: &ports.Listener{Port: 3004, PID: 21, Start: "Thu Nov 26 10:00:00 2026"}},
 	}}}
 	for _, name := range []string{"api", "web"} {
-		if why := StopAndStartOff(env, name); !strings.Contains(why, "not known") {
-			t.Errorf("stop-and-start %s with an unknown holder: %q", name, why)
+		if why := FreePortOff(env, name); !strings.Contains(why, "not known") {
+			t.Errorf("free-port %s with an unknown holder: %q", name, why)
 		}
 	}
-	if why := StopAndStartOff(env, "blog"); why != "" {
-		t.Errorf("stop-and-start with a known holder: %q", why)
+	if why := FreePortOff(env, "blog"); why != "" {
+		t.Errorf("free-port with a known holder: %q", why)
 	}
 }

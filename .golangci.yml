@@ -25,7 +25,7 @@ linters:
         - fmt.Fprintf
         - fmt.Fprintln
         # Its Write keeps the bytes in memory and always returns nil.
-        - (*github.com/padmk/portside/internal/supervisor.LogBuffer).Write
+        - (*github.com/padmk/portside/internal/logbuf.LogBuffer).Write
         # Closing a file, connection or descriptor that is done with: the
         # descriptor is released either way. A file whose writes must reach
         # the disk is closed with a checked Close (see paths.WriteFile).

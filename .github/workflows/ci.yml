@@ -4,8 +4,8 @@ on:
     branches: [main]
   pull_request:
   # Linux runs the full checks. macOS builds the menu bar app and runs the
-  # linters and the Go tests with the race detector on pushes to main, pull
-  # requests and on demand (the input below);
+  # linters and the Go tests (make test) on pushes to main, pull requests
+  # and on demand (the input below);
   # release.yml builds on macOS and requires this workflow to have passed.
   workflow_dispatch:
     inputs:
@@ -50,7 +50,7 @@ jobs:
         run: |
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=$(git merge-base HEAD origin/main); fi
           make lint LINT_BASE="$BASE"
-      - run: go test -race ./...
+      - run: make test
       # Known vulnerabilities in the dashboard's production dependencies.
       - run: pnpm --dir web audit --prod --audit-level high
       # Known vulnerabilities in the Go toolchain (go.mod's toolchain line) or modules.
@@ -58,17 +58,10 @@ jobs:
       - run: pnpm --dir web check:contrast
       - run: ./bin/portside version
       # The login service on this runner's systemd, without a desktop:
-      # restarts, crash commands, the journal, an in-place upgrade, a start
-      # that fails and an isolated instance next to the service.
+      # restarts, crash commands, the journal, a start that fails and an
+      # isolated instance next to the service.
       - name: Linux service end to end
-        run: |
-          go build -ldflags "-X main.version=e2e-next" -o "$RUNNER_TEMP/portside-next" ./cmd/portside
-          scripts/linux-service-e2e.sh bin/portside "$RUNNER_TEMP/portside-next"
-      # An upgrade in place from the latest published release to this build.
-      - name: Upgrade from the latest release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: scripts/upgrade-from-release.sh bin/portside
+        run: scripts/linux-service-e2e.sh bin/portside
 
   macos:
     if: github.event_name != 'workflow_dispatch' || inputs.macos
@@ -102,10 +95,4 @@ jobs:
         run: |
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=$(git merge-base HEAD origin/main); fi
           make lint LINT_BASE="$BASE"
-      - run: go test -race ./...
-      - name: Upgrade from the latest release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          go build -o "$RUNNER_TEMP/portside" ./cmd/portside
-          scripts/upgrade-from-release.sh "$RUNNER_TEMP/portside"
+      - run: make test

@@ -86,12 +86,13 @@ make app-install        # macOS: builds Portside.app and installs it in /Applica
 
 **Browser.** The dashboard is served at its own `*.localhost` host, so it needs a browser that resolves `*.localhost`: Chrome, Firefox, or Safari on macOS 26 and later (the app's dashboard window uses the same WebKit).
 
-**Updating.** Servers keep running through an update.
+**Updating.** The running daemon and its servers keep running through an update until the daemon restarts; the servers keep running through the restart too, and the new daemon takes them over ([Upgrades](docs/how-it-works.md#upgrades)).
 
-- With the app: `brew upgrade --cask portside`. Homebrew quits the app, installs the new one and reopens it (Homebrew 5.1.12 or later), and the app upgrades the running daemon in place. `make app-install` does the same for a build from source. When the app cannot upgrade the daemon in place, its **Restart** banner restarts it ([Upgrades in place](docs/how-it-works.md#upgrades-in-place)).
+- With the app: `brew upgrade --cask portside`. Homebrew quits the app, installs the new one and reopens it (Homebrew 5.1.12 or later), and the app's **Restart** banner restarts a daemon of the older version. `make app-install` installs a build from source and restarts a running daemon.
 - Without the app (`brew upgrade portside` for the formula, a release download, `make install`): run `portside daemon restart` with the new binary. `portside status` and `portside doctor` say when the daemon is older than the command.
+- From v0.12 or earlier: that daemon stops its servers when it is stopped, also when the new `portside daemon stop` or `daemon restart` stops it. Run `portside daemon stop` with the old version before you upgrade, then start the new one (`portside daemon start`, or open the app).
 
-**Uninstalling.** `brew uninstall` leaves the daemon and its servers running, so stop them first with `portside daemon stop`, or `portside service uninstall` if you installed the login service (it stops the daemon too). `brew uninstall --zap --cask portside` stops them itself and trashes the config and state.
+**Uninstalling.** `brew uninstall` leaves the daemon and its servers running, so stop them first with `portside daemon stop --all`, or `portside service uninstall` if you installed the login service (it stops the daemon and every server too). `brew uninstall --zap --cask portside` also trashes the config and state; it sends no signal, waits up to a minute for the daemon to exit, and refuses while the daemon still runs or a server Portside started may still be running.
 
 </details>
 
@@ -154,7 +155,7 @@ The skill that `portside setup` installs says the same in more detail (`portside
 - [Coding agents](docs/coding-agents.md): setup, other MCP clients, the tools, worktrees
 - [Containers](docs/containers.md): engines, ownership, actions
 - [Other computers](docs/other-computers.md): pairing and sharing over Tailscale, or with your coding agent's help
-- [How it works](docs/how-it-works.md): processes, state, upgrades in place, the login service
+- [How it works](docs/how-it-works.md): processes, state, upgrades, the login service
 - [Linux server](docs/linux-server.md): a machine without a desktop, crash reports, scripts
 - [Security model](docs/security.md): what Portside can do as you, what agents can do, how to verify a release
 - [Compared with other tools](docs/comparison.md): process-compose, pitchfork, Portless, WhatThePort, Overmind

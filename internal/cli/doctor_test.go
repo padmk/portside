@@ -2,9 +2,12 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/share"
@@ -41,4 +44,31 @@ func TestDoctorRemote(t *testing.T) {
 	if len(warns) != 2 || !strings.Contains(warns[0], "Tailscale is not running") || !strings.Contains(warns[1], "reconnecting") {
 		t.Errorf("inactive sharing and a lost connection: %q", warns)
 	}
+}
+
+// doctor lists a run whose spec.json cannot be read, with its run ID,
+// reason and what to do by hand, and changes nothing.
+func TestDoctorListsUnreadableRuns(t *testing.T) {
+	_, state, _ := isolateDaemon(t)
+	shims := paths.ShimsDir(state)
+	unreadable := filepath.Join(shims, "u1")
+	if err := os.MkdirAll(unreadable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unreadable, "spec.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	bad := func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }
+	doctorUnreadableRuns(bad)
+	if len(lines) != 1 {
+		t.Fatalf("doctor listed %q, want the one run directory", lines)
+	}
+	if l := lines[0]; !strings.Contains(l, "run u1") || !strings.Contains(l, "spec.json cannot be read") || !strings.Contains(l, "remove") {
+		t.Errorf("doctor line %q, want the run, its reason and what to do", l)
+	}
+	if _, err := os.Stat(unreadable); err != nil {
+		t.Errorf("doctor changed the run directory: %v", err)
+	}
+
 }

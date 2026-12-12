@@ -7,14 +7,18 @@ make dev-daemon     # isolated daemon on :7980 (config and state in .dev/)
 make dev-open       # sign the browser in; prints the Vite address on the dev daemon's dashboard host (new on each cold start)
 make dev-ui         # dashboard with hot reload on http://<dashboard host>:5173 (the session cookie covers every port of that host)
 make build          # dashboard + bin/portside
-make check          # go vet, make lint, go test -race, dashboard build, license notices, terminal UI palettes
+make check          # go vet, make lint, make test, dashboard build, license notices, terminal UI palettes
+make test           # go test -race, but the pure cores and their checkers without -race
 make lint           # the linters (see Linters and hooks)
+make pure           # the pure cores' import rule alone, in seconds
+make accept         # the checks for one change while it is written (see Checking a change)
+make mutants        # the loop's planted mutants, in parallel (see Model tests)
 make hooks          # run .githooks/pre-commit before every commit in this clone
 make notices        # regenerate THIRD_PARTY_NOTICES.txt
 make snapshot       # release archives in ./dist (goreleaser)
 make app            # macOS app in dist/macos/Portside.app (scripts/build-macos-app.sh)
 swift test --package-path macos   # macOS app tests (daemon command order, cancelled helper calls, the daemon connection and the dashboard window lifecycle with their model tests)
-make app-install    # build the app, install it in /Applications and upgrade the running daemon in place
+make app-install    # build the app, install it in /Applications and restart the running daemon
 make install        # copy bin/portside to ~/.local/bin
 ```
 
@@ -26,10 +30,9 @@ On a Mac that runs Portside from Homebrew, keep that install for daily work and 
 
 - `make dev-daemon`, `make dev-open` and `make dev-ui` run an isolated daemon on :7980 with its config and state in `.dev/`.
 - `make app` builds `dist/macos/Portside.app`; `scripts/onboarding-preview.sh` runs it as a second instance with its own config, state, daemon and temporary home.
-- `scripts/upgrade-from-release.sh <binary>` upgrades the latest published release in place to that binary on an isolated instance and checks that the servers stay ready.
 - Anything else runs isolated with `PORTSIDE_CONFIG` and `PORTSIDE_STATE_DIR` in a temporary directory and a free `port`.
 
-Do not run `make app-install` or `make install` there: the first replaces the app in `/Applications` and upgrades the running daemon to your build, the second puts another `portside` in `~/.local/bin` that can shadow the one Homebrew installed. Update the installed copy with `brew upgrade --cask portside`; the reopened app upgrades the daemon in place.
+Do not run `make app-install` or `make install` there: the first replaces the app in `/Applications` and restarts the running daemon on your build, the second puts another `portside` in `~/.local/bin` that can shadow the one Homebrew installed. Update the installed copy with `brew upgrade --cask portside`, then the reopened app's **Restart** banner.
 
 ## API versions
 
@@ -37,11 +40,17 @@ A client can be another version than the daemon it talks to: the app until it up
 
 When a change would make an older client misread the state or make a request mean something else, raise `APIVersion` and say on its comment what changed; raise a client's minimum only when that client starts relying on the change, and delete what it did for older daemons. Clients read what the daemon decides (a view's rules, `groupActions`) and send what the user asked for (a bulk request's `groups`), so the rules stay in `internal/supervisor/view.go` alone.
 
+## Checking a change
+
+While a change is written, `make accept` checks it in minutes: `make pure` first (the import rule of the pure cores, which otherwise runs only inside `make lint`), then `go vet ./...`, the loop's tests (`internal/supervisor/loop/...`, without the race detector), and the race tests of `internal/supervisor` and `internal/server`. `RUN=<pattern>` passes `-run` to the race tests. The loop's mutants run when `MUTANTS=<name part>` is given (only those whose name contains it; `MUTANTS=` for all) or, without it, all of them when `internal/supervisor/loop` changed; the dashboard build and `make app` run when `web/` or `macos/` changed. A change is judged by `scripts/changed-since.sh` against the merge base with `CHANGE_BASE` (default `step3-cut`), counting committed, staged, unstaged and new files; without a merge base the guarded steps run. On a 12-core M-series Mac, without filters and with every guarded step due, it takes about 7.5 minutes, six of them the supervisor's race tests; every mutant takes under a minute. With `RUN=` naming the touched tests and `MUTANTS=` the touched rule, it takes seconds once Go's test cache holds the packages the change did not touch.
+
+Before a change is committed, run the full suite: `make check` (which includes `make lint`), `make mutants` and `make app`. `make mutants` runs `TestMutants` with a 90 minute timeout.
+
 ## Linters and hooks
 
 `make lint` builds golangci-lint and `tools/lintcheck` into `bin/` from the separate module `tools/go.mod`, with this module's toolchain, and runs:
 
-1. `go vet -vettool=bin/lintcheck`: the project's own analyzers. `httpclienttimeout` reports an `http.Client` literal without `Timeout`; a client whose requests carry their own deadline, or one for a WebSocket or another long-lived stream, sets `Timeout: 0` with a comment saying why. `phaseassign` reports a change of a server's phase (`proc.ph` in `internal/supervisor`) outside `transition.go`; tests may set one by hand.
+1. `go vet -vettool=bin/lintcheck`: the project's own analyzers. `httpclienttimeout` reports an `http.Client` literal without `Timeout`; a client whose requests carry their own deadline, or one for a WebSocket or another long-lived stream, sets `Timeout: 0` with a comment saying why. `coreimports` reports an import of a pure core (the loop `internal/supervisor/loop`, the shim's core `internal/shim/core` and the daemon's run view `internal/supervisor/runview`) other than `cmp`, `maps`, `slices`, `sort`, `strconv`, `strings` and the other pure cores, which keeps their decisions pure; their tests may import more. `make pure` runs `coreimports` alone, and `scripts/check-pure-target.sh` checks in a scratch copy of the tree that `make pure` fails once the loop imports `time` or `internal/config`.
 2. golangci-lint with `.golangci.yml`, without `noctx` and `contextcheck`.
 3. `noctx` and `contextcheck` over code changed since `LINT_BASE` only (default: the merge base with `origin/main`), since older code calls `exec.Command`, `net.Dial` and the like without a context.
 4. `funlen` and `gocognit`, which only print warnings (`LINT_WARN=0` leaves them out).
@@ -52,13 +61,9 @@ When a change would make an older client misread the state or make a request mea
 
 ## Model tests
 
-`TestModelLifecycle` (`internal/supervisor/model_test.go`) drives one server or task through random sequences of starts (also ones held in their preflight), stops, exits, reaps, the passing of time, upgrades in place and config reloads with [rapid](https://pkg.go.dev/pgregory.net/rapid), and compares the supervisor after each step with a reference model of what the documentation promises. It runs on a fake process table and clock (`fakesys_test.go`) that replaces the supervisor's `system` (`internal/supervisor/system.go`): processes exit, are reaped and let go of their terminal only when a step says so, restart timers fire only when the clock advances, and a start can be held at its port release. The default run makes 20 sequences per model; deeper runs:
+The loop (`internal/supervisor/loop`), the daemon's lifecycle core, is checked by its driver (`loop/check`, see its `doc.go`): a fake world of run directories, shims, connections and a state file that answers the loop's effects in any order, crashes the daemon between any two of them and rebuilds it, with invariants written from the requests and the world's facts. `make test` runs its fast search (60,000 seeded walks, a few seconds) without the race detector; `LOOP_CHECK=deep` runs about thirty times longer and `LOOP_CHECK_SEED` replays one walk with its trace. `TestWitness` holds the scripted traces of the step 3 review's findings, and `make mutants` (`LOOP_MUTANTS=1 go test -run TestMutants ./internal/supervisor/loop/check/`) plants one defect per structural rule and requires each to be found, but those listed in `allowedSurvivors` with the reason no check finds them; a listed mutant that is found fails the run as a stale entry, and a mutant whose build fails or whose run passes its 5 minute bound fails with its own message whether listed or not. Mutants run on `LOOP_MUTANT_WORKERS` workers (default 6, at most `GOMAXPROCS`), each in its own temporary directory with its child on an equal share of the processors, and each reports in its own subtest. A mutant that names a witness runs that witness alone first and the search and every script only when the witness does not kill it, so only mutants the witness misses pay for the search. [The lifecycle contract](lifecycle-contract.md) lists every guarantee with the check that enforces it.
 
-```sh
-go test ./internal/supervisor -run TestModelLifecycle -rapid.checks=2000 -rapid.steps=60
-```
-
-`TestModelDependencies` (`model_deps_test.go`) does the same for a server that depends on a task (a migration): the task runs once for every start that needs it, also across upgrades in place, and the server starts only after the task succeeded. A failure prints the steps (`ran <step>` lines), shrunk to a short sequence, and saves them under `internal/supervisor/testdata/rapid` (ignored by git); `-rapid.failfile=<file>` replays one.
+The shim's core and the daemon's run view are checked together by `internal/shim/explore` (see its `doc.go`): a fake kernel, every interleaving of their effects, requests, kernel events, faults and crashes within a budget, the safety invariants at every state and the progress properties at the end of a fair run from every state. The adversary plays the loop: it sends any message of the contract between the two at any time, so the checks are about run ownership and the run view's side of that contract. `go test ./internal/shim/explore/` runs the fast levels in under a minute, which `make test` runs without the race detector; `SHIM_EXPLORE=deep` adds deeper levels (`SHIM_EXPLORE_MEM`, MB, at most 1500; one run at a time). `SHIM_MUTANTS=1 go test -run TestMutants ./internal/shim/explore/` plants each defect listed in `mutants_test.go` through a build overlay and fails unless the explorer finds every one.
 
 ## Idle benchmark
 
@@ -73,8 +78,8 @@ It needs python3 and Go and runs on macOS and Linux.
 
 ## Continuous integration
 
-- **Linux** (`ci.yml`, pushes to main and pull requests): `make build`, the license notices check, `go vet`, `make lint`, `go test -race`, `pnpm audit --prod --audit-level high`, `govulncheck`, the theme contrast check, then the systemd user service end to end on the runner (`scripts/linux-service-e2e.sh`) and an in-place upgrade from the latest release (`scripts/upgrade-from-release.sh`). The end-to-end script uses the default config and state locations, so run it yourself only on a disposable machine.
-- **macOS** (`ci.yml`, pushes to main, pull requests and on demand from the Actions tab with "Run workflow"): builds the app, runs `make lint`, `go test -race` and the in-place upgrade from the latest release.
+- **Linux** (`ci.yml`, pushes to main and pull requests): `make build`, the license notices check, `go vet`, `make lint`, `make test`, `pnpm audit --prod --audit-level high`, `govulncheck`, the theme contrast check, then the systemd user service end to end on the runner (`scripts/linux-service-e2e.sh`). The end-to-end script uses the default config and state locations, so run it yourself only on a disposable machine.
+- **macOS** (`ci.yml`, pushes to main, pull requests and on demand from the Actions tab with "Run workflow"): builds the app, runs `make lint` and `make test`.
 - Both jobs check out the whole history: `make lint` gets `LINT_BASE` from the pull request's base or the commit before the push.
 - **CodeQL** (`codeql.yml`): scans the Go and TypeScript code on the same events and weekly. The Swift app is not scanned.
 

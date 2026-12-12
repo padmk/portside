@@ -587,7 +587,7 @@ func (m *Manager) Connect(ctx context.Context, target string) (Info, error) {
 		return Info{}, &Error{Status: http.StatusConflict, Msg: "connecting to " + node.Name + " was superseded by a later connect or disconnect"}
 	}
 	old := m.c
-	m.c = c
+	m.setConnLocked(c)
 	m.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -653,7 +653,7 @@ func (m *Manager) Resume(ctx context.Context) {
 		c.close()
 		return
 	}
-	m.c = c
+	m.setConnLocked(c)
 	m.mu.Unlock()
 	log.Printf("remote: reconnecting to %s", node.DNSName)
 	go c.run()

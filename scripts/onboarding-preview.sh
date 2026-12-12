@@ -60,7 +60,7 @@ Press Enter to stop the preview.
 EOF
 read -r _
 
-"$helper" daemon stop >/dev/null 2>&1 || true
+"$helper" daemon stop --all >/dev/null 2>&1 || true # its servers too, not only the daemon
 [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
 mv "$dir" "$HOME/.Trash/$(basename "$dir")"
 echo "Stopped; $dir is in the Trash."

@@ -1,27 +1,29 @@
 package supervisor
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/creack/pty"
-
-	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/supervisor/loop"
+	"github.com/padmk/portside/internal/supervisor/runview"
 )
 
 // taskSupervisor runs the task migrate and the servers api and api2, which
 // depend on it. $MARK, $SEEN, $SEEN2 and $RUNS name files in a temporary
 // directory, returned as the second value.
 func taskSupervisor(t *testing.T, migrate string) (*Supervisor, string) {
+	t.Helper()
+	return taskSupervisorWith(t, migrate, nil)
+}
+
+// taskSupervisorWith is taskSupervisor with edit applied to the task's
+// definition first.
+func taskSupervisorWith(t *testing.T, migrate string, edit func(*config.Server)) (*Supervisor, string) {
 	t.Helper()
 	dir := t.TempDir()
 	files := t.TempDir()
@@ -36,31 +38,19 @@ func taskSupervisor(t *testing.T, migrate string) (*Supervisor, string) {
 		{Name: "api", Cmd: `cp "$MARK" "$SEEN"; sleep 60`, Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, DependsOn: []string{"migrate"}},
 		{Name: "api2", Cmd: `cp "$MARK" "$SEEN2"; sleep 60`, Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, DependsOn: []string{"migrate"}},
 	}}
-	s := New(cfg, t.TempDir())
-	s.env.env, s.env.fetched = os.Environ(), time.Now()
-	t.Cleanup(func() { s.Shutdown(nil) })
-	return s, files
-}
-
-func viewOf(s *Supervisor, name string) View {
-	for _, v := range s.Snapshot(19000) {
-		if v.Name == name {
-			return v
-		}
+	if edit != nil {
+		edit(&cfg.Servers[0])
 	}
-	return View{}
+	s := testSupervisor(t, cfg, stateDir(t))
+	return s, files
 }
 
 // A server that depends on a task starts once the task exited with code 0,
 // although a server without a port would count as running after 1.5 s.
 func TestDependentWaitsForTheTask(t *testing.T) {
 	s, files := taskSupervisor(t, `sleep 2; touch "$MARK"`)
-	s.procs["migrate"].streak = 1
-	since := time.Now()
-	if err := s.Start("api", StartOptions{Since: since}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.WaitReady(context.Background(), "api", since, 10*time.Second); err != nil {
+	reportCrash(t, s, "migrate")
+	if err := s.Start("api", untilReady(10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(files, "seen")); err != nil {
@@ -73,10 +63,8 @@ func TestDependentWaitsForTheTask(t *testing.T) {
 	if h := v.Health(false); h.Expected || !h.Ready {
 		t.Errorf("a done task is %+v", h)
 	}
-	s.mu.Lock()
-	streak := s.procs["migrate"].streak
-	s.mu.Unlock()
-	if streak != 0 {
+	drainOutbox(t, s)
+	if streak := hooksOf(s, "migrate").Streak; streak != 0 {
 		t.Errorf("success left the crash streak at %d", streak)
 	}
 }
@@ -85,14 +73,10 @@ func TestDependentWaitsForTheTask(t *testing.T) {
 // the server's note says why.
 func TestTaskFailureBlocksTheDependent(t *testing.T) {
 	s, files := taskSupervisor(t, `exit 3`)
-	since := time.Now()
-	if err := s.Start("api", StartOptions{Since: since}); err != nil {
-		t.Fatal(err)
-	}
-	err := s.WaitReady(context.Background(), "api", since, 10*time.Second)
-	const want = "dependency migrate failed: exited with code 3"
-	if f, ok := errors.AsType[*waitFailure](err); !ok || f.reason != want {
-		t.Fatalf("WaitReady = %v, want %q", err, want)
+	err := s.Start("api", untilReady(10*time.Second))
+	const want = "api: dependency migrate failed: exited with code 3"
+	if _, ok := errors.AsType[*NotReadyError](err); !ok || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("Start(api) = %v, want %q", err, want)
 	}
 	if v := viewOf(s, "api"); v.Status != Crashed || v.PID != 0 {
 		t.Errorf("api = %+v", v)
@@ -101,38 +85,51 @@ func TestTaskFailureBlocksTheDependent(t *testing.T) {
 		t.Error("api ran although the task failed")
 	}
 	// Waiting for the task itself fails too, with its output.
-	if err := s.WaitReady(context.Background(), "migrate", since, time.Second); err == nil || !strings.Contains(err.Error(), "exited with code 3") {
-		t.Errorf("WaitReady(migrate) = %v", err)
+	if err := s.Start("migrate", untilReady(10*time.Second)); err == nil || !strings.Contains(err.Error(), "exited with code 3") {
+		t.Errorf("Start(migrate) = %v", err)
 	}
 }
 
-// A task that failed in a run since the request fails the next server of
-// the same request that depends on it, without running again; each server
-// reports it under its own start, whatever the task's start number.
-func TestFailedTaskRunIsShared(t *testing.T) {
+// A task that fails fails each server that depends on it, which reports
+// it under its own start, whatever the task's start number. A start of
+// the server whose failure is known at once returns it. An explicit start
+// of the task itself runs it again: only a run that succeeded serves it.
+func TestFailedTaskFailsEachDependent(t *testing.T) {
 	s, files := taskSupervisor(t, `echo run >> "$RUNS"; exit 3`)
 	// Start numbers that differ from the task's.
 	for range 3 {
 		_ = s.Stop("api")
 		_ = s.Stop("api2")
 	}
-	since := time.Now() // one time for all, as a bulk start passes
-	const want = "dependency migrate failed: exited with code 3"
-	for _, name := range []string{"api", "api2"} {
-		if err := s.Start(name, StartOptions{Since: since}); err != nil {
+	names := []string{"migrate", "api", "api2"}
+	const taskFailure = "exited with code 3"
+	const dependencyFailure = "dependency migrate failed: " + taskFailure
+	want := []string{taskFailure, dependencyFailure, dependencyFailure}
+	expectFailure := func(name, reason string, err error) {
+		t.Helper()
+		if _, ok := errors.AsType[*NotReadyError](err); !ok || !strings.HasPrefix(err.Error(), name+": "+reason) {
+			t.Fatalf("start of %s = %v, want %q", name, err, reason)
+		}
+		if v := viewOf(s, name); v.Status != Crashed || v.PID != 0 {
+			t.Errorf("%s = %+v, want crashed", name, v)
+		}
+	}
+	for i, err := range s.StartTogether(names, untilReady(10*time.Second)) {
+		expectFailure(names[i], want[i], err)
+	}
+	runs := func() int {
+		data, err := os.ReadFile(filepath.Join(files, "runs"))
+		if err != nil {
 			t.Fatal(err)
 		}
-		err := s.WaitReady(context.Background(), name, since, 10*time.Second)
-		if f, ok := errors.AsType[*waitFailure](err); !ok || f.reason != want {
-			t.Fatalf("WaitReady(%s) = %v, want %q", name, err, want)
-		}
+		return strings.Count(string(data), "run")
 	}
-	if err := s.Start("migrate", StartOptions{Since: since}); err != nil {
-		t.Fatal(err)
+	if n := runs(); n != 1 {
+		t.Fatalf("the task ran %d times, want one shared failure", n)
 	}
-	data, _ := os.ReadFile(filepath.Join(files, "runs"))
-	if n := strings.Count(string(data), "run"); n != 1 {
-		t.Fatalf("the task ran %d times in one request", n)
+	expectFailure("migrate", taskFailure, s.Start("migrate", untilReady(10*time.Second)))
+	if n := runs(); n != 2 {
+		t.Fatalf("an explicit start ran the task %d times in all, want 2", n)
 	}
 }
 
@@ -140,19 +137,10 @@ func TestFailedTaskRunIsShared(t *testing.T) {
 // an explicit start of the task runs it again.
 func TestStartsShareOneTaskRun(t *testing.T) {
 	s, files := taskSupervisor(t, `echo run >> "$RUNS"; touch "$MARK"`)
-	since := time.Now() // one time for all, as a bulk start passes
-	var wg sync.WaitGroup
-	for _, name := range []string{"migrate", "api", "api2"} {
-		wg.Go(func() {
-			if err := s.Start(name, StartOptions{Since: since}); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	wg.Wait()
-	for _, name := range []string{"api", "api2", "migrate"} {
-		if err := s.WaitReady(context.Background(), name, since, 10*time.Second); err != nil {
-			t.Fatal(err)
+	names := []string{"migrate", "api", "api2"}
+	for i, err := range s.StartTogether(names, untilReady(10*time.Second)) {
+		if err != nil {
+			t.Errorf("%s: %v", names[i], err)
 		}
 	}
 	runs := func() int {
@@ -162,11 +150,7 @@ func TestStartsShareOneTaskRun(t *testing.T) {
 	if n := runs(); n != 1 {
 		t.Fatalf("the task ran %d times", n)
 	}
-	since = time.Now()
-	if err := s.Start("migrate", StartOptions{Since: since}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.WaitReady(context.Background(), "migrate", since, 10*time.Second); err != nil {
+	if err := s.Start("migrate", untilReady(10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if n := runs(); n != 2 {
@@ -183,17 +167,13 @@ func TestRestartRunsTheTaskAgain(t *testing.T) {
 		return strings.Count(string(data), "run")
 	}
 	for want := 1; want <= 2; want++ {
-		since := time.Now() // as the restart route passes
 		var err error
 		if want == 1 {
-			err = s.Start("migrate", StartOptions{Since: since})
+			err = s.Start("migrate", untilReady(10*time.Second))
 		} else {
-			err = s.Restart("migrate", StartOptions{Since: since})
+			err = s.Restart("migrate", untilReady(10*time.Second))
 		}
 		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.WaitReady(context.Background(), "migrate", since, 10*time.Second); err != nil {
 			t.Fatal(err)
 		}
 		if n := runs(); n != want {
@@ -202,68 +182,67 @@ func TestRestartRunsTheTaskAgain(t *testing.T) {
 	}
 }
 
+// A task whose directory is missing fails before any run exists, and that
+// failure is known: the task's wait and a dependent's wait answer with it
+// at once, not at the deadline.
+func TestTaskStageFailureAnswersAtOnce(t *testing.T) {
+	s, _ := taskSupervisorWith(t, `touch "$MARK"`, func(sv *config.Server) {
+		sv.Dir = filepath.Join(t.TempDir(), "missing")
+	})
+	since := time.Now()
+	const deadline = 30 * time.Second
+	err := s.Start("migrate", untilReady(deadline))
+	if err == nil || !strings.Contains(err.Error(), "directory not found") {
+		t.Fatalf("Start(migrate) = %v, want the staging failure", err)
+	}
+	err = s.Start("api", untilReady(deadline))
+	if err == nil || !strings.Contains(err.Error(), "directory not found") {
+		t.Fatalf("Start(api) = %v, want the dependency's staging failure", err)
+	}
+	if waited := time.Since(since); waited > deadline/3 {
+		t.Fatalf("the waits took %v, want the failure at once", waited)
+	}
+}
+
 // A stopped run does not satisfy a server waiting for the task.
 func TestStoppedTaskFailsItsWaiters(t *testing.T) {
 	s, _ := taskSupervisor(t, `sleep 60`)
-	since := time.Now()
-	if err := s.Start("api", StartOptions{Since: since}); err != nil {
-		t.Fatal(err)
-	}
-	waitStatus(t, s, "migrate", Starting)
+	waited := make(chan error, 1)
+	go func() { waited <- s.Start("api", untilReady(10*time.Second)) }()
+	waitFor(t, "migrate starting", func() bool { return viewOf(s, "migrate").Status == Starting })
 	time.Sleep(300 * time.Millisecond)
 	if err := s.Stop("migrate"); err != nil {
 		t.Fatal(err)
 	}
-	err := s.WaitReady(context.Background(), "api", since, 10*time.Second)
-	if f, ok := errors.AsType[*waitFailure](err); !ok || f.reason != "dependency migrate failed: stopped" {
-		t.Fatalf("WaitReady = %v", err)
+	err := <-waited
+	if _, ok := errors.AsType[*NotReadyError](err); !ok || !strings.HasPrefix(err.Error(), "api: dependency migrate failed: stopped") {
+		t.Fatalf("Start(api) = %v", err)
 	}
 }
 
-// A task whose process exits while the daemon upgrades in place has an
-// unknown exit code: it is neither done nor crashed, so it is not reported,
-// restarted, also when restore brings servers back, and a server
-// that was waiting for it fails without running it again.
-func TestTaskEndedDuringHandoff(t *testing.T) {
-	s, files := taskSupervisor(t, `echo run >> "$RUNS"; sleep 60`)
-	out := filepath.Join(t.TempDir(), "calls")
-	p := s.procs["migrate"]
-	p.cfg.Restart = config.RestartOnFailure
-	p.cfg.OnCrash = fmt.Sprintf(`printf '%%s\n' "$%s" >> %s`, app.Env("NOTE"), out)
-	s.cfg.Restore = true
-	s.previous = persisted{Running: []string{"migrate", "api"}, Saved: time.Now()}
-	master, tty, err := pty.Open()
-	if err != nil {
-		t.Fatal(err)
+func TestReloadKeepsOrdinaryExitInHooks(t *testing.T) {
+	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{
+		{Name: "web", Dir: t.TempDir(), Cmd: "exit 0", Enabled: true, Restart: config.RestartNo},
+	}}
+	s := testSupervisor(t, cfg, stateDir(t))
+	next := *cfg
+	next.Servers = append([]config.Server(nil), cfg.Servers...)
+	next.Servers[0].Oneshot = true
+	s.Apply(&next)
+
+	reportCrash(t, s, "web")
+	s.mu.Lock()
+	rec := s.recs["web"]
+	run := loop.Run{Def: loopDef(cfg, cfg.Servers[0]), Record: rec.record, Exit: runview.Evidence{Known: true}}
+	s.mu.Unlock()
+	s.fireEffects(fired{E: runview.FireEffects{Server: "web"}, Run: run, View: loopViewOf(s, "web")})
+	drainOutbox(t, s)
+
+	logs, _ := s.Logs("web")
+	if log := string(logs.Raw()); !strings.Contains(log, "exited (code 0)") {
+		t.Errorf("ordinary exit log = %q", log)
 	}
-	tty.Close()
-	fd, err := syscall.Dup(int(master.Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	master.Close()
-	// A process that has exited: its pid has no such start time.
-	h := Handoff{Name: "migrate", PID: os.Getpid(), PIDStart: "Mon Jan 2 15:04:05 2006", PTY: fd,
-		Config: p.cfg, Status: Starting, Want: true, StartedAt: time.Now().Add(-time.Minute)}
-	if got := s.Adopt([]Handoff{h}); len(got) != 0 {
-		t.Fatalf("adopted %v", got)
-	}
-	s.Recover(true)
-	time.Sleep(1500 * time.Millisecond) // longer than a first restart's delay
-	v := viewOf(s, "migrate")
-	if v.Status != Exited || v.Note != noteEndedInHandoff || v.Done || v.Wanted || v.PID != 0 || v.RestartPending {
-		t.Errorf("migrate = %+v", v)
-	}
-	if calls := hookCalls(t, out, time.Second); len(calls) != 0 {
-		t.Errorf("on_crash calls: %q", calls)
-	}
-	if err := s.WaitReady(context.Background(), "migrate", time.Time{}, time.Second); err == nil {
-		t.Error("a task that ended during the upgrade counted as done")
-	}
-	if v := viewOf(s, "api"); v.Status != Crashed || v.Note != "dependency migrate failed: "+noteEndedInHandoff {
-		t.Errorf("api = %+v", v)
-	}
-	if _, err := os.Stat(filepath.Join(files, "runs")); err == nil {
-		t.Error("the task ran again after the upgrade")
+	if streak := hooksOf(s, "web").Streak; streak != 1 {
+		t.Errorf("ordinary exit changed the crash streak to %d", streak)
 	}
 }

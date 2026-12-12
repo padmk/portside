@@ -14,7 +14,7 @@ export type DialogState =
   | { kind: 'shortcuts' }
   | { kind: 'computers' }
   | { kind: 'stopAll' }
-  | { kind: 'stopAndStart'; name: string; holder: Listener }
+  | { kind: 'freePort'; name: string; holder: Listener }
   | null
 
 interface Ui {

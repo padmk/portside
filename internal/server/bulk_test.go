@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -44,7 +46,7 @@ func apiServer(t *testing.T, cfg *config.Config) (sup *supervisor.Supervisor, ca
 // changed by opt first when it is not nil.
 func newAPIServer(t *testing.T, cfg *config.Config, opt func(*Options)) (s *Server, sup *supervisor.Supervisor, call func(method, path, body string) (int, []byte)) {
 	t.Helper()
-	state := t.TempDir()
+	state := shortStateDir(t)
 	sup = supervisor.New(cfg, state)
 	t.Cleanup(func() { sup.Shutdown(nil) })
 	token := signing.RandomHex(32)
@@ -87,6 +89,36 @@ func waitView(t *testing.T, sup *supervisor.Supervisor, name, what string, ok fu
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: %+v", what, viewNamed(t, sup, name))
 		}
+	}
+}
+
+func TestBulkStartRunsSharedTaskOnce(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{
+		{Name: "migrate", Dir: dir, Enabled: true, Restart: config.RestartNo, Oneshot: true, Cmd: "echo ran >> runs"},
+		{Name: "web", Dir: dir, Enabled: true, Restart: config.RestartNo, DependsOn: []string{"migrate"}, Cmd: "exec sleep 60"},
+		{Name: "api", Dir: dir, Enabled: true, Restart: config.RestartNo, DependsOn: []string{"migrate"}, Cmd: "exec sleep 60"},
+	}}
+	sup, call := apiServer(t, cfg)
+	code, body := call(http.MethodPost, "/api/bulk", `{"action":"start","servers":["migrate","web","api"]}`)
+	var reply struct {
+		Results []bulkResult `json:"results"`
+	}
+	if code != http.StatusOK {
+		t.Fatalf("bulk start: %d %s", code, body)
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if want := []bulkResult{{Name: "migrate"}, {Name: "web"}, {Name: "api"}}; !slices.Equal(reply.Results, want) {
+		t.Fatalf("bulk results = %+v, want %+v", reply.Results, want)
+	}
+	for _, name := range []string{"web", "api"} {
+		waitView(t, sup, name, "dependent running", func(v supervisor.View) bool { return v.PID != 0 })
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "runs"))
+	if err != nil || string(got) != "ran\n" {
+		t.Fatalf("task recorded %q (%v), want exactly one run", got, err)
 	}
 }
 

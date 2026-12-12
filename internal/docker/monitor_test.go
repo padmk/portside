@@ -3,7 +3,6 @@ package docker
 import (
 	"errors"
 	"fmt"
-	"github.com/padmk/portside/internal/supervisor"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +16,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/padmk/portside/internal/logbuf"
 )
 
 // inspect builds an Inspect from the engine's JSON shape.
@@ -260,7 +261,7 @@ func TestBuildableServices(t *testing.T) {
 
 func TestJobWaitKeepsFailureOutput(t *testing.T) {
 	m := NewMonitor(fakeHost{}, time.Second, func() string { return "" })
-	j := &Job{running: true, started: time.Now(), logs: supervisor.NewMemoryLog(), done: make(chan struct{})}
+	j := &Job{running: true, started: time.Now(), logs: logbuf.NewMemoryLog(), done: make(chan struct{})}
 	for i := range 150 {
 		fmt.Fprintf(j.logs, "output %d\n", i)
 	}
@@ -317,26 +318,15 @@ func TestBuildMergesPortBindings(t *testing.T) {
 	}
 }
 
-// An upgrade in place is refused, naming the container, while a compose
-// job runs; once held, no job begins until the hold is released.
-func TestHoldJobsForAnUpgrade(t *testing.T) {
+// Each snapshot holds its own ports: a caller that marks them (the
+// server's network warning) changes neither the monitor's state nor
+// another caller's snapshot.
+func TestSnapshotPortsAreACopy(t *testing.T) {
 	m := NewMonitor(fakeHost{}, time.Second, func() string { return "" })
-	m.jobs["demo-db-1"] = &Job{running: true, done: make(chan struct{})}
-	if _, err := m.HoldJobs(); err == nil || !strings.Contains(err.Error(), "a compose job runs for demo-db-1") {
-		t.Fatalf("hold during a job: %v", err)
+	m.entries["c1"] = &entry{c: Container{ID: "c1", Name: "web", Ports: []Port{{Exposure: "network"}}}}
+	first := m.Snapshot()
+	first.Containers[0].Ports[0].NetworkWarning = true
+	if got := m.Snapshot().Containers[0].Ports[0].NetworkWarning; got {
+		t.Fatalf("a mark on one snapshot's port reached the next snapshot")
 	}
-	m.jobs["demo-db-1"].running = false
-	release, err := m.HoldJobs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.HoldJobs(); err == nil || err.Error() != errUpgrading {
-		t.Fatalf("a second hold: %v", err)
-	}
-	release()
-	release, err = m.HoldJobs()
-	if err != nil {
-		t.Fatalf("hold after the release: %v", err)
-	}
-	release()
 }

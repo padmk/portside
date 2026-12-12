@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/logbuf"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
 // View is the public, JSON-serialisable state of one server.
@@ -54,7 +56,7 @@ type View struct {
 	ExitCode       *int       `json:"exitCode,omitempty"`
 	RestartPending bool       `json:"restartPending"`
 	// StartFollows marks a stopping server that starts again once its
-	// process exits: the stop is a Restart's, or a start was asked for
+	// process exits: the stop is a Restart's, or a Restart was asked for
 	// meanwhile. A Stop cancels that start.
 	StartFollows bool            `json:"startFollows,omitempty"`
 	ListenPorts  []int           `json:"listenPorts,omitempty"`
@@ -98,10 +100,9 @@ type View struct {
 	LAN            bool           `json:"lan,omitempty"`
 	Kind           string         `json:"kind,omitempty"`
 
-	// groupLeft marks a server whose process group is still present after
-	// SIGKILL with no end of it under way: a Stop ends it again and no start
-	// launches next to it (see ending.survived).
-	groupLeft bool
+	// stopExpired marks a server whose run is still there after its stop's
+	// deadline: a Stop stops it again and no start launches next to it.
+	stopExpired bool
 	// sent are the rules the daemon sent with a decoded view, which its
 	// methods answer with; nil for a view of this daemon's own.
 	sent *viewRules
@@ -200,15 +201,15 @@ func (v View) IsUp() bool {
 }
 
 // CanStart reports whether a start has something to do: no process runs,
-// no start is under way and no process group of the server outlived
-// SIGKILL. A start of a starting server, with or without its process,
+// no start is under way and no run of the server outlived its stop's
+// deadline. A start of a starting server, with or without its process,
 // joins the start under way; a stopping server is not offered a start
 // while it stops.
 func (v View) CanStart() bool {
 	if v.sent != nil {
 		return v.sent.CanStart
 	}
-	if v.groupLeft {
+	if v.stopExpired {
 		return false
 	}
 	switch v.Status {
@@ -222,13 +223,13 @@ func (v View) CanStart() bool {
 // CanStop reports whether a stop has something to do: a process runs that
 // is not already stopping, a start is under way, a start is to follow,
 // which the stop cancels (an automatic restart is due, or a stopping
-// server starts again once it exits: StartFollows), or a process group
-// of the server outlived SIGKILL, which the stop ends again.
+// server starts again once it exits: StartFollows), or a run of the
+// server outlived its stop's deadline, which the stop stops again.
 func (v View) CanStop() bool {
 	if v.sent != nil {
 		return v.sent.CanStop
 	}
-	if v.groupLeft {
+	if v.stopExpired {
 		return true
 	}
 	switch v.Status {
@@ -337,18 +338,6 @@ func (s *Supervisor) GroupTargets(groups []string, verb string) ([]string, error
 	return out, nil
 }
 
-// GroupMembers returns every server in groups ("" for the servers without
-// one), whatever its state, for the stops of a group action.
-func (s *Supervisor) GroupMembers(groups []string) []string {
-	var out []string
-	for _, v := range s.Snapshot(0) {
-		if slices.Contains(groups, v.Group) {
-			out = append(out, v.Name)
-		}
-	}
-	return out
-}
-
 // groupsOf returns the groups the views are in, in order of appearance.
 func groupsOf(views []View) []string {
 	var out []string
@@ -419,116 +408,181 @@ func (v *View) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Snapshot returns all servers in configuration order. daemonPort is used to
-// build *.localhost alias URLs served by the daemon's proxy.
+// Snapshot returns all servers in configuration order, each followed by
+// its temporary copies, then the removed servers whose runs still end.
+// daemonPort is used to build *.localhost alias URLs served by the
+// daemon's proxy.
 func (s *Supervisor) Snapshot(daemonPort int) []View {
-	base, volatile := s.env.cached()
+	type icon struct{ dir, explicit string }
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]View, 0, len(s.order))
-	for _, name := range s.order {
-		p := s.procs[name]
-		if p == nil {
+	base, volatile := s.env.Cached(s.appliedLocked().OwnEnv)
+	out := make([]View, 0, len(s.snap.Views))
+	icons := make([]icon, 0, len(s.snap.Views))
+	for _, lv := range s.snap.Views {
+		r := s.recs[lv.Name]
+		if lv.Dropped {
+			// A removed server is shown from the run it still ends.
+			m := s.metaLocked(lv.Run)
+			if m == nil {
+				continue
+			}
+			r = &rec{name: lv.Name, cfg: m.Def, logs: s.logBufs[lv.Name]}
+			if r.logs == nil {
+				r.logs = logbuf.NewMemoryLog()
+			}
+		}
+		if r == nil {
 			continue
 		}
-		c := p.cfg
-		// A live process keeps the port and path it was started with until a
-		// restart applies an edit (reported as Stale).
-		active := c
-		if p.live() != nil {
-			active = p.running
-		}
-		v := View{
-			Name:           name,
-			Group:          c.Group,
-			Dir:            c.Dir,
-			DirDisplay:     paths.ShortenHome(c.Dir),
-			Cmd:            c.Cmd,
-			Port:           active.Port,
-			PortAuto:       c.PortAuto,
-			Status:         p.status(),
-			Unready:        p.status() == Running && !p.missingSince.IsZero() && time.Since(p.missingSince) >= listenerLossDelay,
-			Note:           p.note,
-			PID:            p.livePID(),
-			Listening:      p.listening,
-			RestartPending: p.pending() != nil,
-			StartFollows:   p.startFollows(),
-			groupLeft:      s.survivorLocked(name) != nil,
-			ListenPorts:    append([]int(nil), p.listenPorts...),
-			External:       p.external,
-			Stale:          p.stale(s.cfg, base, volatile),
-			Removed:        p.removed,
-			Enabled:        c.Enabled,
-			DependsOn:      c.DependsOn,
-			Restart:        c.Restart,
-			Restarts:       p.retries,
-			CPU:            p.cpu,
-			Mem:            p.mem,
-			Wanted:         p.wanted(),
-			Tool:           p.runningTool,
-			HasIcon:        IconPath(c.Dir, c.Icon) != "",
-			Tail:           p.logs.Tail(6, 240),
-			LAN:            c.LAN,
-			Oneshot:        c.Oneshot,
-			Done:           p.succeeded(),
-		}
-		// A forwarded port answers from the other computer, not from a
-		// local process the last sample may still name, and the rules
-		// follow.
-		if v.ForwardedFrom = s.forwardedFromLocked(p); v.ForwardedFrom != "" {
-			v.External = nil
-		}
-		v.Watch = c.Watch.Patterns()
-		if p.watch != nil && p.watch.over {
-			v.Note = joinNote(v.Note, watchNote(s.watchLimit))
-		}
-		if scheduledLocked(p) {
-			v.Schedule = c.Schedule.String()
-			if !p.nextRun.IsZero() && c.Enabled {
-				t := p.nextRun
-				v.NextRun = &t
-			}
-			if !p.lastRun.IsZero() {
-				t := p.lastRun
-				v.LastRun = &t
-			}
-		}
-		if p.temp != nil {
-			v.Temporary, v.Origin, v.Worktree = true, p.temp.Origin, p.temp.Worktree
-		}
-		if p.live() != nil {
-			v.Exposure = p.exposure
-			v.NetworkWarning = NetworkWarning(p.exposure, c.LAN)
-			if v.NetworkWarning {
-				v.Kind = p.kind
-			}
-			v.CPUHistory = append([]float64(nil), p.hist.cpu...)
-			v.MemHistory = append([]int64(nil), p.hist.mem...)
-		}
-		if active.Port > 0 {
-			v.URL = "http://" + net.JoinHostPort(loopbackHost(p.listenHost), strconv.Itoa(active.Port)) + c.Open
-			v.Alias = "http://" + name + ".localhost"
-			if daemonPort != 80 {
-				v.Alias += ":" + strconv.Itoa(daemonPort)
-			}
-			v.Alias += c.Open
-		}
-		if !p.startedAt.IsZero() && p.live() != nil {
-			t := p.startedAt
-			v.StartedAt = &t
-		}
-		if !p.readyAt.IsZero() && p.live() != nil {
-			t := p.readyAt
-			v.ReadyAt = &t
-		}
-		if p.hasExit && p.live() == nil {
-			t, code := p.exitedAt, p.exitCode
-			v.ExitedAt, v.ExitCode = &t, &code
-		}
-		out = append(out, v)
+		out = append(out, s.viewLocked(r, lv, daemonPort, base, volatile))
+		icons = append(icons, icon{r.cfg.Dir, r.cfg.Icon})
+	}
+	s.mu.Unlock()
+	// The icon lookup reads the file system, so it runs without the lock.
+	for i, ic := range icons {
+		out[i].HasIcon = IconPath(ic.dir, ic.explicit) != ""
 	}
 	return out
 }
+
+// viewStatus is the status clients see for the loop's view v whose run
+// is info: a run whose child runs is starting until it is ready, and a
+// task is never running, but starting while it runs.
+func viewStatus(v loop.View, info runInfo, task bool) Status {
+	if v.Status == loop.Running && (task || !info.Ready && !v.Ready) {
+		return Starting
+	}
+	return Status(v.Status)
+}
+
+// viewLocked is the public view of record r, whose loop view is lv.
+func (s *Supervisor) viewLocked(r *rec, lv loop.View, daemonPort int, base []string, volatile map[string]bool) View {
+	c := r.cfg
+	info, live := s.snap.Runs[lv.Run]
+	live = live && (info.Phase == loop.Live || info.Phase == loop.Spawning)
+	meta := s.metaLocked(lv.Run)
+	// A live process keeps the port and path it was started with until a
+	// restart applies an edit (reported as Stale).
+	active := c
+	if live && meta != nil {
+		active = meta.Def
+	}
+	if live {
+		active.Port = info.Port
+	}
+	status := viewStatus(lv, info, c.Oneshot)
+	lost := live && info.Ready && info.Lost != ""
+	unready := status == Running && lost && !r.missingSince.IsZero() && time.Since(r.missingSince) >= listenerLossDelay
+	v := View{
+		Name:       lv.Name,
+		Group:      c.Group,
+		Dir:        c.Dir,
+		DirDisplay: paths.ShortenHome(c.Dir),
+		Cmd:        c.Cmd,
+		Port:       active.Port,
+		PortAuto:   c.PortAuto,
+		Status:     status,
+		Unready:    unready,
+		Note:       lv.Note,
+		Listening:  r.listening,
+		// A due automatic restart is announced until its start begins.
+		RestartPending: lv.RestartPending && !lv.Starting && lv.Status != loop.Starting,
+		StartFollows:   lv.Status == loop.Stopping && (lv.Starting || lv.Wanted),
+		stopExpired:    live && info.Expired,
+		ListenPorts:    append([]int(nil), r.listenPorts...),
+		External:       r.external,
+		Removed:        lv.Dropped,
+		Enabled:        c.Enabled,
+		DependsOn:      c.DependsOn,
+		Restart:        c.Restart,
+		Restarts:       lv.Retries,
+		CPU:            r.cpu,
+		Mem:            r.mem,
+		Wanted:         lv.Wanted,
+		Tail:           r.logs.Tail(6, 240),
+		LAN:            c.LAN,
+		Oneshot:        c.Oneshot,
+		Done:           lv.Done,
+	}
+	if unready {
+		v.Note = info.Lost
+	}
+	if v.RestartPending && !r.restartAt.IsZero() {
+		left := max(time.Until(r.restartAt), 0)
+		if left > time.Second {
+			left = left.Round(time.Second)
+		}
+		v.Note += fmt.Sprintf("%s %d of %d in %s", restartingNote, max(lv.Retries, 1), loop.MaxRetries, left)
+	}
+	if live && info.Running {
+		v.PID = info.PGID
+	}
+	if live && meta != nil {
+		v.Tool = meta.Tool
+		v.Stale = status != Stopping && !lv.Dropped && r.stale(meta, s.appliedLocked(), base, volatile)
+	}
+	// A forwarded port answers from the other computer, not from a local
+	// process the last sample may still name, and the rules follow.
+	if v.ForwardedFrom = s.forwardedFromLocked(r, live); v.ForwardedFrom != "" {
+		v.External = nil
+	}
+	v.Watch = c.Watch.Patterns()
+	if r.watch != nil && r.watch.over {
+		v.Note = joinNote(v.Note, watchNote(s.watchLimit))
+	}
+	if scheduled(r, lv) {
+		v.Schedule = c.Schedule.String()
+		if lv.Schedule.Next != 0 && c.Enabled {
+			t := clockOf(lv.Schedule.Next)
+			v.NextRun = &t
+		}
+		if lv.Schedule.Last != 0 {
+			t := clockOf(lv.Schedule.Last)
+			v.LastRun = &t
+		}
+	}
+	if r.temp != nil {
+		v.Temporary, v.Origin, v.Worktree = true, r.temp.Origin, r.temp.Worktree
+	}
+	if live {
+		v.Exposure = r.exposure
+		v.NetworkWarning = NetworkWarning(r.exposure, c.LAN)
+		if v.NetworkWarning {
+			v.Kind = r.kind
+		}
+		v.CPUHistory = append([]float64(nil), r.hist.cpu...)
+		v.MemHistory = append([]int64(nil), r.hist.mem...)
+	}
+	if active.Port > 0 {
+		v.URL = "http://" + net.JoinHostPort(loopbackHost(r.listenHost), strconv.Itoa(active.Port)) + c.Open
+		v.Alias = "http://" + lv.Name + ".localhost"
+		if daemonPort != 80 {
+			v.Alias += ":" + strconv.Itoa(daemonPort)
+		}
+		v.Alias += c.Open
+	}
+	if w := s.watches[lv.Run]; live && w != nil && !w.started.IsZero() {
+		t := w.started
+		v.StartedAt = &t
+	}
+	if live && !r.readyAt.IsZero() && r.boundRun == lv.Run {
+		t := r.readyAt
+		v.ReadyAt = &t
+	}
+	if !live && lv.LastExit.Known {
+		code := lv.LastExit.Code
+		v.ExitCode = &code
+		if lv.LastExit.At != 0 {
+			t := clockOf(lv.LastExit.At)
+			v.ExitedAt = &t
+		}
+	}
+	return v
+}
+
+// restartingNote starts the part of a note that announces an automatic
+// restart.
+const restartingNote = ", restart"
 
 // iconCandidates are common locations of a project's favicon or logo.
 var iconCandidates = []string{

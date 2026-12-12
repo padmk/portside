@@ -251,7 +251,7 @@ func (m *model) handle(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncLeft()
 		m.layout()
 		cmd := m.broadcast(msg)
-		return m, tea.Batch(cmd, m.followSelection(), m.spin(), toasts, m.sys.Observe(msg.State))
+		return m, tea.Batch(cmd, m.followSelection(), m.spin(), toasts)
 	case ui.ConnMsg:
 		toast := m.connToast(msg.Connected)
 		m.env.Connected = msg.Connected

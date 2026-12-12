@@ -21,7 +21,7 @@ struct DaemonModel {
     }
 
     enum Phase: Equatable {
-        /// Looking for the daemon, starting or upgrading it, or waiting for a command.
+        /// Looking for the daemon, starting it, or waiting for a command.
         case connecting
         case connected(Session)
         /// Stopped on purpose; nothing starts it until the user does.
@@ -60,8 +60,6 @@ struct DaemonModel {
         /// False when what answers cannot prove it holds the token.
         let verified: Bool
         let version: String?
-        /// A release older than the bundled helper, upgraded in place.
-        let outdated: Bool
         /// A release newer than the bundled helper, which a restart would downgrade.
         let newer: Bool
     }
@@ -69,7 +67,6 @@ struct DaemonModel {
     /// A step of the connection loop, with what its answer needs.
     enum Step {
         case info(start: Bool)
-        case upgrade(version: String)
         case listen(Running)
     }
 
@@ -82,18 +79,12 @@ struct DaemonModel {
         case commands(Set<Int>)
     }
 
-    struct UpgradeFailure: Equatable {
-        let version: String
-        let message: String
-    }
-
     enum Event {
         case launched
         case userStart
         case userStop
         case userRestart
         case infoAnswered(step: Int, Info)
-        case upgradeFinished(step: Int, error: String?)
         case stateReceived(step: Int, epoch: String, DaemonState)
         /// The step's request or connection failed; `refused` when the daemon
         /// answered but cannot prove itself or refused this app.
@@ -104,8 +95,6 @@ struct DaemonModel {
     enum Effect {
         /// Asks `daemon info` after a wait; with `start` it starts a daemon that is not running.
         case query(step: Int, start: Bool, after: TimeInterval)
-        /// Replaces the outdated daemon in place (`daemon restart --in-place`).
-        case upgrade(step: Int)
         /// Follows the daemon's events.
         case listen(step: Int, api: APIClient)
         /// Ends the loop's step and runs a daemon command after it and the commands before it.
@@ -125,10 +114,6 @@ struct DaemonModel {
     private(set) var phase = Phase.connecting
     private(set) var intent = Intent.follow
     private(set) var runner = Runner.idle
-    /// Why upgrading a version in place failed; shown while that version runs.
-    private(set) var upgradeFailure: UpgradeFailure?
-    /// Versions already upgraded in place (or tried), never tried twice.
-    private var upgraded: Set<String> = []
     /// The config file's modification date when a start failed on it; no
     /// daemon starts again for it until the file changes.
     private var failedConfig: Date?
@@ -158,9 +143,8 @@ struct DaemonModel {
             return query()
 
         case .userStart:
-            // A daemon runs: nothing to start, and an upgrade in place is not cut short.
+            // A daemon runs: nothing to start.
             if case .connected = phase { return [] }
-            if case .loop(_, .upgrade) = runner { return [] }
             intent = .startRequested
             failedConfig = nil
             phase = .connecting
@@ -175,7 +159,6 @@ struct DaemonModel {
 
         case .userRestart:
             intent = .follow
-            upgradeFailure = nil
             phase = .connecting
             return command(["daemon", "restart"])
 
@@ -191,16 +174,10 @@ struct DaemonModel {
             guard case .loop(id, .info(let started)) = runner else { return [] }
             return answered(info, started: started)
 
-        case let .upgradeFinished(id, error):
-            guard case .loop(id, .upgrade(let version)) = runner else { return [] }
-            upgradeFailure = error.map { UpgradeFailure(version: version, message: $0) }
-            return query()
-
         case let .stateReceived(id, epoch, state):
             guard case .loop(id, .listen(let daemon)) = runner else { return [] }
             // A daemon too old for the app is not driven: its state is not
-            // applied, and it needs a restart (after the upgrade in place an
-            // outdated release already got), as one that refuses the app.
+            // applied, and it needs a restart, as one that refuses the app.
             guard state.daemon.drivable else {
                 phase = .refused(version: state.daemon.version)
                 return retry()
@@ -238,12 +215,6 @@ struct DaemonModel {
             guard daemon.verified else {
                 phase = .refused(version: daemon.version)
                 return retry()
-            }
-            if daemon.outdated, let v = daemon.version, upgraded.insert(v).inserted {
-                phase = .connecting
-                let id = nextID()
-                runner = .loop(id: id, .upgrade(version: v))
-                return [.upgrade(step: id)]
             }
             let id = nextID()
             runner = .loop(id: id, .listen(daemon))
@@ -320,8 +291,8 @@ extension DaemonModel {
         case refused(version: String?)
         /// The daemon is newer than this app, which needs updating.
         case newer(version: String)
-        /// The daemon runs another version than the bundled helper; why upgrading it failed.
-        case differs(version: String, upgradeFailure: String?)
+        /// The daemon runs another version than the bundled helper; a restart replaces it.
+        case differs(version: String)
     }
 
     static let notRunningMessage = "The daemon is not running."
@@ -340,7 +311,7 @@ extension DaemonModel {
             if let err = s.configError { return .configError(err) }
             guard Self.versionsDiffer(s.version, bundledVersion) else { return nil }
             if s.newer { return .newer(version: s.version) }
-            return .differs(version: s.version, upgradeFailure: upgradeFailure?.version == s.version ? upgradeFailure?.message : nil)
+            return .differs(version: s.version)
         }
     }
 

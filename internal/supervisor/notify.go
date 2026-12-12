@@ -3,13 +3,19 @@ package supervisor
 import (
 	"os/exec"
 	"runtime"
+	"testing"
 
 	"github.com/padmk/portside/internal/app"
 )
 
 // Notify shows a desktop notification. Text travels as arguments, never as
-// script source, so server names cannot inject AppleScript.
+// script source, so server names cannot inject AppleScript. A test binary,
+// also one a test runs as a daemon process, shows none: its servers are
+// fixtures, not the user's.
 func Notify(title, msg string) {
+	if testing.Testing() {
+		return
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		_ = exec.Command("osascript",
@@ -31,7 +37,7 @@ func Notify(title, msg string) {
 func (s *Supervisor) NotifyUser(title, message string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cfg.Notify && s.notifier != nil && s.desktopClients == 0 {
+	if s.appliedLocked().Notify && s.notifier != nil && s.desktopClients == 0 {
 		go s.notifier(title, message)
 	}
 }

@@ -3,8 +3,9 @@ package supervisor
 import (
 	"context"
 	"fmt"
-	"log"
 	"time"
+
+	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
 // ScheduleInterval is how often the wall clock is compared with the next
@@ -13,12 +14,11 @@ import (
 const ScheduleInterval = 15 * time.Second
 
 // A server with a schedule starts at the times it matches, from now on
-// only. nextRun is the next of those, computed from when the schedule was
-// first seen (or its expression changed), then from each firing. A firing
-// missed by more than missedAfter (during sleep, or while the daemon was
-// down) is skipped, not made up for. lastRun is when the latest scheduled
-// run began. Both are kept in the state file, so an upgrade in place
-// keeps the next firing.
+// only. Its next run is computed from when the schedule was first seen (or
+// its expression changed), then from each firing. A firing missed by more
+// than missedAfter (during sleep, or while the daemon was down) is skipped,
+// not made up for. The latest scheduled run began at Last. The loop keeps
+// both in its image, so a daemon restart keeps the next firing.
 
 // missedAfter is how late a check may find a firing and still run it: a
 // check every ScheduleInterval finds every firing within it while the
@@ -39,116 +39,126 @@ func (s *Supervisor) runSchedules(ctx context.Context) {
 	}
 }
 
-// scheduledLocked reports whether p starts from its schedule: a configured
-// server with a schedule, not a temporary copy of one.
-func scheduledLocked(p *proc) bool {
-	return p.cfg.Schedule != nil && p.temp == nil && !p.removed
+// scheduled reports whether r, whose view is v, starts from its
+// schedule: a configured server with a schedule, not a temporary copy of
+// one nor a dropped record.
+func scheduled(r *rec, v loop.View) bool {
+	return r.cfg.Schedule != nil && r.temp == nil && !v.Dropped
 }
 
-// syncScheduleLocked computes p's next run when its schedule is new or its
-// expression changed, and forgets it without a schedule. It reports whether
-// anything changed.
-func syncScheduleLocked(p *proc, now time.Time) bool {
-	if !scheduledLocked(p) {
-		if p.scheduleExpr == "" && p.nextRun.IsZero() {
-			return false
+// syncSchedule is cur with its next run computed when the schedule is new
+// or its expression changed, and cleared without a schedule (the latest
+// run kept). It reports whether it changed.
+func syncSchedule(r *rec, cur loop.ScheduleState, now time.Time) (loop.ScheduleState, bool) {
+	if r.cfg.Schedule == nil || r.temp != nil {
+		if cur.Expr == "" && cur.Next == 0 {
+			return cur, false
 		}
-		p.scheduleExpr, p.nextRun = "", time.Time{}
-		return true
+		return loop.ScheduleState{Last: cur.Last}, true
 	}
-	expr := p.cfg.Schedule.String()
-	if p.scheduleExpr == expr && !p.nextRun.IsZero() {
-		return false
+	expr := r.cfg.Schedule.String()
+	if cur.Expr == expr && cur.Next != 0 {
+		return cur, false
 	}
-	p.scheduleExpr, p.nextRun = expr, p.cfg.Schedule.Next(now)
-	return true
+	return loop.ScheduleState{Expr: expr, Next: unixNano(r.cfg.Schedule.Next(now)), Last: cur.Last}, true
 }
 
-// syncSchedulesLocked runs syncScheduleLocked for every server and saves
-// the state when a next run changed, so a run due before the next save is
-// not lost to a daemon restart.
-func (s *Supervisor) syncSchedulesLocked() {
-	now := s.now()
-	changed := false
-	for _, p := range s.procs {
-		if syncScheduleLocked(p, now) {
-			changed = true
-		}
-	}
+// setScheduleLocked syncs record r, whose view is v, from cur and queues
+// the change for the loop. It returns the schedule as it now stands.
+func (s *Supervisor) setScheduleLocked(r *rec, v loop.View, cur loop.ScheduleState, now time.Time) (loop.ScheduleState, bool) {
+	next, changed := syncSchedule(r, cur, now)
 	if changed {
-		s.saveLocked()
+		s.tellLocked(loop.SetSchedule{Record: v.ID, Expr: next.Expr, Next: next.Next})
+	}
+	return next, changed
+}
+
+// syncSchedulesLocked syncs every named server's schedule. The caller saves
+// nothing: the loop saves what it queued.
+func (s *Supervisor) syncSchedulesLocked() {
+	if s.snap == nil {
+		return
+	}
+	now := s.now()
+	for _, v := range s.snap.Views {
+		if r := s.recs[v.Name]; r != nil && !v.Dropped {
+			s.setScheduleLocked(r, v, v.Schedule, now)
+		}
 	}
 }
 
-// checkSchedules starts the servers whose scheduled run is due, through
-// Start with the schedule as its trigger. A server that is starting,
-// running or stopping skips the run, noted in its log; a disabled one
-// skips it silently, and a firing found too late is skipped as missed.
-// Nothing starts while the daemon shuts down or upgrades in place; a run
-// due meanwhile happens at the first check after a failed upgrade, or in
-// the daemon that took over, unless it is missed by then.
+// checkSchedules asks for the start of every server whose scheduled run is
+// due, with the schedule as its trigger; the loop skips one that is
+// active. A disabled one skips it silently, and a firing found too late
+// is skipped as missed. The latest run is set for a server that was not
+// active before the request. Nothing starts once the shutdown began: a run
+// due meanwhile happens in the next daemon.
 func (s *Supervisor) checkSchedules() {
 	s.mu.Lock()
-	if s.startsRefusedLocked() {
+	if s.ending || s.snap == nil {
 		s.mu.Unlock()
 		return
 	}
 	now := s.now()
-	var due []string
-	changed := false
-	for _, name := range s.order {
-		p := s.procs[name]
-		if p == nil {
+	var due []loop.Start
+	dirty := false
+	for _, v := range s.snap.Views {
+		r := s.recs[v.Name]
+		if r == nil || !scheduled(r, v) {
 			continue
 		}
-		if syncScheduleLocked(p, now) {
-			changed = true
-		}
-		if p.nextRun.IsZero() || now.Before(p.nextRun) {
+		cur, changed := s.setScheduleLocked(r, v, v.Schedule, now)
+		dirty = dirty || changed
+		if cur.Next == 0 || now.Before(clockOf(cur.Next)) {
 			continue
 		}
-		changed = true
-		missed := now.Sub(p.nextRun) > missedAfter
-		p.nextRun = p.cfg.Schedule.Next(now)
+		dirty = true
+		missed := now.Sub(clockOf(cur.Next)) > missedAfter
+		nextRun := r.cfg.Schedule.Next(now)
+		s.tellLocked(loop.SetSchedule{Record: v.ID, Expr: cur.Expr, Next: unixNano(nextRun)})
 		switch {
-		case !p.cfg.Enabled:
+		case !r.cfg.Enabled:
 		case missed:
-			logMissed(p, now)
-		case p.alive():
-			fmt.Fprintf(p.logs, "\r\n\x1b[2m── %s  scheduled run skipped: %s ──\x1b[0m\r\n", now.Format("15:04:05"), p.status())
+			logMissed(r, now, nextRun)
 		default:
-			p.lastRun = now
-			due = append(due, name)
+			due = append(due, loop.Start{Name: v.Name, Record: v.ID, Trigger: loop.TriggerSchedule})
+			r.starts++
+			if v.Status != loop.Starting && v.Status != loop.Running && v.Status != loop.Stopping && !v.Starting {
+				s.tellLocked(loop.ScheduleRan{Record: v.ID, At: unixNano(now)})
+			} else {
+				logLine(r.logs, false, "scheduled run skipped: "+string(viewStatus(v, s.snap.Runs[v.Run], r.cfg.Oneshot)))
+			}
 		}
-	}
-	if changed {
-		s.saveLocked()
-		s.changedLocked()
 	}
 	s.mu.Unlock()
-	for _, name := range due {
-		if err := s.Start(name, StartOptions{trigger: triggerSchedule}); err != nil {
-			log.Printf("schedule: %s: %v", name, err)
-		}
+	for _, start := range due {
+		s.inform(start)
+	}
+	if dirty {
+		s.changes.Notify()
 	}
 }
 
-// logMissed notes in p's log that a scheduled run was skipped as missed,
-// and when the next one is; nextRun is already the next one.
-func logMissed(p *proc, now time.Time) {
-	fmt.Fprintf(p.logs, "\r\n\x1b[2m── %s  scheduled run missed, next at %s ──\x1b[0m\r\n", now.Format("15:04:05"), p.nextRun.Format("2006-01-02 15:04"))
+// logMissed notes in r's log that a scheduled run was skipped as missed,
+// and when the next one, at next, is.
+func logMissed(r *rec, now, next time.Time) {
+	fmt.Fprintf(r.logs, "\r\n\x1b[2m── %s  scheduled run missed, next at %s ──\x1b[0m\r\n", now.Format("15:04:05"), next.Format("2006-01-02 15:04"))
 }
 
-// skipMissedLocked skips, on a cold start, every scheduled run whose time
-// passed while no daemon ran, however recently: only a daemon that took
-// over in place goes on with a run due during the upgrade, within
-// missedAfter.
+// skipMissedLocked skips, as a daemon starts, every scheduled run whose
+// time passed while no daemon ran, however recently.
 func (s *Supervisor) skipMissedLocked() {
+	if s.snap == nil {
+		return
+	}
 	now := s.now()
-	for _, p := range s.procs {
-		if scheduledLocked(p) && !p.nextRun.IsZero() && now.After(p.nextRun) {
-			p.nextRun = p.cfg.Schedule.Next(now)
-			logMissed(p, now)
+	for _, v := range s.snap.Views {
+		r := s.recs[v.Name]
+		if r == nil || r.cfg.Schedule == nil || r.temp != nil || v.Schedule.Next == 0 || !now.After(clockOf(v.Schedule.Next)) {
+			continue
 		}
+		nextRun := r.cfg.Schedule.Next(now)
+		s.tellLocked(loop.SetSchedule{Record: v.ID, Expr: v.Schedule.Expr, Next: unixNano(nextRun)})
+		logMissed(r, now, nextRun)
 	}
 }

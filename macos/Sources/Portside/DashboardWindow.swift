@@ -32,7 +32,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
     var onClose: (() -> Void)?
     /// Asked to follow the daemon again after a failed load (`daemonChanged`).
     var onRetry: (() -> Void)?
-    /// A button on the status page: "start" or "edit-config".
+    /// A button on the status page: "start", "stop-servers" or "edit-config".
     var onAction: ((String) -> Void)?
 
     init() {
@@ -191,8 +191,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
         var body: String
         switch status {
         case .stopped:
-            body = "<p>The daemon is stopped. Servers are not running.</p>"
-                + actionButton("start", "Start")
+            body = "<p>The daemon is stopped. Servers it started may still be running.</p>"
+                + actionButton("start", "Start") + actionButton("stop-servers", "Stop Servers")
         case .configError(let err):
             body = "<p>The config file has an error, so the daemon cannot start:</p>"
                 + "<pre>\(html(err))</pre>"

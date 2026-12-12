@@ -2,9 +2,7 @@ package supervisor
 
 import (
 	"context"
-	"net"
 	"net/netip"
-	"os"
 	"testing"
 	"time"
 
@@ -26,19 +24,12 @@ func exposureView(t *testing.T, s *Supervisor, name string) View {
 // A running server's exposure comes from the sockets actually listening on
 // its port, read with lsof or ss.
 func TestCheckExposureReadsListeners(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
+	s := lifecycleSupervisor(t, listenCmd(t), config.RestartNo)
+	editWeb(s, func(sv *config.Server) { sv.Port = freePort(t) })
+	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	port := ln.Addr().(*net.TCPAddr).Port
-	cfg := &config.Config{Servers: []config.Server{{Name: "web", Dir: t.TempDir(), Cmd: "true", Port: port, Enabled: true}}}
-	s := New(cfg, t.TempDir())
-	s.mu.Lock()
-	p := s.procs["web"]
-	setPhase(t, p, running{run: &run{pid: os.Getpid()}, ready: true})
-	p.running = p.cfg
-	s.mu.Unlock()
+	waitFor(t, "web running", func() bool { return viewOf(s, "web").Status == Running })
 
 	s.checkExposure(context.Background(), nil, time.Now())
 	if v := exposureView(t, s, "web"); v.Exposure != ports.Loopback || v.NetworkWarning {
@@ -77,19 +68,23 @@ func TestServerExposureCountsAllListeners(t *testing.T) {
 // lan = true keeps the exposure but drops the warning; a stopped server
 // shows neither.
 func TestLANSilencesNetworkWarning(t *testing.T) {
-	cfg := &config.Config{Servers: []config.Server{
-		{Name: "open", Dir: t.TempDir(), Cmd: "true", Port: 3000, Enabled: true},
-		{Name: "lan", Dir: t.TempDir(), Cmd: "true", Port: 3001, Enabled: true, LAN: true},
-		{Name: "stopped", Dir: t.TempDir(), Cmd: "true", Port: 3002, Enabled: true},
-	}}
-	s := New(cfg, t.TempDir())
-	s.mu.Lock()
-	for _, name := range []string{"open", "lan"} {
-		p := s.procs[name]
-		setPhase(t, p, running{run: &run{pid: os.Getpid()}, ready: true})
-		p.running, p.exposure = p.cfg, ports.Network
+	dir := t.TempDir()
+	server := func(name string, lan bool) config.Server {
+		return config.Server{Name: name, Cmd: "sleep 60", Dir: dir, Enabled: true, LAN: lan, Stop: time.Second}
 	}
-	s.procs["stopped"].exposure = ports.Network
+	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{server("open", false), server("lan", true), server("stopped", false)}}
+	s := testSupervisor(t, cfg, stateDir(t))
+	for _, name := range []string{"open", "lan"} {
+		if err := s.Start(name, StartOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, name+" running", func() bool { return viewOf(s, name).Status == Running })
+	}
+	s.mu.Lock()
+	for _, name := range []string{"open", "lan", "stopped"} {
+		r := s.currentLocked(name)
+		r.exposure = ports.Network
+	}
 	s.mu.Unlock()
 
 	if v := exposureView(t, s, "open"); v.Exposure != ports.Network || !v.NetworkWarning {

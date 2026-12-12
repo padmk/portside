@@ -1,17 +1,13 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,7 +19,7 @@ import (
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
 )
 
@@ -200,197 +196,6 @@ func TestDaemonInfoUnverifiedWithConfigError(t *testing.T) {
 	}
 }
 
-func needListenerLookup(t *testing.T) {
-	t.Helper()
-	_, lsofErr := exec.LookPath("lsof")
-	_, ssErr := exec.LookPath("ss")
-	if lsofErr != nil && ssErr != nil {
-		t.Skip("neither lsof nor ss to name listeners")
-	}
-}
-
-// TestListenerHelper is not a test: run as a child process with
-// CLI_TEST_LISTEN set, it listens there, prints "ready" and waits for
-// stdin to close.
-func TestListenerHelper(t *testing.T) {
-	addr := os.Getenv("CLI_TEST_LISTEN")
-	if addr == "" {
-		t.Skip("helper process only")
-	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		fmt.Println("error:", err)
-		os.Exit(1)
-	}
-	defer ln.Close()
-	fmt.Println("ready")
-	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-	os.Exit(0)
-}
-
-// listenInChild listens on addr in another process and returns its pid.
-func listenInChild(t *testing.T, addr string) int {
-	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestListenerHelper$")
-	cmd.Env = append(os.Environ(), "CLI_TEST_LISTEN="+addr)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		stdin.Close()
-		_ = cmd.Wait()
-	})
-	line, _ := bufio.NewReader(stdout).ReadString('\n')
-	if line != "ready\n" {
-		t.Fatalf("helper on %s: %q", addr, line)
-	}
-	return cmd.Process.Pid
-}
-
-func listenAt(t *testing.T, host string, port int) bool {
-	t.Helper()
-	ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
-	if err != nil {
-		return false
-	}
-	t.Cleanup(func() { ln.Close() })
-	return true
-}
-
-func TestDaemonListens(t *testing.T) {
-	needListenerLookup(t)
-	self := os.Getpid()
-	tests := []struct {
-		name string
-		// setup listens on port and returns the pid to ask about.
-		setup func(t *testing.T, port int) int
-		want  bool
-	}{
-		{"this process on 127.0.0.1, ::1 free", func(t *testing.T, port int) int {
-			listenAt(t, "127.0.0.1", port)
-			return self
-		}, true},
-		{"this process on both", func(t *testing.T, port int) int {
-			listenAt(t, "127.0.0.1", port)
-			if !ports.IPv6Loopback() || !listenAt(t, "::1", port) {
-				t.Skip("no IPv6 loopback")
-			}
-			return self
-		}, true},
-		{"another pid claimed", func(t *testing.T, port int) int {
-			listenAt(t, "127.0.0.1", port)
-			return listenInChild(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t))))
-		}, false},
-		{"another process on 127.0.0.1", func(t *testing.T, port int) int {
-			listenInChild(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-			return self
-		}, false},
-		{"another process on ::1", func(t *testing.T, port int) int {
-			if !ports.IPv6Loopback() {
-				t.Skip("no IPv6 loopback")
-			}
-			listenAt(t, "127.0.0.1", port)
-			listenInChild(t, net.JoinHostPort("::1", strconv.Itoa(port)))
-			return self
-		}, false},
-		{"nothing listens", func(t *testing.T, port int) int { return self }, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			port := freePort(t)
-			pid := tt.setup(t, port)
-			if got := daemonListens(context.Background(), port, pid); got != tt.want {
-				t.Errorf("daemonListens(%d, %d) = %v, want %v", port, pid, got, tt.want)
-			}
-		})
-	}
-}
-
-// holdLock takes the daemon lock in the state directory, as a running
-// daemon does.
-func holdLock(t *testing.T, state string) {
-	t.Helper()
-	f, err := os.Create(filepath.Join(state, paths.LockName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { f.Close() })
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestShutdownSignalsOnlyProvenDaemon covers the SIGTERM fallback for a
-// daemon that cannot prove itself: the claimed pid must listen on the port
-// and this state directory's lock must be held. This process stands in for
-// the old daemon and catches SIGTERM, so a wrong signal fails the test
-// instead of ending it.
-func TestShutdownSignalsOnlyProvenDaemon(t *testing.T) {
-	needListenerLookup(t)
-	tests := []struct {
-		name       string
-		claimChild bool // the reply claims a pid that does not listen
-		lock       bool
-		wantSignal bool
-	}{
-		{"listener and lock", false, true, true},
-		{"no lock held", false, false, false},
-		{"claimed pid does not listen", true, true, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, state, port := isolateDaemon(t)
-			sigs := make(chan os.Signal, 1)
-			signal.Notify(sigs, syscall.SIGTERM)
-			defer signal.Stop(sigs)
-
-			pid := os.Getpid()
-			var child int
-			if tt.claimChild {
-				child = listenInChild(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t))))
-				pid = child
-			}
-			f := &fakeHealth{pid: pid}
-			serveHealth(t, port, f)
-			if tt.lock {
-				holdLock(t, state)
-			}
-			e, _, errOut := testEnv(cfg)
-			err := shutdown(e, client.New(port), nil)
-
-			var got bool
-			select {
-			case <-sigs:
-				got = true
-			case <-time.After(300 * time.Millisecond):
-			}
-			if got != tt.wantSignal {
-				t.Errorf("SIGTERM sent = %v, want %v (err %v, stderr %q)", got, tt.wantSignal, err, errOut)
-			}
-			if tt.wantSignal && err != nil {
-				t.Errorf("shutdown: %v", err)
-			}
-			if !tt.wantSignal && !errors.Is(err, client.ErrUnverified) {
-				t.Errorf("shutdown = %v, want the unverified error", err)
-			}
-			if child != 0 && syscall.Kill(child, 0) != nil {
-				t.Error("the claimed process is gone")
-			}
-			if got := f.requests(); len(got) != 0 {
-				t.Errorf("requests sent to an unproven daemon: %v", got)
-			}
-		})
-	}
-}
-
 func TestRestartRefusesNewerDaemon(t *testing.T) {
 	defer func(v string) { app.Version = v }(app.Version)
 	app.Version = "0.3.1"
@@ -440,7 +245,7 @@ func (d *handoffDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/health":
 		started := time.Date(2026, 1, 1, 0, 0, instance, 0, time.UTC)
-		body, _ := json.Marshal(client.Health{App: app.ID, Version: app.Version, PID: os.Getpid(), StartedAt: started})
+		body, _ := json.Marshal(server.Health{App: app.ID, Version: app.Version, API: server.APIVersion, PID: os.Getpid(), StartedAt: started})
 		reply(body)
 	case "/api/shutdown":
 		reply([]byte(`{"ok":true}`))

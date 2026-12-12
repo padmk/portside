@@ -4,7 +4,7 @@ import type { ServerView } from '../../api/types'
 import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { showTerminal } from '../../state/ui'
-import { canStopAndStart, restartServer, startServer, stopAndStart, stopServer, useActionBusy } from './actions'
+import { canFreePort, freeServerPort, restartServer, startServer, stopServer, useActionBusy } from './actions'
 import { useProtectedReason } from './holder'
 
 interface Props {
@@ -35,7 +35,7 @@ export function viewLogs(name: string) {
 export function StateActions({ server: v, inDetail }: Props) {
   const { busy, stopping } = useActionBusy(v.name)
   // A crashed server whose port another process holds while it waits for its automatic restart offers
-  // what an external holder gets (Stop it and start, and Stop for the pending restart), not Restart.
+  // what an external holder gets (Free port, and Stop for the pending restart), not Restart.
   const status = v.heldWhileRetrying ? 'external' : v.display
   const reason = useProtectedReason(v.external?.pid, v.port)
 
@@ -120,7 +120,7 @@ export function StateActions({ server: v, inDetail }: Props) {
       let main: ReactNode
       if (!v.external) main = primary(() => void startServer(v.name), <Play size={16} fill="currentColor" aria-hidden="true" />, t('action.start'))
       else if (reason) main = <span className="actions-note">{t('card.protected')}</span>
-      else main = primary(() => stopAndStart(v), <Unplug size={17} aria-hidden="true" />, t('free.stopAndStart'), busy || reason !== null || !canStopAndStart(v))
+      else main = primary(() => freeServerPort(v), <Unplug size={17} aria-hidden="true" />, t('free.action'), busy || reason !== null || !canFreePort(v))
       return (
         <div className="actions">
           {main}

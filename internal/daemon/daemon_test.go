@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"net"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -40,13 +39,13 @@ func TestListenRefusesBusyIPv6Loopback(t *testing.T) {
 		ln.Close()
 	}
 
-	// A handed-over IPv4 listener alone is completed with ::1, or refused.
+	// An IPv4 listener alone is completed with ::1, or refused.
 	v4, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := completeListeners([]net.Listener{v4}, port); err == nil {
-		t.Error("an inherited IPv4 listener accepted without ::1")
+		t.Error("an IPv4 listener accepted without ::1")
 	}
 	squatter.Close()
 	v4, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
@@ -59,20 +58,6 @@ func TestListenRefusesBusyIPv6Loopback(t *testing.T) {
 	}
 	for _, ln := range lns {
 		ln.Close()
-	}
-}
-
-func TestHandoffCarriesDashboardHost(t *testing.T) {
-	state := t.TempDir()
-	const host = "d-0123456789abcdef01234567.localhost"
-	nonce, _ := newNonce()
-	if err := writeHandoff(handoffPath(state), handoff{Nonce: nonce, PID: os.Getpid(), DashboardHost: host}); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(handoffEnv, nonce)
-	ho := takeHandoff(state)
-	if ho == nil || ho.DashboardHost != host {
-		t.Fatalf("handoff %+v, want dashboard host %s", ho, host)
 	}
 }
 
@@ -98,28 +83,5 @@ func TestServiceSkillRefreshIsolation(t *testing.T) {
 	t.Setenv(app.Env("STATE_DIR"), filepath.Join(base, "state"))
 	if refreshInstalledSkill(path) {
 		t.Fatal("an isolated state directory must not refresh the installed skill")
-	}
-}
-
-func TestUpgradeRefusesOlderRelease(t *testing.T) {
-	defer func(v string) { app.Version = v }(app.Version)
-	app.Version = "0.4.4"
-	for _, c := range []struct {
-		version string
-		refused bool
-	}{
-		{"0.3.1", true},
-		{"0.4.4", false},
-		{"0.5.0", false},
-		{"dev", false},
-	} {
-		err := refuseDowngrade("/bin/x", c.version)
-		if (err != nil) != c.refused {
-			t.Errorf("binary %s: %v, want refused %v", c.version, err, c.refused)
-		}
-	}
-	app.Version = "dev"
-	if err := refuseDowngrade("/bin/x", "0.1.0"); err != nil {
-		t.Errorf("a development daemon refused a release: %v", err)
 	}
 }

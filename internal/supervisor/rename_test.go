@@ -3,20 +3,23 @@ package supervisor
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/procgroup"
 )
 
-// While a rename waits for the old server's group to end, the new name is
-// not there to start: a Start of it during the wait never gives the server
+// While a rename waits for the old server's group to end, the new name
+// does not start: a Start of it during the wait returns only once it has
+// launched, which is after the old group is gone, so the server never has
 // two groups.
 func TestRenameHidesTheNewNameUntilTheOldGroupIsGone(t *testing.T) {
 	s, pgid, stopped := stoppingGroup(t)
-	cfg := *s.cfg
-	sv := s.procs["web"].cfg
+	cfg := *s.Config()
+	sv := s.recFor("web").cfg
 	sv.Name = "renamed"
 	cfg.Servers = []config.Server{sv}
 	applied := make(chan struct{})
@@ -40,7 +43,8 @@ func TestRenameHidesTheNewNameUntilTheOldGroupIsGone(t *testing.T) {
 }
 
 // Renaming a stopped server to the name of a running worktree copy ends the
-// copy first: the configured server never takes over the copy's process.
+// copy first: the configured server never takes over the copy's process,
+// and the name is the configured server's once the copy's group is gone.
 func TestRenameOntoARunningCopyEndsTheCopy(t *testing.T) {
 	main, wt := repoWithWorktree(t)
 	cfg := worktreeConfig(main)
@@ -49,10 +53,8 @@ func TestRenameOntoARunningCopyEndsTheCopy(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(wt, "apps", "web"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s := New(cfg, t.TempDir())
-	s.env.env, s.env.fetched = os.Environ(), time.Now()
-	t.Cleanup(func() { s.Shutdown(nil) })
-	name, err := s.ForCheckout("web", wt)
+	s := testSupervisor(t, cfg, stateDir(t))
+	name, err := s.ForCheckout("web", wt, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,10 +69,61 @@ func TestRenameOntoARunningCopyEndsTheCopy(t *testing.T) {
 	renamed.Servers = append([]config.Server(nil), cfg.Servers...)
 	renamed.Servers[1].Name = name
 	s.Apply(&renamed)
-	if syscall.Kill(-copyPID, 0) == nil {
-		t.Error("the copy's group outlived the rename onto its name")
+	waitFor(t, "the copy's group to end", func() bool {
+		live, err := procgroup.Live(copyPID)
+		return err == nil && !live
+	})
+	waitFor(t, "the configured server under the copy's name", func() bool {
+		v := viewOf(s, name)
+		return !v.Temporary && !s.IsTemporary(name) && v.PID != copyPID
+	})
+}
+
+// A rename's start is not lost when another host event publishes a
+// snapshot before the reload applies: the renamed server runs, or its
+// failure is on its row.
+func TestRenameStartSurvivesAStaleSnapshot(t *testing.T) {
+	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
+	if err := s.Start("web", StartOptions{}); err != nil {
+		t.Fatal(err)
 	}
-	if v := viewOf(s, name); v.PID != 0 || v.Temporary || s.IsTemporary(name) {
-		t.Errorf("%s after the rename: %+v", name, v)
+	cfg := *s.Config()
+	cfg.Servers = slices.Clone(cfg.Servers)
+	cfg.Servers[0].Name = "renamed"
+	s.mu.Lock()
+	rev := s.snap.Applied.Rev
+	s.mu.Unlock()
+	read := s.prepareRead(&cfg, rev, "", s.Renaming("web", "renamed"))
+	s.ApplyRead(nil, rev+"-changed", "", Rename{}) // a host event publishes the snapshot the reload is applied over
+	s.sendRead(read)
+	waitFor(t, "the renamed server to run or show its failure", func() bool {
+		v := viewOf(s, "renamed")
+		return v.Status == Running || v.Note != ""
+	})
+}
+
+// A Stop of the old name that lands after the rename was decided, but
+// before its reload applies, wins: the Stop's intent holds and the
+// renamed server does not start.
+func TestRenameAfterAStopOfTheOldNameStartsNothing(t *testing.T) {
+	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
+	if err := s.Start("web", StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := *s.Config()
+	cfg.Servers = slices.Clone(cfg.Servers)
+	cfg.Servers[0].Name = "renamed"
+	rename := s.Renaming("web", "renamed")
+	if err := s.Stop("web"); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	rev := s.snap.Applied.Rev
+	s.mu.Unlock()
+	if why := s.ApplyRead(&cfg, rev, "", rename); why != "" {
+		t.Fatalf("the reload answered %q", why)
+	}
+	if v := viewOf(s, "renamed"); v.Wanted || v.Status != Stopped || v.PID != 0 {
+		t.Fatalf("the renamed server was started after the old name's Stop: %+v", v)
 	}
 }

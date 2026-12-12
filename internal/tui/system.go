@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -22,7 +21,6 @@ func (m *model) systemGlobals() map[string]func() tea.Cmd {
 		"on":             func() tea.Cmd { return m.switchTo("") },
 		"pair":           m.sys.Computers,
 		"daemon":         func() tea.Cmd { m.sys.Daemon(); return nil },
-		"upgrade":        func() tea.Cmd { return m.sys.Upgrade(&m.env) },
 		"restart-daemon": func() tea.Cmd { return m.sys.RestartDaemon(&m.env) },
 		"setup":          func() tea.Cmd { return m.sys.Setup(&m.env) },
 		"doctor":         func() tea.Cmd { return m.sys.Doctor(&m.env) },
@@ -46,8 +44,6 @@ func (m *model) systemCommand(a keymap.Action, arg string) (tea.Cmd, bool) {
 // systemOff is why a system action does nothing here, "" when it acts.
 func (m *model) systemOff(id string) string {
 	switch id {
-	case "upgrade":
-		return remote.UpgradeOff(&m.env)
 	case "restart-daemon":
 		return remote.RestartOff(&m.env)
 	case "setup", "doctor":
@@ -134,13 +130,4 @@ func (m *model) replaceSession(c *client.Client, s ui.Session) tea.Cmd {
 // portHit reports whether x on the top bar is on the daemon's port.
 func (m *model) portHit(x int) bool {
 	return m.portAt[1] > m.portAt[0] && x >= m.portAt[0] && x < m.portAt[1]
-}
-
-// restartingLabel is the top bar's right end while the daemon restarts.
-func (m *model) restartingLabel() string {
-	r := m.sys.Restarting()
-	if r == "" {
-		return ""
-	}
-	return m.env.Styles.Warn.Render(strings.TrimSpace(r) + m.env.Glyphs.Ellipsis)
 }

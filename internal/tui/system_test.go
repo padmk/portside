@@ -73,50 +73,18 @@ func TestOnReplacesTheSessionAndDropsLateReplies(t *testing.T) {
 	}
 }
 
-func TestUpgradeAsksAndReportsTheNewDaemon(t *testing.T) {
+func TestRestartDaemonAsksWithBothVersions(t *testing.T) {
 	defer func(v string) { app.Version = v }(app.Version)
 	app.Version = "0.12.0"
 	m := testModel(t)
-	started := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	st := *m.env.State
-	st.Daemon = server.Health{Version: "0.11.0", PID: 42, Port: 7878, StartedAt: started}
+	st.Daemon = server.Health{Version: "0.11.0", PID: 42, Port: 7878, StartedAt: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)}
 	m.Update(ui.StateMsg{State: &st})
 
 	drive(m, m.execute("restart-daemon"))
-	if m.confirm == nil || m.confirm.Title != "Restart the daemon?" || m.dialog.Choice != 0 {
+	if m.confirm == nil || m.confirm.Title != "Restart the daemon?" || m.dialog.Choice != 0 ||
+		!strings.Contains(m.confirm.Body, "v0.11.0") || !strings.Contains(m.confirm.Body, "v0.12.0") {
 		t.Fatalf(":restart-daemon asks %+v", m.confirm)
-	}
-	press(m, "n")
-	drive(m, m.execute("upgrade"))
-	if m.confirm == nil || m.confirm.Title != "Upgrade the daemon?" || !strings.Contains(m.confirm.Body, "v0.11.0") || !strings.Contains(m.confirm.Body, "v0.12.0") {
-		t.Fatalf(":upgrade asks %+v", m.confirm)
-	}
-	press(m, "y")
-	if !strings.Contains(ansi.Strip(m.topBar()), "restarting, reconnecting") {
-		t.Fatalf("the top bar during the upgrade: %q", ansi.Strip(m.topBar()))
-	}
-	// The connection drops and comes back without the toasts.
-	m.Update(ui.ConnMsg{Connected: false})
-	m.Update(ui.ConnMsg{Connected: true})
-	if len(m.toasts) != 0 {
-		t.Errorf("the restart toasted %+v", m.toasts)
-	}
-	// The same daemon answers first: still waiting.
-	m.Update(ui.StateMsg{State: &st})
-	if m.sys.Restarting() == "" {
-		t.Fatal("the old daemon's snapshot ended the wait")
-	}
-	next := st
-	next.Daemon.Version, next.Daemon.StartedAt = "0.12.0", started.Add(time.Minute)
-	_, cmd := m.Update(ui.StateMsg{State: &next})
-	drive(m, cmd)
-	if m.sys.Restarting() != "" || !historyHas(m, "daemon upgraded in place from v0.11.0 to v0.12.0 (pid 42)") {
-		t.Fatalf("after the new daemon answered: restarting %q, notice %+v", m.sys.Restarting(), m.notice)
-	}
-	// Now it runs this version: nothing to upgrade.
-	drive(m, m.execute("upgrade"))
-	if m.confirm != nil || m.notice == nil || !strings.Contains(m.notice.Text, "already runs this version (v0.12.0)") {
-		t.Errorf(":upgrade on the same version: confirm %+v, notice %+v", m.confirm, m.notice)
 	}
 }
 

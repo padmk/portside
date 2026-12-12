@@ -16,13 +16,13 @@ Everything else (ports, config, adding servers) is in the menu and the command p
 
 While no server is configured, the dashboard shows its getting-started page: finding projects, adding a server by hand, [coding agents](coding-agents.md#setup) and the commands to scan from a terminal. In the macOS app's window it also has **Start Portside at login**, on until you have chosen once (here or in the menu) and applied when you find projects or add a server (or when you flip it); after that it shows the setting as it is; it is the app's **Launch at Login**, which brings your servers back after a restart. In a browser the page shows `portside service install` instead ([Login service](how-it-works.md#login-service)). **Settings** has the same switch under **Startup**, showing the setting as it is (in a browser, the same command).
 
-Servers run in a PTY, so colors, progress bars and interactive prompts work. Type into a server's terminal in the dashboard, or attach from your own terminal with `portside attach web` and detach with `Ctrl-]`.
+Servers run in a PTY, so colors, progress bars and interactive prompts work. Type into a server's terminal in the dashboard, or attach from your own terminal with `portside attach web` and detach with `Ctrl-]`. A terminal shows one run of the server: its output from that run's start, and your keystrokes go to that run only. When the run ends, its last output stays on screen; if you were typing, the terminal says the session ended and **Attach again** connects to the server's next run, otherwise the terminal moves on to the next run by itself.
 
 In the terminal view:
 
 - `⌘F` (Ctrl+Shift+F elsewhere, so Ctrl-F and Ctrl-K stay with the shell) searches the terminal.
 - **Filter lines** shows the matching lines from all the output the daemon keeps.
-- **Clear output** clears only this view. **Clear daemon scrollback** in the server menu forgets the kept output; the log file stays, and **Open log file** shows it.
+- **Clear output** clears only this view. **Clear daemon scrollback** in the server menu forgets the kept output, including what a reopened terminal would replay of the current run; the log file stays, and **Open log file** shows it.
 
 ![The list layout with every server grouped by project](../design/screenshots/list.png)
 
@@ -38,7 +38,7 @@ CPU and memory are shown per server, summed over its whole process tree, with sp
 - **done** for a [task](configuration.md#tasks) whose last run exited with code 0 (a hollow green light). A task is marked **task** and shows `starting` (**Running...**) while it runs. Group headers count servers only, not tasks.
 - `crashed` with the exit code.
 - `blocked` when another process holds the port.
-- `external` for a stopped server whose port a program Portside did not start holds. The dashboard names that program, and **Stop it and start** stops it and then starts the server, after you confirm ([Killing processes](security.md#killing-processes)); a program that outlasts `SIGTERM` gets **Force kill**.
+- `external` for a stopped server whose port a program Portside did not start holds. The dashboard names that program, and **Free port** stops it after you confirm and says when the port is free; the server then starts with its ordinary **Start**, never by itself ([Killing processes](security.md#killing-processes)). A program that outlasts `SIGTERM` gets **Force kill**.
 
 A server with a [schedule](configuration.md#schedules) carries a chip with its next run, such as **next 09:00** (**scheduled** while it is disabled); its tooltip shows the expression and the last scheduled run. In the detail pane, a server with [`watch`](configuration.md#restart-on-file-changes) is marked **watching**, with its patterns in the tooltip.
 

@@ -200,12 +200,6 @@ final class Store {
                     self?.send(.connectionFailed(step: id, refused: false, message: error.localizedDescription))
                 }
             }
-        case .upgrade(let id):
-            runStep { [weak self] in
-                let failure = await Self.upgradeOutdated()
-                if Task.isCancelled { return }
-                self?.send(.upgradeFinished(step: id, error: failure))
-            }
         case let .listen(id, api):
             runStep { [weak self] in
                 do {
@@ -266,26 +260,12 @@ final class Store {
             return
         }
         send(.infoAnswered(step: id, .running(.init(api: APIClient(base: url, token: info.token), verified: info.verified != false,
-                                                    version: info.version, outdated: info.outdated == true, newer: info.newer == true))))
+                                                    version: info.version, newer: info.newer == true))))
     }
 
     private static func modificationDate(_ path: String?) -> Date? {
         guard let path else { return nil }
         return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
-    }
-
-    /// Replaces a daemon older than the bundled helper with it in place, as
-    /// after `brew upgrade`; its servers keep running. The helper refuses
-    /// rather than restarting the servers when that is not possible, and the
-    /// version banner then offers a restart with the reason, which this returns.
-    private static func upgradeOutdated() async -> String? {
-        do {
-            _ = try await DaemonCLI.run(["daemon", "restart", "--in-place"])
-            return nil
-        } catch {
-            let msg = error.localizedDescription
-            return msg.hasPrefix("error: ") ? String(msg.dropFirst("error: ".count)) : msg
-        }
     }
 
     /// Follows the daemon's events until the connection ends (it throws) or
@@ -515,12 +495,12 @@ final class Store {
         report { try await api.post("api/servers/\(name)/\(action)") }
     }
 
-    /// Has the daemon free the port of `v` that `holder` holds and then
-    /// start `v`. It throws the daemon's answer when it is neither free nor
+    /// Has the daemon free `port`, which `holder` holds; it starts
+    /// nothing. It throws the daemon's answer when it is neither free nor
     /// busy, and a missing daemon.
-    func freePort(_ v: Server, holder: PortHolder, force: Bool) async throws -> APIClient.FreeResult {
+    func freePort(_ holder: PortHolder, port: Int, force: Bool) async throws -> APIClient.FreeResult {
         guard let api else { throw DaemonError.failed(DaemonModel.notRunningMessage) }
-        return try await api.freePort(holder, port: holder.port ?? v.port, force: force, thenStart: v.name)
+        return try await api.freePort(holder, port: holder.port ?? port, force: force)
     }
 
     /// Runs an action on a group's members, which the daemon picks, or on
@@ -602,6 +582,14 @@ final class Store {
     func restartDaemon() { send(.userRestart) }
 
     func stopDaemon() { send(.userStop) }
+
+    /// Stops every server a stopped daemon left running (`daemon stop --all`),
+    /// after the daemon commands queued before it; it starts no daemon.
+    func stopServers() {
+        daemonCommands.add { [self] in
+            do { _ = try await DaemonCLI.run(["daemon", "stop", "--all"]) } catch { lastError = error.localizedDescription }
+        }
+    }
 
     func startDaemon() { send(.userStart) }
 }

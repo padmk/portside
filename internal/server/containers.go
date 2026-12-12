@@ -21,6 +21,7 @@ import (
 
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/docker"
+	"github.com/padmk/portside/internal/logbuf"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/supervisor"
 )
@@ -613,17 +614,17 @@ func (s *Server) containerLogText(w http.ResponseWriter, r *http.Request, c dock
 
 // stampedLines splits engine output requested with timestamps into plain
 // lines and their times.
-func stampedLines(data []byte) []supervisor.Line {
+func stampedLines(data []byte) []logbuf.Line {
 	raw := strings.Split(string(data), "\n")
-	out := make([]supervisor.Line, 0, len(raw))
+	out := make([]logbuf.Line, 0, len(raw))
 	for _, l := range raw {
-		var line supervisor.Line
+		var line logbuf.Line
 		if stamp, rest, ok := strings.Cut(l, " "); ok {
 			if at, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
 				line.At, l = at.Local(), rest
 			}
 		}
-		line.Text = supervisor.PlainLine(l)
+		line.Text = logbuf.PlainLine(l)
 		out = append(out, line)
 	}
 	for len(out) > 0 && strings.TrimSpace(out[len(out)-1].Text) == "" {

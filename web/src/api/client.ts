@@ -67,22 +67,32 @@ const parse = (text: string): unknown => {
   }
 }
 
+/**
+ * How long a request waits for the daemon's whole answer. The longest a
+ * dashboard request waits on purpose is a restart's stop and launch; a daemon
+ * that accepted the request and stalled does not hold it longer.
+ */
+const REQUEST_TIMEOUT_MS = 180_000
+
 /** Sends a request and returns the body text of a successful reply, with the generation it was made in. */
 async function send(method: string, path: string, body: unknown, scoped: boolean): Promise<{ text: string; gen: number }> {
   const gen = generation
   const stale = () => scoped && gen !== generation
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   let res: Response
+  let text: string
   try {
     res = await fetch(path, {
       method,
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     })
+    text = await res.text()
   } catch {
     if (stale()) throw new StaleResponseError()
-    throw new ApiError('daemon unreachable', 0)
+    throw new ApiError(signal.aborted ? 'the daemon did not answer in time' : 'daemon unreachable', 0)
   }
-  const text = await res.text()
   if (stale()) throw new StaleResponseError()
   if (!res.ok) {
     const e = (parse(text) ?? {}) as { error?: string; code?: string }
@@ -157,11 +167,12 @@ export const api = {
   settings: () => on<SettingsView>('GET', '/settings'),
   /** Writes the settings that differ from the file's; 409 when the file changed since `revision`. */
   saveSettings: (values: Settings, revision: string) => on<State>('PUT', '/settings', { ...values, revision }),
-  session: () => request<{ authenticated: boolean }>('GET', `${LOCAL}/session`),
+  /** retired: this dashboard address is no longer in use, and no sign-in reaches it again. */
+  session: () => request<{ authenticated: boolean; retired?: boolean }>('GET', `${LOCAL}/session`),
 
   listeners: () => on<{ listeners: ListenerView[] }>('GET', '/listeners'),
   /** Frees a port; a 409 with code `busy` carries the process still holding it as `holder`. */
-  killListener: (req: KillRequest) => on<{ code: 'free'; server?: ServerView }>('POST', `/listeners/kill`, req),
+  killListener: (req: KillRequest) => on<{ code: 'free' }>('POST', `/listeners/kill`, req),
   discover: (root?: string) =>
     on<DiscoverResponse>('GET', `/discover${root ? `?root=${enc(root)}` : ''}`).then((r) => ({
       ...r,

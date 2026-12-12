@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/procgroup"
 )
 
 // startWait is how long a requested engine start is reported as in progress.
@@ -62,16 +62,8 @@ func (m *Monitor) StartEngine() error {
 	go func() {
 		// Some starters (colima, systemctl) block until the engine is up;
 		// their failure output is the most useful message there is.
-		done := make(chan struct{})
-		var err error
-		go func() {
-			err = cmd.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(startTimeout):
-			supervisor.Terminate(cmd.Process.Pid, done, 5*time.Second)
+		err, timedOut := procgroup.WaitBounded(cmd, startTimeout, 5*time.Second)
+		if timedOut {
 			err = errTimedOut
 		}
 		if err != nil {

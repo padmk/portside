@@ -45,7 +45,10 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) {
 				fail(w, http.StatusBadRequest, errors.New("invalid server name"))
 				return
 			}
-			target = filepath.Join(target, body.Name+".log")
+			// A server that never ran has no log yet: its folder opens.
+			if file := filepath.Join(target, body.Name+".log"); fileExists(file) {
+				target = file
+			}
 		}
 	default:
 		sv, ok := s.sup.Lookup(body.Name)
@@ -198,6 +201,11 @@ func runOpen(c *exec.Cmd) error {
 	case <-time.After(5 * time.Second):
 		return nil
 	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 func reveal(p string) error {

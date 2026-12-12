@@ -20,7 +20,7 @@ It needs an interactive terminal on standard input and output; piped, it says so
 
 ## The screen
 
-- **Top bar:** the daemon's port (click it for the daemon's details), the servers' count per state, after a muted `servers` when it fits (click one to show only the servers in that state, again to show all), the computer the session is on and the daemon version. While the daemon cannot be reached it keeps the last state on screen, greyed, says when the next attempt is, and `R` retries at once; a daemon too old for this version counts as unreachable, and `:messages` says to update it with `portside daemon restart`; during an upgrade or restart of the daemon it says `restarting, reconnecting`. A config error or warning shows as a banner under it.
+- **Top bar:** the daemon's port (click it for the daemon's details), the servers' count per state, after a muted `servers` when it fits (click one to show only the servers in that state, again to show all), the computer the session is on and the daemon version. While the daemon cannot be reached it keeps the last state on screen, greyed, says when the next attempt is, and `R` retries at once; a daemon too old for this version counts as unreachable, and `:messages` says to update it with `portside daemon restart`; during a restart of the daemon it says `restarting, reconnecting`. A config error or warning shows as a banner under it.
 - **Left column:** Servers always; Containers while Docker reports containers (or while the engine is not running and a server runs containers); Ports after `:ports` or `3`. The focused list takes the column's height and the others shrink to one header row with their key, title and count (`─ 2 Containers ──── 3 ─`), and the open list's title names its key too (`1 Servers`); a click on a header or its key opens it.
 - **Main panel** (right): the selected item's tabs. A server has **Logs**, **Details**, **Env** and **Metrics**; a container has **Logs**, **Details**, **Shell** and, while it has one, **Job** with a compose job's output. The top border holds the state glyph and name, the tabs and, when there is room, the state and uptime; narrow frames first narrow the space between the tabs, then abbreviate them (`Log Det Env Met`) or show only the open one between arrows. The bottom border shows the reading state of the logs, or the position (`3/12`) on a Details or Env tab that does not fit.
 - **Footer:** the keys for the focused pane that act on the row under the cursor, with `x menu` and `? keys` always there: a crashed server is not offered `a attach` or `o open`, and `e edit` and `↵ logs` take their place. On a port that belongs to a server or container, `↵` says which one it selects. While you type a filter, a search or a command, select lines or edit a form field, the mode shows first (`FILTER`, `SEARCH`, `COMMAND`, `SELECT`, `INSERT`). Messages replace the hints for a few seconds; `:messages` keeps them. A menu, the palette and a confirmation show their keys here; the help, the forms, New server, Settings, Computers, Daemon, Coding agents and the messages show theirs at the bottom of their own box, and the footer then stays empty.
@@ -78,8 +78,7 @@ The keys are the ones lazygit and lazydocker use for the same things. `?` lists 
 | | Switch the session to another computer; without a name or with `local`, back to this one | `:on [computer]` |
 | | Pair with another computer (asks for its code) | `:pair [computer]` |
 | | Daemon details | `:daemon` |
-| | Upgrade the daemon in place (asks first) | `:upgrade` |
-| | Restart the daemon in place (asks first) | `:restart-daemon` |
+| | Restart the daemon with this binary (asks first) | `:restart-daemon` |
 | | Set up coding agents | `:setup` |
 | | Check the setup with `portside doctor` | `:doctor` |
 | `q`, `ctrl+c` | Quit | `:quit`, `:q` |
@@ -110,7 +109,7 @@ These work in every list and on every tab of the main panel.
 | | Open a terminal app in its folder | `:terminal [server]` |
 | | Start, stop or restart its group, or the group named | `:start-group [group]`, `:stop-group [group]`, `:restart-group [group]` |
 | | Enable or disable it for `--all` and `restore` | `:toggle-enabled [server]` |
-| | Stop the process holding its port, then start it | `:stop-and-start [server]` |
+| | Free its port by stopping the process holding it | `:free-port [server]` |
 | `c` | Clear the daemon's scrollback (asks first; the log file stays) | `:clear-logs [server]` |
 | `d` | Remove it from the config (asks first) | `:delete [server]` |
 | `enter` | Show its logs, or fold or unfold a group | `:open-detail` |
@@ -144,7 +143,7 @@ The commands that servers and containers share take either name: `:restart shop-
 | Keys | Action | Command |
 | --- | --- | --- |
 | `d` | Kill the process on the port (asks first, naming the process, its PID and the port); on a managed server's port it asks to stop the server instead | `:kill [port or PID]` |
-| `t` | Stop the process on the port, then start the server it blocks | `:stop-and-start` |
+| `t` | Free the port for the server it blocks | `:free-port` |
 | `o`, `y` | Open `http://127.0.0.1:<port>` in the browser, or copy it (on another computer only a forwarded port, or a server's own port through the proxy, has an address here) | `:open`, `:copy-url` |
 | `enter` | Select the server or container the port belongs to | `:open-detail` |
 | `/` | Filter by port, process, PID or what it is | `:filter` |
@@ -196,7 +195,7 @@ Removing a server from the config (`d`), clearing its scrollback (`c`), killing 
 
 ## Logs
 
-The logs open with the server's scrollback from the same connection that then carries new output, so nothing is shown twice or missed at the join. When the terminal UI falls behind a very fast program, it drops the oldest waiting output from a line start and marks the place with a `some output was not shown` rule. The daemon also drops live output for a connection that falls far behind rather than slow the program down, and that loss has no mark; the log file keeps everything. The daemon's start, stop and crash markers are drawn as rules.
+The logs open with the server's scrollback from the same connection that then carries new output, so nothing is shown twice or missed at the join. While a server runs, the logs show that run's output from its start; when it ends or restarts, the pane opens the next stream and shows what follows. When the terminal UI falls behind a very fast program, it drops the oldest waiting output from a line start and marks the place with a `some output was not shown` rule. The daemon also drops live output for a connection that falls far behind rather than slow the program down, and that loss has no mark; the log file keeps everything. The daemon's start, stop and crash markers are drawn as rules.
 
 - **Reading state:** the bottom border shows independent pieces, for example `PAUSED · 240 new · search error 3/17 · wrap`: following or paused with the lines that arrived since, the search with the current match and how many lines match (or `filter` and the count while only matching lines show), and `wrap` or the first column shown. Moving up pauses following; `f` or `>` follows again. Each of the last 8 servers you looked at keeps its position, search, filter and time column choice.
 - **Time column:** when the daemon received each line. It appears on its own once the latest lines carry those times and most of them do not begin with a time of their own; the choice is made once per server, so it does not come and go while output arrives, and `t` overrides it. Lines restored after a daemon restart have no time and leave it blank. Container logs carry no times from the engine, so the column shows when each line arrived and is off until `t`.
@@ -205,7 +204,7 @@ The logs open with the server's scrollback from the same connection that then ca
 - **Copying:** `y` copies the bottom line; `v` or `shift+↑` `shift+↓` start a selection that `j` `k` extend and `y` copies. Copying uses the terminal's clipboard support (OSC 52), which also works over SSH. After copying a selection, the pane keeps showing it instead of following new output unless the selection reached the newest line.
 - Links and `file:line` references are highlighted; links open with your terminal's link click.
 
-Attach (`a`) suspends the terminal UI and connects the terminal to the server's process, with its input and size. It ends with `ctrl+]`, when the process exits or is restarted, or when the connection to the daemon fails; the terminal UI comes back where it was, and the footer says which of these ended it. When the terminal UI is told to end (a SIGTERM or SIGHUP, or its program ending) while it is suspended for attach, a container's shell, `E`'s shell or `:doctor`, the session ends first (a shell gets SIGHUP, as when its terminal closes, and SIGKILL 2 seconds later), then the terminal is restored and the terminal UI quits.
+Attach (`a`) suspends the terminal UI and connects the terminal to the server's current run, with its input and size; a server with no run says it is not running. It ends with `ctrl+]`, after the run's last output when the run ends or is restarted (attach again for the next run), or when the connection to the daemon fails; the terminal UI comes back where it was, and the footer says which of these ended it. When the terminal UI is told to end (a SIGTERM or SIGHUP, or its program ending) while it is suspended for attach, a container's shell, `E`'s shell or `:doctor`, the session ends first (a shell gets SIGHUP, as when its terminal closes, and SIGKILL 2 seconds later), then the terminal is restored and the terminal UI quits.
 
 ## Details, Env and Metrics
 
@@ -223,7 +222,7 @@ The container actions run in the daemon, which runs `docker compose` for the rec
 
 `d` kills the process on the port under the cursor, after a dialog that names the process, its PID and the port; on the port of a server the daemon manages it asks to stop the server instead (`Stop server api on port 3102?`). `:kill 3016` or `:kill 5141` names the port or the PID instead of the row and opens the pane for it; when several processes listen on the port, it asks for the PID. Processes the daemon protects (itself, and what looks like a system or container service, such as the runtime that publishes container ports) cannot be killed here, and the menu says why.
 
-A server whose port another process holds (`◎`, or blocked by a start that found the port taken) starts with `t` on that port's row, or `:stop-and-start` on the server, which stops the other process first. It asks first, naming the process, its PID and the port, with Cancel selected. Kill and `t` send `SIGTERM`; a process still holding the port after 5 seconds gets a second dialog offering Force kill (`SIGKILL`). Nothing is stopped if another process holds the port by then ([Killing processes](security.md#killing-processes)).
+A server whose port another process holds (`◎`, or blocked by a start that found the port taken) gets its port freed with `t` on that port's row, or `:free-port` on the server, which stops the other process and says when the port is free; the server then starts with `S` or `space`, never by itself. It asks first, naming the process, its PID and the port, with Cancel selected. Kill and `t` send `SIGTERM`; a process still holding the port after 5 seconds gets a second dialog offering Force kill (`SIGKILL`). Nothing is stopped if another process holds the port by then ([Killing processes](security.md#killing-processes)).
 
 ## Editing the config
 
@@ -252,10 +251,9 @@ On another computer, addresses show and open as they do from this computer (thro
 
 `:daemon`, or a click on the port in the top bar, shows the daemon: version, process, port, uptime, the config file, the state directory, the dashboard's address and where the API token is (requests are signed with it; it is never sent). There, or from the command line:
 
-- `:upgrade` (`u` there) replaces the daemon in place with this command's binary when that is a newer release, as `portside daemon restart --in-place` does; `:restart-daemon` (`r` there) restarts it in place with this binary, as `portside daemon restart` does. Both ask first, keep the servers running and act on this computer's daemon. The top bar says `restarting, reconnecting` until the new daemon answers, then a notice names its version.
-- A daemon too old for an upgrade in place is stopped and started by `portside daemon restart` in this terminal, which restarts its servers; the restart's confirmation says so.
+- `:restart-daemon` (`r` there) asks first, then runs `portside daemon restart` in this terminal: it stops this computer's daemon and starts it again with this command's binary; servers keep running and the new daemon takes them over. It is off when the daemon is a newer release than this command.
 
-Installing a new release stays with Homebrew or a download ([Install](../README.md#install)): after `brew upgrade`, `:upgrade` in a newly started `portside tui` moves the running daemon to it.
+Installing a new release stays with Homebrew or a download ([Install](../README.md#install)): after `brew upgrade`, `:restart-daemon` in a newly started `portside tui` moves the daemon to it.
 
 ## Coding agents
 

@@ -73,6 +73,7 @@ func TestRestrictCustomLocations(t *testing.T) {
 	stateDir := filepath.Join(root, "custom-state")
 	writeMode(t, filepath.Join(stateDir, "state.json"), 0o644)
 	writeMode(t, filepath.Join(stateDir, "logs", "web.log"), 0o644)
+	writeMode(t, filepath.Join(stateDir, ShimsName, "0123456789abcdef", "spec.json"), 0o644)
 	writeMode(t, filepath.Join(stateDir, "unrelated.txt"), 0o644)
 	writeMode(t, filepath.Join(stateDir, "sub", "file"), 0o644)
 
@@ -86,6 +87,9 @@ func TestRestrictCustomLocations(t *testing.T) {
 	wantMode(t, filepath.Join(stateDir, "state.json"), 0o600)
 	wantMode(t, filepath.Join(stateDir, "logs", "web.log"), 0o600)
 	wantMode(t, filepath.Join(stateDir, "logs"), 0o700)
+	wantMode(t, filepath.Join(stateDir, ShimsName, "0123456789abcdef", "spec.json"), 0o600)
+	wantMode(t, filepath.Join(stateDir, ShimsName, "0123456789abcdef"), 0o700)
+	wantMode(t, filepath.Join(stateDir, ShimsName), 0o700)
 	wantMode(t, filepath.Join(stateDir, "unrelated.txt"), 0o644)
 	wantMode(t, filepath.Join(stateDir, "sub", "file"), 0o644)
 }

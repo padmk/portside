@@ -56,8 +56,8 @@ func scheduleConfig(t *testing.T) (*config.Config, string) {
 
 func scheduleSupervisor(t *testing.T, cfg *config.Config, state string, clock *fakeClock) *Supervisor {
 	t.Helper()
-	s := newWithClock(cfg, state, clock.now)
-	s.env.env, s.env.fetched = os.Environ(), time.Now()
+	s := newWithClock(cfg, state, clock.now, ReadInventory(state))
+	s.env.Store(os.Environ())
 	t.Cleanup(func() { s.Shutdown(nil) })
 	return s
 }
@@ -77,8 +77,14 @@ func runCount(t *testing.T, runs string) int {
 func scheduleTimes(s *Supervisor, name string) (next, last time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.procs[name]
-	return p.nextRun, p.lastRun
+	v, _ := s.snapViewLocked(name)
+	return clockOf(v.Schedule.Next), clockOf(v.Schedule.Last)
+}
+
+// waitStatusOf waits until name's status is want.
+func waitStatusOf(t *testing.T, s *Supervisor, name string, want Status) {
+	t.Helper()
+	waitFor(t, name+" "+string(want), func() bool { return viewOf(s, name).Status == want })
 }
 
 // A due run starts the server with the trigger schedule, which on_crash
@@ -89,16 +95,18 @@ func TestScheduledRunStarts(t *testing.T) {
 	cfg.Servers[0].Cmd = `echo run >> "$RUNS"; exit 3`
 	cfg.Servers[0].OnCrash = fmt.Sprintf(`echo "$%s" >> %s`, app.Env("TRIGGER"), out)
 	clock := &fakeClock{t: scheduleStart}
-	s := scheduleSupervisor(t, cfg, t.TempDir(), clock)
+	s := scheduleSupervisor(t, cfg, stateDir(t), clock)
 
 	s.checkSchedules()
+	drainOutbox(t, s)
 	if n := runCount(t, runs); n != 0 {
 		t.Fatalf("a new schedule ran at once (%d runs)", n)
 	}
 	due := time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local)
 	clock.set(due)
 	s.checkSchedules()
-	waitStatus(t, s, "job", Crashed)
+	drainOutbox(t, s)
+	waitStatusOf(t, s, "job", Crashed)
 	if n := runCount(t, runs); n != 1 {
 		t.Fatalf("%d runs, want 1", n)
 	}
@@ -121,22 +129,19 @@ func TestScheduledRunSkippedWhileRunning(t *testing.T) {
 	cfg.Servers[0].Oneshot = false
 	cfg.Servers[0].Cmd = "sleep 60"
 	clock := &fakeClock{t: scheduleStart}
-	s := scheduleSupervisor(t, cfg, t.TempDir(), clock)
+	s := scheduleSupervisor(t, cfg, stateDir(t), clock)
 	if err := s.Start("job", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus(t, s, "job", Running)
-	s.mu.Lock()
-	seq := s.procs["job"].startSeq
-	s.mu.Unlock()
+	waitStatusOf(t, s, "job", Running)
+	pid := viewOf(s, "job").PID
 
 	clock.set(time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local))
 	s.checkSchedules()
-	waitLog(t, s, "job", "scheduled run skipped: running")
-	s.mu.Lock()
-	again := s.procs["job"].startSeq != seq
-	s.mu.Unlock()
-	if again {
+	drainOutbox(t, s)
+	waitOutput(t, s, "job", "scheduled run skipped: running")
+	time.Sleep(300 * time.Millisecond)
+	if v := viewOf(s, "job"); v.PID != pid || v.Status != Running {
 		t.Error("the skipped run started the server again")
 	}
 	if next, last := scheduleTimes(s, "job"); !last.IsZero() || !next.Equal(time.Date(2026, 1, 1, 10, 2, 0, 0, time.Local)) {
@@ -150,15 +155,18 @@ func TestScheduledRunSkippedWhileRunning(t *testing.T) {
 func TestScheduleSkipsMissedFirings(t *testing.T) {
 	cfg, runs := scheduleConfig(t)
 	clock := &fakeClock{t: scheduleStart}
-	s := scheduleSupervisor(t, cfg, t.TempDir(), clock)
+	s := scheduleSupervisor(t, cfg, stateDir(t), clock)
 	s.checkSchedules()
+	drainOutbox(t, s)
 
 	woke := time.Date(2026, 1, 1, 13, 30, 10, 0, time.Local)
 	clock.set(woke)
 	s.checkSchedules()
-	waitLog(t, s, "job", "scheduled run missed")
+	drainOutbox(t, s)
+	waitOutput(t, s, "job", "scheduled run missed")
 	time.Sleep(300 * time.Millisecond)
 	s.checkSchedules()
+	drainOutbox(t, s)
 	if n := runCount(t, runs); n != 0 {
 		t.Fatalf("%d runs after the gap, want none", n)
 	}
@@ -175,14 +183,15 @@ func TestScheduledRunSkippedWhileTaskRuns(t *testing.T) {
 	cfg, runs := scheduleConfig(t)
 	cfg.Servers[0].Cmd = `echo run >> "$RUNS"; sleep 60`
 	clock := &fakeClock{t: scheduleStart}
-	s := scheduleSupervisor(t, cfg, t.TempDir(), clock)
+	s := scheduleSupervisor(t, cfg, stateDir(t), clock)
 	if err := s.Start("job", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the task runs", func() bool { return runCount(t, runs) == 1 })
 	clock.set(time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local))
 	s.checkSchedules()
-	waitLog(t, s, "job", "scheduled run skipped: starting")
+	drainOutbox(t, s)
+	waitOutput(t, s, "job", "scheduled run skipped: starting")
 	time.Sleep(300 * time.Millisecond)
 	if n := runCount(t, runs); n != 1 {
 		t.Fatalf("%d runs, want 1", n)
@@ -190,27 +199,30 @@ func TestScheduledRunSkippedWhileTaskRuns(t *testing.T) {
 }
 
 // The next and latest run survive a daemon restart: a run is not repeated,
-// one whose time passed while no daemon ran is skipped, however recently,
-// and one due during an upgrade in place still happens.
+// and one whose time passed while no daemon ran is skipped, however
+// recently.
 func TestScheduleSurvivesRestart(t *testing.T) {
 	cfg, runs := scheduleConfig(t)
-	state := t.TempDir()
+	state := stateDir(t)
 	due := time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local)
 	clock := &fakeClock{t: scheduleStart}
 	first := scheduleSupervisor(t, cfg, state, clock)
 	first.checkSchedules()
+	drainOutbox(t, first)
 	clock.set(due)
 	first.checkSchedules()
-	waitStatus(t, first, "job", Exited)
+	drainOutbox(t, first)
+	waitStatusOf(t, first, "job", Exited)
 	next, last := scheduleTimes(first, "job")
 	first.Shutdown(nil)
 
 	second := scheduleSupervisor(t, cfg, state, clock)
-	second.Recover(true)
+	second.Recover()
 	if n, l := scheduleTimes(second, "job"); !n.Equal(next) || !l.Equal(last) {
 		t.Fatalf("restored next %s, last %s; want %s, %s", n, l, next, last)
 	}
 	second.checkSchedules()
+	drainOutbox(t, second)
 	if n := runCount(t, runs); n != 1 {
 		t.Fatalf("%d runs after the restart, want 1", n)
 	}
@@ -220,25 +232,15 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 	// ran, so it is skipped.
 	clock.set(time.Date(2026, 1, 1, 10, 2, 4, 0, time.Local))
 	third := scheduleSupervisor(t, cfg, state, clock)
-	third.Recover(true)
+	third.Recover()
 	third.checkSchedules()
-	waitLog(t, third, "job", "scheduled run missed")
+	drainOutbox(t, third)
+	waitOutput(t, third, "job", "scheduled run missed")
 	time.Sleep(300 * time.Millisecond)
 	if n := runCount(t, runs); n != 1 {
 		t.Fatalf("%d runs after a cold start 4 s after a run was due, want 1", n)
 	}
 	third.Shutdown(nil)
-
-	// A daemon that took over in place runs one due during the upgrade.
-	clock.set(time.Date(2026, 1, 1, 10, 3, 20, 0, time.Local))
-	fourth := scheduleSupervisor(t, cfg, state, clock)
-	fourth.Adopt(nil)
-	fourth.Recover(true)
-	fourth.checkSchedules()
-	waitStatus(t, fourth, "job", Exited)
-	if n := runCount(t, runs); n != 2 {
-		t.Fatalf("%d runs after an upgrade 20 s after a run was due, want 2", n)
-	}
 }
 
 // A schedule added to the config, or changed, counts from then on.
@@ -246,7 +248,7 @@ func TestNewScheduleDoesNotRunAtOnce(t *testing.T) {
 	cfg, runs := scheduleConfig(t)
 	cfg.Servers[0].Schedule = nil
 	clock := &fakeClock{t: scheduleStart}
-	s := scheduleSupervisor(t, cfg, t.TempDir(), clock)
+	s := scheduleSupervisor(t, cfg, stateDir(t), clock)
 
 	clock.set(time.Date(2026, 1, 1, 10, 0, 59, 0, time.Local))
 	added, _ := scheduleConfig(t)
@@ -254,6 +256,7 @@ func TestNewScheduleDoesNotRunAtOnce(t *testing.T) {
 	added.Servers[0].Schedule = every(t, "0 12 * * *")
 	s.Apply(added)
 	s.checkSchedules()
+	drainOutbox(t, s)
 	if next, _ := scheduleTimes(s, "job"); !next.Equal(time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local)) {
 		t.Fatalf("next %s", next)
 	}
@@ -264,6 +267,7 @@ func TestNewScheduleDoesNotRunAtOnce(t *testing.T) {
 	changed.Servers[0].Schedule = every(t, "15 * * * *")
 	s.Apply(changed)
 	s.checkSchedules()
+	drainOutbox(t, s)
 	if n := runCount(t, runs); n != 0 {
 		t.Fatalf("%d runs, want none", n)
 	}
@@ -277,9 +281,10 @@ func TestDisabledScheduleDoesNotRun(t *testing.T) {
 	cfg, runs := scheduleConfig(t)
 	cfg.Servers[0].Enabled = false
 	clock := &fakeClock{t: scheduleStart}
-	s := scheduleSupervisor(t, cfg, t.TempDir(), clock)
+	s := scheduleSupervisor(t, cfg, stateDir(t), clock)
 	clock.set(time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local))
 	s.checkSchedules()
+	drainOutbox(t, s)
 	time.Sleep(300 * time.Millisecond)
 	if n := runCount(t, runs); n != 0 {
 		t.Fatalf("%d runs of a disabled server", n)
@@ -293,27 +298,26 @@ func TestDisabledScheduleDoesNotRun(t *testing.T) {
 func TestTemporaryCopyIgnoresSchedule(t *testing.T) {
 	cfg, runs := scheduleConfig(t)
 	clock := &fakeClock{t: scheduleStart}
-	s := scheduleSupervisor(t, cfg, t.TempDir(), clock)
-	s.mu.Lock()
-	s.addTemporaryLocked(cfg.Servers[0], &temporary{Name: "job--wt", Origin: "job", Worktree: t.TempDir()})
-	s.reorderLocked()
-	s.mu.Unlock()
+	s := scheduleSupervisor(t, cfg, stateDir(t), clock)
+	copyName, err := s.addTemporary(cfg.Servers[0], t.TempDir(), ".", time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.checkSchedules()
+	drainOutbox(t, s)
 
 	clock.set(time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local))
 	s.checkSchedules()
-	waitStatus(t, s, "job", Exited)
+	drainOutbox(t, s)
+	waitStatusOf(t, s, "job", Exited)
 	if n := runCount(t, runs); n != 1 {
 		t.Fatalf("%d runs, want 1 (the configured server's)", n)
 	}
-	s.mu.Lock()
-	temp := s.procs["job--wt"]
-	status, want, next := temp.status(), temp.wanted(), temp.nextRun
-	s.mu.Unlock()
-	if status != Stopped || want || !next.IsZero() {
-		t.Errorf("temporary copy: %s, want %v, next %s", status, want, next)
+	next, _ := scheduleTimes(s, copyName)
+	if v := viewOf(s, copyName); v.Status != Stopped || v.Wanted || !next.IsZero() {
+		t.Errorf("temporary copy: %s, want %v, next %s", v.Status, v.Wanted, next)
 	}
-	if v := viewOf(s, "job--wt"); v.Schedule != "" || v.NextRun != nil {
+	if v := viewOf(s, copyName); v.Schedule != "" || v.NextRun != nil {
 		t.Errorf("temporary view = %+v", v)
 	}
 }

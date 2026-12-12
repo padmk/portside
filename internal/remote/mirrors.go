@@ -371,17 +371,34 @@ func (c *conn) retryMirrors() {
 
 // Release frees local port for a local server about to start, and keeps it
 // free long enough for that server to bind it.
-func (m *Manager) Release(port int) {
+func (m *Manager) Release(ctx context.Context, port int) {
+	if ctx.Err() != nil {
+		return
+	}
 	c := m.current()
 	if c == nil {
 		return
 	}
 	c.update(func() {
+		if ctx.Err() != nil {
+			return
+		}
 		c.held[port] = time.Now().Add(30 * time.Second)
 		// A bind of the port still running would hold it for a moment;
 		// finishLocked drops it now that the port is held.
-		for c.binding[port] > 0 {
-			c.settled.Wait()
+		if c.binding[port] > 0 {
+			stop := context.AfterFunc(ctx, func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				c.settled.Broadcast()
+			})
+			defer stop()
+			for c.binding[port] > 0 && m.c == c && ctx.Err() == nil {
+				c.settled.Wait()
+			}
+		}
+		if m.c != c || ctx.Err() != nil {
+			return
 		}
 		for _, mr := range c.mirrors {
 			if mr.local == port {
@@ -402,18 +419,34 @@ func (m *Manager) SetLocalWant(fn func(port int) bool) {
 	m.mu.Unlock()
 }
 
-// Forwarded reports whether local port currently forwards to the connected
-// computer, with that computer's name. A connection to the port reaches the
-// other computer, not a process here.
-func (m *Manager) Forwarded(port int) (string, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.c == nil {
-		return "", false
+type forwardedPorts struct {
+	name  string
+	ports map[int]struct{}
+}
+
+func (c *conn) publishForwardedLocked() {
+	if c.m.c != c {
+		return
 	}
-	for _, mr := range m.c.mirrors {
-		if mr.local == port && len(mr.lns) > 0 {
-			return m.c.node.Name, true
+	var active *forwardedPorts
+	for _, mr := range c.mirrors {
+		if len(mr.lns) == 0 {
+			continue
+		}
+		if active == nil {
+			active = &forwardedPorts{name: c.node.Name, ports: make(map[int]struct{}, len(c.mirrors))}
+		}
+		active.ports[mr.local] = struct{}{}
+	}
+	c.m.forwarded.Store(active)
+}
+
+// Forwarded reports whether local port currently forwards to the connected
+// computer, with that computer's name.
+func (m *Manager) Forwarded(port int) (string, bool) {
+	if active := m.forwarded.Load(); active != nil {
+		if _, ok := active.ports[port]; ok {
+			return active.name, true
 		}
 	}
 	return "", false

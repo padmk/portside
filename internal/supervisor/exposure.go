@@ -6,6 +6,7 @@ import (
 
 	"github.com/padmk/portside/internal/discover"
 	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
 // ExposureInterval is how often the listening addresses of running servers
@@ -53,8 +54,9 @@ func (s *Supervisor) exposureDue(usage bool, now time.Time) bool {
 // table may be nil, in which case it is read here.
 func (s *Supervisor) checkExposure(ctx context.Context, table map[int]procSample, now time.Time) {
 	type target struct {
-		name     string
-		pid, gen int
+		r        *rec
+		pid      int
+		run      loop.RunID
 		port     int
 		dir, cmd string
 	}
@@ -62,10 +64,17 @@ func (s *Supervisor) checkExposure(ctx context.Context, table map[int]procSample
 	s.mu.Lock()
 	s.exposureWanted, s.exposureAt = false, now
 	own := s.tailnet
-	for name, p := range s.procs {
-		if p.live() != nil && p.status() == Running {
-			targets = append(targets, target{name, p.live().pid, p.gen, p.running.Port, p.running.Dir, p.running.Cmd})
+	for _, v := range s.snap.Views {
+		r := s.recs[v.Name]
+		info, live := s.snap.Runs[v.Run]
+		if r == nil || v.Dropped || !live || info.Phase != loop.Live || info.PGID <= 1 || viewStatus(v, info, r.cfg.Oneshot) != Running {
+			continue
 		}
+		dir, cmd := r.cfg.Dir, r.cfg.Cmd
+		if m := s.metaLocked(v.Run); m != nil {
+			dir, cmd = m.Def.Dir, m.Def.Cmd
+		}
+		targets = append(targets, target{r, info.PGID, v.Run, info.Port, dir, cmd})
 	}
 	s.mu.Unlock()
 	if len(targets) == 0 {
@@ -88,8 +97,9 @@ func (s *Supervisor) checkExposure(ctx context.Context, table map[int]procSample
 	defer s.mu.Unlock()
 	changed := false
 	for i, t := range targets {
-		if p := s.procs[t.name]; p != nil && p.gen == t.gen && p.live() != nil && p.live().pid == t.pid && (p.exposure != found[i] || p.kind != kinds[i]) {
-			p.exposure, p.kind = found[i], kinds[i]
+		v, ok := s.snap.view(t.r.name)
+		if ok && s.recs[t.r.name] == t.r && v.Run == t.run && (t.r.exposure != found[i] || t.r.kind != kinds[i]) {
+			t.r.exposure, t.r.kind = found[i], kinds[i]
 			changed = true
 		}
 	}

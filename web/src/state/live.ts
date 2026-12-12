@@ -4,7 +4,11 @@ import { t } from '../i18n'
 import { createStore, useStore } from './store'
 import { toast } from './toasts'
 
-export type Connection = 'connecting' | 'open' | 'reconnecting' | 'unauthorized'
+/**
+ * retired: the tab's dashboard address is no longer in use (the daemon chose a new one when it
+ * started afresh); no sign-in reaches it again, so the tab stops asking.
+ */
+export type Connection = 'connecting' | 'open' | 'reconnecting' | 'unauthorized' | 'retired'
 
 interface Live {
   /** The state of the computer shown: this one, or the remote while connected. */
@@ -203,6 +207,10 @@ async function openLocal() {
   // Without a session the socket would be refused; say so instead of retrying blindly.
   try {
     const s = await api.session()
+    if (s.retired) {
+      publish({ connection: 'retired' })
+      return
+    }
     if (!s.authenticated) {
       publish({ connection: 'unauthorized' })
       timer = window.setTimeout(() => void openLocal(), 3000)
@@ -308,7 +316,7 @@ export function startLive() {
   void openLocal()
   document.addEventListener('visibilitychange', sendUsage)
   window.addEventListener('online', () => {
-    if (!socket) {
+    if (!socket && store.get().connection !== 'retired') {
       retry = 0
       void openLocal()
     }

@@ -19,7 +19,7 @@ export interface Listener {
   cwd?: string
   /** Local addresses the process listens on at this port, such as `127.0.0.1`, `[::1]` or `*`. */
   addresses?: string[]
-  /** The process's start time as the daemon identifies it; a kill action names the process by it. */
+  /** The process's identity token, opaque to clients; a kill action names the process by echoing it. */
   start?: string
 }
 
@@ -30,8 +30,6 @@ export interface KillRequest {
   start: string
   /** SIGKILL instead of SIGTERM. */
   force?: boolean
-  /** A server to start once the port is free. */
-  thenStart?: string
 }
 
 /** Where a listener can be reached from: this computer, Tailscale addresses only, or the network. */

@@ -36,7 +36,7 @@ func cmdTUI(e *env, args []string) error {
 		o.Computer, o.Conn = e.conn.Peer.Name, e.conn
 		// The computers, the daemon and the agent setup act on this
 		// computer's daemon, at the port c reaches it through.
-		o.Local = client.New(c.Port)
+		o.Local = client.New(c.Port())
 	}
 	return tui.Run(e.ctx, c, o)
 }

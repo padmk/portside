@@ -15,19 +15,6 @@ func Older(v string) bool { return compare(v) < 0 }
 // same rules as Older: a development or snapshot build is never newer.
 func Newer(v string) bool { return compare(v) > 0 }
 
-// Replacement words what replacing a daemon of version from with this build
-// does: upgraded or downgraded between releases, otherwise replaced (an
-// equal version, or a development build on either side).
-func Replacement(from string) string {
-	switch compare(from) {
-	case -1:
-		return "upgraded"
-	case 1:
-		return "downgraded"
-	}
-	return "replaced"
-}
-
 // compare orders v against this build: -1 older, 1 newer, 0 equal or not
 // comparable.
 func compare(v string) int {

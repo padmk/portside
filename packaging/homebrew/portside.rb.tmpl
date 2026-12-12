@@ -19,31 +19,50 @@ cask "portside" do
     run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Portside.app"]
   end
 
-  # Upgrades run this too, so it leaves the daemon and its servers running.
+  # Upgrades run this too, so it must not stop servers: it leaves the daemon
+  # and its servers running.
   # `brew upgrade` reopens an app it quit (Homebrew 5.1.12 or later), and the
-  # app then upgrades the older daemon in place. The cask opens nothing
+  # app then offers to restart the older daemon. The cask opens nothing
   # itself: an `open` here would make that reopen show the dashboard window.
   uninstall quit: "__BUNDLE_ID__"
 
-  # The bundled binary is already removed when this runs, so the login
-  # service is removed and the daemon holding the state directory's lock
-  # gets SIGTERM, which stops its servers within their stop timeouts. Other
-  # programs, even ones named the same, are left alone. The script waits
-  # until the lock is free and fails otherwise, so config and state are
-  # trashed only once no daemon uses them.
+  # The bundled binary is already removed when this runs, so it cannot stop
+  # servers. The login service is removed first (launchctl). The script
+  # signals nothing: it waits up to a minute for the state directory's
+  # daemon.lock through the lock itself (lockf, the flock the daemon holds),
+  # so a daemon that still runs keeps it and the script fails. Holding the
+  # lock it fails closed while the shims directory cannot be read or holds a
+  # run directory (an entry not starting with a dot), whose servers may
+  # still run. A failing script keeps the trash step from running.
   zap launchctl: "__SERVICE_LABEL__",
       script:    {
         executable: "/bin/sh",
-        args:       [
-          "-c",
-          'lock="$HOME/.local/state/portside/daemon.lock"; ' \
-          'pids=$(lsof -t -- "$lock" 2>/dev/null); [ -n "$pids" ] && kill -TERM $pids; i=0; ' \
-          'while lsof -t -- "$lock" >/dev/null 2>&1; do ' \
-          '[ $i -ge 600 ] && { echo "portside is still stopping its servers after 10 minutes; ' \
-          "check with: lsof $HOME/.local/state/portside/daemon.lock; when it has exited, " \
-          'run brew uninstall --zap --cask portside again" >&2; exit 1; }; ' \
-          "sleep 1; i=$((i+1)); done",
-        ],
+        args:       ["-c", <<~'SH'],
+          state="$HOME/.local/state/portside"
+          [ -d "$state" ] || exit 0
+          /usr/bin/lockf -k -s -t 60 "$state/daemon.lock" /bin/sh -c '
+            s="$1/shims"
+            [ -e "$s" ] || exit 0
+            names=$(/bin/ls -A "$s") || {
+              echo "cannot read $s, so dev servers Portside started may still be running; make it readable and run zap again" >&2
+              exit 1
+            }
+            for n in $names; do
+              case $n in
+                .*) ;;
+                *) echo "dev servers Portside started may still be running ($s/$n); reinstall and run portside daemon stop --all, or end them, then run zap again" >&2
+                   exit 1 ;;
+              esac
+            done
+            exit 0' sh "$state"
+          rc=$?
+          case $rc in
+            0|1) ;;
+            75) echo "the Portside daemon still runs (it holds $state/daemon.lock); reinstall and run portside daemon stop --all, then run zap again" >&2 ;;
+            *) echo "could not lock $state/daemon.lock (lockf exit $rc)" >&2 ;;
+          esac
+          exit $rc
+        SH
       },
       trash:     [
         "~/.config/portside",
@@ -56,12 +75,12 @@ cask "portside" do
       portside setup
 
     Uninstalling or upgrading leaves the daemon and its dev servers running.
-    After an upgrade the app, once it runs again, updates the daemon in place.
-    Before `brew uninstall --cask portside`, stop them with:
-      portside daemon stop
-    and, if you installed the login service:
+    After an upgrade the app, once it runs again, offers to restart the daemon.
+    Before uninstalling, stop the daemon and every server it started with:
+      portside daemon stop --all
+    or, if you installed the login service:
       portside service uninstall
-    `brew uninstall --zap --cask portside` stops them and also trashes the
-    config and state.
+    `brew uninstall --zap --cask portside` also trashes the config and state;
+    it refuses while a server Portside started may still be running.
   EOS
 end

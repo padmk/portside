@@ -12,9 +12,9 @@ struct AppActions {
     let installCLI: () -> Void
     let connectAgents: () -> Void
     let about: () -> Void
-    /// Asks before stopping the process holding a server's port, then
-    /// starts the server.
-    let stopAndStart: (Server) -> Void
+    /// Asks before stopping the process holding a server's port; the
+    /// server starts only with its own Start.
+    let freePort: (Server) -> Void
 }
 
 @MainActor
@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 NSApp.activate()
                 NSApp.orderFrontStandardAboutPanel(nil)
             },
-            stopAndStart: { [weak self] v in self?.stopAndStart(v) })
+            freePort: { [weak self] v in self?.freePort(v) })
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
@@ -157,6 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             wc.onAction = { [weak self] action in
                 switch action {
                 case "start": self?.store.startDaemon()
+                case "stop-servers": self?.store.stopServers()
                 case "edit-config": self?.store.open("config")
                 default: break
                 }
@@ -211,32 +212,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    /// Asks before the daemon stops the process holding the port of `v`
-    /// and starts `v`; when the process outlasts SIGTERM, offers Force Kill
-    /// for the process holding the port then.
-    private func stopAndStart(_ v: Server) {
+    /// Asks before the daemon stops the process holding the port of `v`;
+    /// when the process outlasts SIGTERM, offers Force Kill for the process
+    /// holding the port then. `v` starts only with its own Start.
+    private func freePort(_ v: Server) {
         guard let first = v.external, first.known else { return }
         popover.performClose(nil)
         let port = first.port ?? v.port
         let cmd = first.command ?? "?"
-        guard ask("Stop the process on port \(port) and start \(v.name)?",
-                  "\(cmd) (pid \(first.pid ?? 0)) is sent SIGTERM; once the port is free, \(v.name) starts. Unsaved work in that process is lost.",
-                  confirm: "Stop It and Start") else { return }
+        guard ask("Free port \(port) for \(v.name)?",
+                  "\(cmd) (pid \(first.pid ?? 0)) is sent SIGTERM; unsaved work in that process is lost. \(v.name) does not start by itself.",
+                  confirm: "Free Port") else { return }
         Task { @MainActor in
             var holder = first
             var force = false
             while true {
                 let still: PortHolder
                 do {
-                    guard case .busy(let h) = try await store.freePort(v, holder: holder, force: force) else { return }
+                    let result = try await store.freePort(holder, port: port, force: force)
+                    guard case .busy(let h) = result else {
+                        tell("Port \(port) is free", "Start \(v.name) when you want it.")
+                        return
+                    }
                     still = h
                 } catch {
                     // The panel is closed by now: the answer gets its own alert.
-                    let failed = NSAlert()
-                    failed.messageText = "\(v.name) did not start"
-                    failed.informativeText = error.localizedDescription
-                    NSApp.activate()
-                    failed.runModal()
+                    tell("Port \(port) was not freed", error.localizedDescription)
                     return
                 }
                 guard ask("Port \(still.port ?? port) is still busy",
@@ -246,6 +247,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 force = true
             }
         }
+    }
+
+    /// Says something in an alert with an OK button.
+    private func tell(_ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        NSApp.activate()
+        alert.runModal()
     }
 
     /// Asks in an alert with a confirming button and Cancel; true when confirmed.

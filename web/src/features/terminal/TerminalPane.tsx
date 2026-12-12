@@ -55,6 +55,10 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
   const [hasOutput, setHasOutput] = useState(false)
   const [streamError, setStreamError] = useState('')
   const [closed, setClosed] = useState(false)
+  /** Why a typing session's stream ended; set, typing stops until the user attaches again. */
+  const [sessionEnded, setSessionEnded] = useState('')
+  /** Incremented to open a fresh stream after a session ended. */
+  const [attach, setAttach] = useState(0)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<{ index: number; count: number } | null>(null)
   const [filtering, setFiltering] = useState(false)
@@ -63,7 +67,7 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
   const themeRef = useRef(themeId)
   themeRef.current = themeId
 
-  const canType = input === 'always' ? interactive && !closed : input === 'toggle' && typing && interactive
+  const canType = sessionEnded ? false : input === 'always' ? interactive && !closed : input === 'toggle' && typing && interactive
   typingRef.current = canType
 
   useEffect(() => {
@@ -76,6 +80,7 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
     let lastOutput = ''
     let lastContainer = ''
     let frame = 0
+    let sendInput: (d: string) => void = () => undefined
     const cleanups: (() => void)[] = []
 
     const start = () => {
@@ -109,7 +114,17 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
         const path = resume && lastOutput ? `${source}${source.includes('?') ? '&' : '?'}since=${encodeURIComponent(lastOutput)}&id=${encodeURIComponent(lastContainer)}` : source
         const sock = new WebSocket(wsUrl(path))
         let replay = !resume
+        // A server's stream names the run it is bound to and says why it ends.
+        let bound = false
+        let endedWhy = ''
+        // Set once a keystroke was sent on this stream; kept until the socket closes, whatever the server's state does meanwhile.
+        let typedInto = false
         ws = sock
+        sendInput = (d) => {
+          if (sock.readyState !== WebSocket.OPEN) return
+          sock.send(JSON.stringify({ t: 'i', d }))
+          typedInto = true
+        }
         sock.binaryType = 'arraybuffer'
         sock.onopen = () => {
           retry = 0
@@ -119,6 +134,8 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
           if (typeof ev.data === 'string') {
             try {
               const message = JSON.parse(ev.data) as { t?: string; d?: string; id?: string }
+              if (message.t === 'run') bound = !!message.d
+              if (message.t === 'ended') endedWhy = message.d ?? ''
               if (message.t === 'error') setStreamError(message.d ?? '')
               if (message.t === 'status') setStreamError('')
               if (message.t === 'cursor') {
@@ -135,16 +152,23 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
         }
         sock.onclose = () => {
           if (disposed || ws !== sock) return
+          // Keystrokes went to one run: a typing session that ended needs a fresh attach, never a silent one to the next run.
+          if (bound && typedInto) {
+            setTyping(false)
+            setSessionEnded(endedWhy || t('terminal.sessionLost'))
+            return
+          }
           if (!reconnect) {
             setClosed(true)
             return
           }
-          timer = window.setTimeout(connect, Math.min(8000, 400 * 2 ** retry++))
+          // A stream the daemon ended is followed by the next one at once; a lost one is retried with backoff.
+          timer = window.setTimeout(connect, endedWhy ? 100 : Math.min(8000, 400 * 2 ** retry++))
         }
       }
 
       tm.onData((d) => {
-        if (typingRef.current && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'i', d }))
+        if (typingRef.current) sendInput(d)
       })
       tm.onResize(sendResize)
       const syncFollow = () => {
@@ -198,7 +222,7 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
       term.current = null
       search.current = null
     }
-  }, [source, reconnect, resume, input])
+  }, [source, reconnect, resume, input, attach])
 
   useEffect(() => {
     if (term.current) term.current.options.theme = terminalTheme(themeId)
@@ -329,6 +353,21 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
         <div className="term-host" ref={host} data-typing={canType || undefined} />
         {!hasOutput && !closed && !filtering && <p className="term-empty">{interactive ? waitingText : emptyText}</p>}
         {closed && ended && <div className="term-ended">{ended}</div>}
+        {sessionEnded && (
+          <div className="term-ended term-session-ended" role="status">
+            <span>{t('terminal.sessionEnded', { why: sessionEnded })}</span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setSessionEnded('')
+                setAttach((n) => n + 1)
+              }}
+            >
+              {t('terminal.attachAgain')}
+            </button>
+          </div>
+        )}
         {filtering && <FilteredLines filter={filter} query={query} />}
       </div>
     </div>

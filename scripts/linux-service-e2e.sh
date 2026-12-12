@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # End-to-end check of the Linux login service on a machine with systemd and
 # no desktop: install, readiness by a log line, restarts and crash commands,
-# `check`, the journal, an in-place upgrade, restore after a service
-# restart, a start that fails, and an isolated instance next to the service. It uses the default config and state
-# locations, so run it as a normal user with sudo (for lingering) on a
-# disposable machine, such as a CI runner.
+# `check`, the journal, restore after a service restart, a start that
+# fails, and an isolated instance next to the service. It uses the default
+# config and state locations, so run it as a normal user with sudo (for
+# lingering) on a disposable machine, such as a CI runner.
 #
-# Usage: scripts/linux-service-e2e.sh <binary> <second binary of another version>
+# Usage: scripts/linux-service-e2e.sh <binary>
 set -euo pipefail
 
 bin=$(realpath "$1")
-next=$(realpath "$2")
 fail() { echo "FAIL: $*" >&2; exit 1; }
 step() { echo "== $*"; }
 # wait_for <seconds> <command...> retries the command five times a second.
@@ -60,11 +59,6 @@ port = 0
 ready_log = "Worker ready"
 restart = "on-failure"
 
-[servers.slow]
-cmd = "sleep 4; echo Slow ready; while true; do sleep 1; done"
-port = 0
-ready_log = "^Slow ready$"
-
 [servers.failing]
 cmd = "echo boom >&2; exit 2"
 port = 0
@@ -92,7 +86,7 @@ portside service install | tee "$work/install"
 grep -q "starts at boot" "$work/install" || fail "service install did not say it starts at boot"
 wait_for 10 state_is active || fail "service not active: $(active_state)"
 portside doctor > "$work/doctor" || true
-grep -q "on_crash reports crashes of 6 of 6 servers" "$work/doctor" || { cat "$work/doctor"; fail "doctor did not count the crash commands"; }
+grep -q "on_crash reports crashes of 5 of 5 servers" "$work/doctor" || { cat "$work/doctor"; fail "doctor did not count the crash commands"; }
 
 step "servers, restarts and on_crash"
 portside up web worker failing > /dev/null
@@ -126,20 +120,6 @@ sleep 5
 [ "$(field unstartable status)" = crashed ] || fail "unstartable is $(field unstartable status)"
 portside down flaky unstartable > /dev/null
 
-step "in-place upgrade, with a server still waiting for its ready_log line"
-portside up slow > /dev/null
-sleep 1
-is slow starting || fail "slow is $(field slow status) before its ready_log line"
-pid=$(main_pid)
-install -m 755 "$next" ~/.local/bin/portside
-portside daemon restart
-[ "$(main_pid)" = "$pid" ] || fail "upgrade changed the pid: $pid -> $(main_pid)"
-is worker running || fail "worker did not survive the upgrade"
-is slow starting || fail "the upgrade let slow count as ready before its line: $(field slow status)"
-wait_for 10 is slow running || fail "slow not running after its line: $(field slow status)"
-portside down slow > /dev/null
-portside daemon info | python3 -c "import sys,json; v=json.load(sys.stdin)['version']; sys.exit(0 if v=='$(portside version | cut -d' ' -f2)' else 'daemon runs '+v)"
-
 step "restore after a service restart"
 systemctl --user restart portside.service
 wait_for 15 is worker running || fail "worker not restored after a service restart"
@@ -164,7 +144,7 @@ PORTSIDE_CONFIG="$work/iso.toml" PORTSIDE_STATE_DIR="$work/iso-state" portside d
 PORTSIDE_CONFIG="$work/iso.toml" PORTSIDE_STATE_DIR="$work/iso-state" portside daemon logs -n 20 > "$work/iso-logs"
 grep -q "7931" "$work/iso-logs" || { cat "$work/iso-logs"; fail "the isolated instance's logs are not its own"; }
 grep -q "on_crash for failing ran" "$work/iso-logs" && fail "the isolated instance showed the service's journal"
-PORTSIDE_CONFIG="$work/iso.toml" PORTSIDE_STATE_DIR="$work/iso-state" portside daemon stop > /dev/null 2> "$work/iso-stop"
+PORTSIDE_CONFIG="$work/iso.toml" PORTSIDE_STATE_DIR="$work/iso-state" portside daemon stop --all > /dev/null 2> "$work/iso-stop"
 grep -q "login service" "$work/iso-stop" && fail "stopping the isolated instance mentioned the service: $(cat "$work/iso-stop")"
 
 step "service uninstall"

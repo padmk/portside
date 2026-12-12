@@ -8,7 +8,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/logbuf"
 	"github.com/padmk/portside/internal/viewfmt"
 )
 
@@ -22,20 +22,20 @@ type Line struct {
 	Rule *Rule
 }
 
-var escape = supervisor.ANSIPattern
+var escape = logbuf.ANSIPattern
 var sgr = regexp.MustCompile(`^\x1b\[[0-9:;]*m$`)
 
 // tabWidth is the distance between tab stops.
 const tabWidth = 8
 
 // Clean removes terminal controls except colors and hyperlinks: the
-// line's cursor redraws are replayed by supervisor.RedrawLine, tabs become
+// line's cursor redraws are replayed by logbuf.RedrawLine, tabs become
 // spaces up to the next tab stop, every other control character is
 // dropped and format characters that reorder or hide text become U+FFFD
 // (viewfmt.PlainRune), so the text holds no control character outside the
 // SGR and hyperlink sequences it keeps.
 func Clean(raw string, at time.Time) Line {
-	raw = supervisor.RedrawLine(raw, keepSequence)
+	raw = logbuf.RedrawLine(raw, keepSequence)
 	var out strings.Builder
 	color := false
 	// col is the width of the text up to stop, the end of the last tab's

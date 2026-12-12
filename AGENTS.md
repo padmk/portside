@@ -6,8 +6,12 @@ Local dev-server manager: Go daemon + CLI (`cmd/portside`) with an embedded Reac
 
 ```sh
 make build        # dashboard (pnpm --dir web build into web/dist) and bin/portside
-make check        # go vet, make lint, go test -race, the dashboard build, the license notices and terminal UI palettes checks
+make check        # go vet, make lint, make test, the dashboard build, the license notices and terminal UI palettes checks
+make test         # go test -race, but the pure cores and their checkers without -race
 make lint         # golangci-lint (.golangci.yml) and tools/lintcheck; noctx and contextcheck only for code changed since LINT_BASE
+make pure         # the pure cores' import rule alone (coreimports), in seconds
+make accept       # one change while it is written: pure, go vet, the loop's tests, supervisor and server race tests (RUN=<go test -run pattern>); the mutants when the loop changed or MUTANTS=<name part> is given; the dashboard build and make app when web/ or macos/ changed
+make mutants      # the loop's planted mutants, in parallel (LOOP_MUTANT_WORKERS, default 6); MUTANTS=<name part> narrows them
 make hooks        # pre-commit hook: gofmt, make lint on the staged packages, tsc for web/
 make notices      # regenerate THIRD_PARTY_NOTICES.txt after changing Go or npm dependencies or adding a theme
 swift test --package-path macos  # macOS app tests; CI runs them on the macOS runner
@@ -17,14 +21,14 @@ make dev-ui       # Vite on :5173 proxying /api and /auth; open it at http://<da
 pnpm --dir web check:contrast   # WCAG AA for every theme
 ```
 
+- Check a change with `make accept` while it is written (`RUN=` for the tests it touches, `MUTANTS=` for the mutants of the rules it touches; changes are judged against the merge base with `CHANGE_BASE`, default `step3-cut`). Before it is committed, run the full suite: `make check` (which runs `make lint`), `make mutants` and `make app`.
 - `PORTSIDE_DEV_ORIGIN=5173` lets the dashboard host at that port write to the dev daemon. The dashboard host is new on each cold start of a daemon (`<state>/dashboard-host`).
 - Clients sign every request with the token in `<state>/auth-token` (never sent); for a manual call, `curl -H "Authorization: Bearer $(cat <state>/auth-token)"` works.
-- `scripts/upgrade-from-release.sh <binary>` upgrades the latest published release in place to that binary on an isolated instance.
-- `scripts/linux-service-e2e.sh <binary> <other binary>` runs the systemd user service end to end with the default config and state locations: run it only on a disposable machine such as an OrbStack one, never on the owner's.
+- `scripts/linux-service-e2e.sh <binary>` runs the systemd user service end to end with the default config and state locations: run it only on a disposable machine such as an OrbStack one, never on the owner's.
 - `scripts/bench-idle.sh` measures an idle isolated daemon; its numbers are in `docs/how-it-works.md` "Periodic checks".
 - `scripts/tui-acceptance.sh <binary> <port> <work dir>` measures the terminal UI's idle CPU, a log flood and the help's latency in a pty against an isolated daemon; its numbers are in `design/tui.md` "Quality bar".
 
-CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull requests: `make build`, the notices check, `go vet`, `make lint`, `go test -race`, `pnpm audit`, `govulncheck`, the contrast check, the Linux service end to end and an upgrade from the latest release. The macOS job builds the app, runs `make lint`, `go test -race` and the upgrade. CodeQL scans Go and TypeScript. macOS runners are expensive, so push finished work in batches. Releases run from a `v*` tag with a `CHANGELOG.md` section; see [docs/development.md](docs/development.md#releases).
+CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull requests: `make build`, the notices check, `go vet`, `make lint`, `make test`, `pnpm audit`, `govulncheck`, the contrast check and the Linux service end to end. The macOS job builds the app and runs `make lint` and `make test`. CodeQL scans Go and TypeScript. macOS runners are expensive, so push finished work in batches. Releases run from a `v*` tag with a `CHANGELOG.md` section; see [docs/development.md](docs/development.md#releases).
 
 ## Constraints
 
@@ -38,7 +42,9 @@ CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull reques
 - Tests need no Docker, Tailscale, external network or real config; readiness checks use isolated loopback listeners.
 - pnpm is pinned to 12.6.0 with `minimumReleaseAge: 1440`; ask before adding `trustPolicy` exceptions.
 - Lint exclusions are narrow and give their reason (a rule in `.golangci.yml` or `//nolint:<linter> // <reason>`); golangci-lint is pinned in `tools/go.mod` (see [docs/development.md](docs/development.md#linters-and-hooks)).
-- Lifecycle changes in `internal/supervisor` keep `TestModelLifecycle` passing; process, signal and restart-timer calls go through `Supervisor.sys` (`system.go`) so the model test's fake sees them.
+- Every lifecycle decision is made in the pure core `internal/supervisor/lifecycle` (`State.Step`); the supervisor around it only carries out its commands and reports results with their job id. Lifecycle changes go into the core with a test in `lifecycle` (`step_test.go`, `parity_test.go`), and keep `TestModelLifecycle`, `TestModelDependencies` and `TestModelChain` passing; process, signal and timer calls go through `Supervisor.sys` (`system.go`) so the model tests' fake sees them.
+- The loop `internal/supervisor/loop` (`State.Step`) is the single owner of the shim-era lifecycle: servers' intent and history, the run view, the exit ledger, waiters, saves, the shutdown and Close. It is pure; it emits effects that a stateless executor answers once each, checks every precondition in the step that emits an effect, and keeps at most one frame write per connection and one save outstanding. Changes to it keep `internal/supervisor/loop/check` passing (`TestSearch`, `TestWitness`, `TestRules`) and its planted mutants found (`make mutants`; a mutant no check finds is listed in `allowedSurvivors` in `mutants_test.go` with its reason); deeper searches (`LOOP_CHECK=deep`) run one at a time.
+- The shim's core `internal/shim/core` (`Step`) and the daemon's run view `internal/supervisor/runview` (`Daemon.Step`, `Classify`) are pure in the same way; changes to either keep `internal/shim/explore` passing and its planted mutants found (`SHIM_MUTANTS=1 go test -run TestMutants ./internal/shim/explore/`). Run its deep levels (`SHIM_EXPLORE=deep`) with `SHIM_EXPLORE_MEM` at most 1500, one at a time.
 - Third-party actions in `.github/workflows` are pinned to commit SHAs with the tag in a comment, GoReleaser and govulncheck to exact versions; update a pin together with its comment. CI and releases use `go.mod`'s `toolchain` line; raise it for Go security releases that govulncheck reports.
 
 ## Code and docs
@@ -47,7 +53,9 @@ CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull reques
 |---|---|
 | `cmd/portside`, `internal/cli` | Entry point and commands |
 | `internal/tui` | The terminal UI (`portside tui`), a client of the daemon's API like the dashboard |
-| `internal/daemon`, `internal/server` | The daemon process, port choice and upgrades in place; the HTTP API, WebSockets, auth and the `*.localhost` proxy |
+| `internal/daemon`, `internal/server` | The daemon process and port choice; the HTTP API, WebSockets, auth and the `*.localhost` proxy |
+| `internal/logbuf`, `internal/procgroup` | Terminal scrollback and rendering, bounded command waits and process-group checks |
+| `internal/shellenv` | Login-shell environment, executable lookup and per-project launch environments |
 | `internal/supervisor` | Process lifecycle in PTYs, restarts, tasks, schedules, file watching, memory limits |
 | `internal/config`, `internal/discover` | TOML loading, validation and comment-preserving edits; project detection for `scan` |
 | `internal/docker` | Docker Engine client and the container monitor |
@@ -57,6 +65,6 @@ CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull reques
 | `macos/` | The menu bar app |
 | `packaging/`, `.goreleaser.yaml`, `.github/workflows` | Homebrew cask and formula templates, release builds |
 
-[docs/code-map.md](docs/code-map.md) maps every package and its important files and lists what the tests cover; read the entries for the area you change. [docs/development.md](docs/development.md) covers building next to an installed Portside, CI, releases and license notices. [docs/how-it-works.md](docs/how-it-works.md) explains processes, state and upgrades in place, and [docs/security.md](docs/security.md) the security model.
+[docs/code-map.md](docs/code-map.md) maps every package and its important files and lists what the tests cover; read the entries for the area you change. [docs/development.md](docs/development.md) covers building next to an installed Portside, CI, releases and license notices. [docs/how-it-works.md](docs/how-it-works.md) explains processes, state and upgrades in place, and [docs/security.md](docs/security.md) the security model. [docs/known-limits.md](docs/known-limits.md) lists the rare cases that end visibly by design; match a new report against it before treating it as a defect.
 
 `README.md` is the landing page for people and for agents that install or use Portside; the user documentation lives in `docs/` by topic, and each fact stays in one place. Keep `SECURITY.md`'s scope in line with `docs/security.md`. Update the README, the docs, `docs/code-map.md` and this file with any change to what users or agents get or to where code lives.

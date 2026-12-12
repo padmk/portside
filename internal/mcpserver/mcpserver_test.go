@@ -668,3 +668,38 @@ func TestProgramOutputMarked(t *testing.T) {
 		}
 	}
 }
+
+// A request the daemon refuses as busy answers with an error result an
+// agent can tell by code BUSY and retryable, without the server_logs hint.
+func TestBusyReplyIsRetryable(t *testing.T) {
+	state, _ := isolate(t)
+	busy := fakeReply{status: http.StatusConflict, body: map[string]any{"error": "busy, try again in a moment", "code": "busy", "retryable": true}}
+	f := &fakeDaemon{
+		state:   server.State{Servers: []supervisor.View{{Name: "web", Status: supervisor.Stopping}}},
+		replies: map[string]fakeReply{"POST /api/servers/web/ensure": busy, "POST /api/servers/web/restart": busy, "POST /api/servers/web/stop": busy},
+	}
+	cs := connect(t, startFake(t, state, f), Options{Mode: Full})
+	for _, tool := range []string{"ensure_server", "restart_server", "stop_server"} {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"name": "web"}})
+		if err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+		var text strings.Builder
+		for _, c := range res.Content {
+			if tc, ok := c.(*mcp.TextContent); ok {
+				text.WriteString(tc.Text)
+			}
+		}
+		if !res.IsError || text.String() != "busy, try again in a moment" {
+			t.Errorf("%s = %q (error %v), want the busy text as an error", tool, text.String(), res.IsError)
+		}
+		var out struct {
+			Code      string `json:"code"`
+			Retryable bool   `json:"retryable"`
+		}
+		raw, _ := json.Marshal(res.StructuredContent)
+		if err := json.Unmarshal(raw, &out); err != nil || out.Code != "BUSY" || !out.Retryable {
+			t.Errorf("%s structured %s, want code BUSY and retryable", tool, raw)
+		}
+	}
+}

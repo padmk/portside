@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -27,7 +28,7 @@ func TestOpenLogsRefusesPaths(t *testing.T) {
 	}
 	t.Cleanup(func() { launch = old })
 
-	state := t.TempDir()
+	state := shortStateDir(t)
 	sup := supervisor.New(&config.Config{Servers: []config.Server{{Name: "web"}}}, state)
 	defer sup.Shutdown(nil)
 	srv := &Server{sup: sup, opt: Options{StateDir: state}}
@@ -46,10 +47,24 @@ func TestOpenLogsRefusesPaths(t *testing.T) {
 	if len(launched) != 0 {
 		t.Fatalf("refused names launched %q", launched)
 	}
+	// A server that never ran has no log file: its folder opens.
 	if code := open("web"); code != http.StatusOK {
 		t.Fatalf("open logs web: status %d, want 200", code)
 	}
-	// macOS reveals the log file; elsewhere the opener gets its folder.
+	if len(launched) != 1 || launched[0][len(launched[0])-1] != paths.LogDir(state) {
+		t.Errorf("launched %q, want only %s", launched, paths.LogDir(state))
+	}
+	// macOS reveals an existing log file; elsewhere the opener gets its folder.
+	if err := os.MkdirAll(paths.LogDir(state), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.LogDir(state), "web.log"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launched = nil
+	if code := open("web"); code != http.StatusOK {
+		t.Fatalf("open logs web: status %d, want 200", code)
+	}
 	want := filepath.Join(paths.LogDir(state), "web.log")
 	if runtime.GOOS != "darwin" {
 		want = paths.LogDir(state)

@@ -10,5 +10,5 @@ import (
 )
 
 func main() {
-	unitchecker.Main(httpClientTimeout, phaseAssign)
+	unitchecker.Main(httpClientTimeout, coreImports, groupSignal, shimImports)
 }

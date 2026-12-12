@@ -1,0 +1,27 @@
+host=darwin/arm64 kernel=27.2.0
+waitid on live leader: {PID:0 Signo:0 Code:0 Status:0} err=0
+kqueue: n=1 NOTE_EXIT=true matching-pid=true flags=0x8031 data=0 err=0 elapsed=3ms
+zombie only: leader=81664 getpgid=-1 err=ESRCH waitid={PID:81664 Signo:20 Code:1 Status:42}
+zombie only: sysctl kern.proc.pgrp err=0 entries= (pid=81664 pgid=81664 p_stat=5)
+zombie only: proc_info LISTPIDS/PGRP_ONLY pids=[81664]
+zombie only: kill(-pgid, 0)=EPERM kill(-pgid, SIGTERM)=EPERM
+same-session join of zombie-only PGID: pid=81665 pgid=81664 err=0
+reuse: stepped across held leader 81664 with 81663 -> 81665
+reuse: stepped across held nonleader 81667 with 81666 -> 81668
+reuse: held-leader=81664 held-nonleader=81667 released-control=81668 churn=110000/110000 pid-decreases=2 leader-crossings=1 nonleader-crossings=1 held-PID/PGID-reuses=0 held-nonleader-PID-reuses=0 control-PID/PGID-reuses=1 elapsed=4m13.2s budget=4m30s
+nonleader after reuse search: group=81658 waitid={PID:81667 Signo:20 Code:1 Status:42} err=0
+waitid after probes: {PID:81664 Signo:20 Code:1 Status:42} err=0
+leader reaped: leader=1606 background=1607 getpgid(background)=1606
+leader reaped: sysctl kern.proc.pgrp err=0 entries= (pid=1607 pgid=1606 p_stat=2)
+leader reaped: proc_info LISTPIDS/PGRP_ONLY pids=[1607]
+leader reaped: kill(-pgid, 0)=0 kill(-pgid, SIGTERM)=0
+background reaped: signaled=true signal=terminated
+wait4(WNOHANG) on live child: pid=0 err=0
+wait4(WNOHANG) on exited child: returned-pid=true status=42 err=0
+wait4(WNOHANG) after that reap: ECHILD
+PTY session leader: pid=1609 live-sid=1609 waitid={PID:1609 Signo:20 Code:1 Status:42}
+PTY zombie only: sysctl kern.proc.pgrp err=0 entries= (pid=1609 pgid=1609 p_stat=5)
+PTY zombie only: proc_info LISTPIDS/PGRP_ONLY pids=[1609]
+PTY zombie only: kill(-pgid, 0)=EPERM kill(-pgid, SIGTERM)=EPERM
+cleanup: wait4(-1, WNOHANG) pid=-1 err=ECHILD
+peak RSS bytes: probe=13025280 largest child=4767744

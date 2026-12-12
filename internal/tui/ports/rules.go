@@ -1,7 +1,8 @@
 // Package ports is the terminal UI's ports pane (design/tui.md "Ports"):
 // the processes listening on TCP ports as the daemon reports them
 // (GET /api/listeners), what each is in the daemon's terms, and freeing a
-// port through the daemon's kill action, also for the server it blocks.
+// port through the daemon's kill action, also the port of a server it
+// blocks, which then starts only with its own Start.
 package ports
 
 import (
@@ -132,11 +133,11 @@ func Off(env *ui.Env, id string, l Listener) string {
 		if l.Protected != "" {
 			return "protected: " + l.Protected
 		}
-	case "stop-and-start":
+	case "free-port":
 		if RoleOf(l) != RoleBlocks {
 			return "no configured server waits for this port"
 		}
-		return StopAndStartOff(env, l.Server)
+		return FreePortOff(env, l.Server)
 	case "open", "copy-url":
 		if URL(env, l) == "" {
 			return env.Session.NoAddress(l.Port)
@@ -153,11 +154,11 @@ func Off(env *ui.Env, id string, l Listener) string {
 	return ""
 }
 
-// StopAndStartOff is why a server cannot start after stopping the process
-// on its port: only a server whose port the daemon reports held by a known
-// process can, shown as waiting for it or blocked by a start that found it
-// taken, as the dashboard's port banner offers it.
-func StopAndStartOff(env *ui.Env, name string) string {
+// FreePortOff is why the port of server name cannot be freed: only a
+// server whose port the daemon reports held by a known process can, shown
+// as waiting for it or blocked by a start that found it taken, as the
+// dashboard's port banner offers it.
+func FreePortOff(env *ui.Env, name string) string {
 	v, ok := env.Server(name)
 	switch {
 	case !ok:
@@ -186,17 +187,17 @@ func ConfirmKill(l Listener, yes tea.Cmd) tea.Cmd {
 	}
 }
 
-// ConfirmStopAndStart asks before the daemon stops holder, the process on
-// the port server is configured for, and then starts server, naming the
-// process, its PID and the port; yes runs it. Cancel is the dialog's
-// default.
-func ConfirmStopAndStart(server string, holder ports.Listener, yes tea.Cmd) tea.Cmd {
+// ConfirmFreePort asks before the daemon stops holder, the process on the
+// port server is configured for, naming the process, its PID and the port,
+// and saying that server does not start by itself; yes runs it. Cancel is
+// the dialog's default.
+func ConfirmFreePort(server string, holder ports.Listener, yes tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
 		return ui.ConfirmMsg{
-			Title: fmt.Sprintf("Stop the process on port %d and start %s?", holder.Port, server),
-			Body: fmt.Sprintf("%s (pid %d) holds port %d, which %s is configured for. It is sent SIGTERM; once the port is free, %s starts. Unsaved work in that process is lost.",
+			Title: fmt.Sprintf("Free port %d for %s?", holder.Port, server),
+			Body: fmt.Sprintf("%s (pid %d) holds port %d, which %s is configured for. It is sent SIGTERM; unsaved work in that process is lost. %s does not start by itself.",
 				holder.Command, holder.PID, holder.Port, server, server),
-			Confirm: "Stop it and start",
+			Confirm: "Free port",
 			Yes:     yes,
 		}
 	}
@@ -216,11 +217,10 @@ func ConfirmForceKill(holder ports.Listener, yes tea.Cmd) tea.Cmd {
 }
 
 // FreeMsg is a kill action the user confirmed: free the port holder holds,
-// with SIGKILL when Force, then start ThenStart unless it is "".
+// with SIGKILL when Force.
 type FreeMsg struct {
-	Holder    ports.Listener
-	Force     bool
-	ThenStart string
+	Holder ports.Listener
+	Force  bool
 }
 
 // FreeDoneMsg is the end of a kill action: Done for the operation, and
@@ -232,8 +232,9 @@ type FreeDoneMsg struct {
 }
 
 // Free asks the daemon to free the port of msg.Holder as operation op on
-// items. The daemon checks right before it signals that the same process
-// (pid and start time) still holds the port, and never escalates by itself.
+// items; it starts nothing. The daemon checks right before it signals that
+// the same process (pid and start time) still holds the port, and never
+// escalates by itself.
 func Free(c *client.Client, op int, items []ui.Selection, msg FreeMsg) tea.Cmd {
 	return func() tea.Msg {
 		h := msg.Holder
@@ -241,11 +242,8 @@ func Free(c *client.Client, op int, items []ui.Selection, msg FreeMsg) tea.Cmd {
 		if msg.Force {
 			label = fmt.Sprintf("force kill %s on port %d", h.Command, h.Port)
 		}
-		if msg.ThenStart != "" {
-			label += " and start " + msg.ThenStart
-		}
-		body := server.KillRequest{Port: h.Port, PID: h.PID, Start: h.Start, Force: msg.Force, ThenStart: msg.ThenStart}
-		// The daemon waits up to 5 seconds for the port, then starts.
+		body := server.KillRequest{Port: h.Port, PID: h.PID, Start: h.Start, Force: msg.Force}
+		// The daemon waits up to 5 seconds for the port.
 		err := act.Request(c, http.MethodPost, "/api/listeners/kill", body, nil)
 		done := FreeDoneMsg{Done: ui.OpDoneMsg{ID: op, Label: label, Items: items, Err: err}, Free: msg}
 		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == string(server.KillBusy) {
@@ -259,7 +257,7 @@ func Free(c *client.Client, op int, items []ui.Selection, msg FreeMsg) tea.Cmd {
 }
 
 // PaletteActions are the port actions the palette lists for each port;
-// stop-and-start is the blocked server's entry.
+// free-port is the blocked server's entry.
 var PaletteActions = []string{"kill", "open", "copy-url"}
 
 // Label names action id on a port for the palette and the menu: "Kill

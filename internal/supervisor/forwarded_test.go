@@ -30,7 +30,7 @@ func TestForwardedPortIsNotExternal(t *testing.T) {
 	}()
 	port := ln.Addr().(*net.TCPAddr).Port
 	cfg := &config.Config{Servers: []config.Server{{Name: "web", Dir: t.TempDir(), Cmd: "true", Port: port, Enabled: true}}}
-	s := New(cfg, t.TempDir())
+	s := testSupervisor(t, cfg, stateDir(t))
 	view := func() View {
 		for _, v := range s.Snapshot(7878) {
 			if v.Name == "web" {

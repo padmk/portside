@@ -1,8 +1,8 @@
 // Package remote is the terminal UI's view of the computers around the
 // daemon and of the daemon itself: the Computers overlay (other computers
 // over Tailscale, sharing, forwarded ports) and the switch of the session
-// to another computer, the daemon's details with its upgrade and restart in
-// place, and the coding-agent setup (design/tui.md "Other computers and
+// to another computer, the daemon's details with its restart, and the
+// coding-agent setup (design/tui.md "Other computers and
 // the daemon").
 package remote
 

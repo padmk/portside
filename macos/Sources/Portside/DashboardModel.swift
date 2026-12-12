@@ -163,7 +163,7 @@ struct DashboardModel {
         case startTimer(Int, after: TimeInterval)
         /// Asks the app to follow the daemon again (`daemonChanged`).
         case refresh
-        /// A button of the status page: "start" or "edit-config".
+        /// A button of the status page: "start", "stop-servers" or "edit-config".
         case perform(String)
     }
 

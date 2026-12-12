@@ -18,7 +18,7 @@ import (
 // and `rm` do, outside the daemon, and checks that the very next request
 // sees the change instead of waiting for the periodic check.
 func TestRequestSeesConfigEditedOutside(t *testing.T) {
-	dir, state := t.TempDir(), t.TempDir()
+	dir, state := t.TempDir(), shortStateDir(t)
 	path := filepath.Join(dir, "config.toml")
 	if err := os.WriteFile(path, []byte("port = 7999\n"), 0o600); err != nil {
 		t.Fatal(err)

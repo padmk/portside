@@ -2,6 +2,8 @@ package supervisor
 
 import (
 	"context"
+	"errors"
+	"log"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -10,11 +12,15 @@ import (
 
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/shellenv"
+	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
-// procSample is one row of `ps`: resident memory in bytes and CPU percent.
+// procSample is one row of `ps`: parent, process group, resident memory in
+// bytes and CPU percent.
 type procSample struct {
 	ppid int
+	pgid int
 	rss  int64
 	cpu  float64
 }
@@ -23,24 +29,25 @@ type procSample struct {
 func sampleProcesses(ctx context.Context) map[int]procSample {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,ppid=,rss=,%cpu=").Output()
+	out, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,ppid=,pgid=,rss=,%cpu=").Output()
 	if err != nil {
 		return nil
 	}
 	res := make(map[int]procSample, 512)
 	for line := range strings.SplitSeq(string(out), "\n") {
 		f := strings.Fields(line)
-		if len(f) < 4 {
+		if len(f) < 5 {
 			continue
 		}
 		pid, err1 := strconv.Atoi(f[0])
 		ppid, err2 := strconv.Atoi(f[1])
-		rss, err3 := strconv.ParseInt(f[2], 10, 64)
-		cpu, err4 := strconv.ParseFloat(strings.Replace(f[3], ",", ".", 1), 64)
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
-			continue
+		pgid, err3 := strconv.Atoi(f[2])
+		rss, err4 := strconv.ParseInt(f[3], 10, 64)
+		cpu, err5 := strconv.ParseFloat(strings.Replace(f[4], ",", ".", 1), 64)
+		if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
+			continue // a row this parser does not know; the rest still count
 		}
-		res[pid] = procSample{ppid: ppid, rss: rss * 1024, cpu: cpu}
+		res[pid] = procSample{ppid: ppid, pgid: pgid, rss: rss * 1024, cpu: cpu}
 	}
 	return res
 }
@@ -178,7 +185,10 @@ func (s *Supervisor) Run(ctx context.Context) {
 
 // check checks the ports of all servers and, with usage, samples the CPU
 // and memory of their process trees (one ps call for all) and which tool a
-// restart would use. It signals a change only when something changed.
+// restart would use. A sample over a server's memory_limit is reported to
+// the loop (OverMemory), and so is a port a blocked server waited for
+// that is free now (PortFree). It signals a change only when something
+// changed.
 func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, usage bool) {
 	var table map[int]procSample
 	var children map[int][]int
@@ -189,68 +199,84 @@ func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, us
 	now := time.Now()
 
 	type check struct {
-		name  string
-		port  int
-		alive bool
-		pid   int
-		start string
+		r        *rec
+		name     string
+		port     int
+		alive    bool
+		run      loop.RunID
+		boundRun loop.RunID
+		pid      int
+		start    string
 	}
 	var checks []check
+	var findings []loop.Event
 	changed := false
 	forwarded := map[string]bool{} // stopped servers whose port forwards to another computer
 	type detection struct {
-		name string
-		pid  int
-		cfg  config.Server
+		r   *rec
+		run loop.RunID
+		cfg config.Server
 	}
 	var detections []detection
-	var overLimit [][]effect
 	s.mu.Lock()
-	prepend, globalEnv := s.cfg.PathPrepend, s.cfg.Env
-	for name, p := range s.procs {
-		if p.live() != nil && usage {
-			if p.launch != nil {
-				detections = append(detections, detection{name, p.livePID(), p.cfg})
+	cfg, gen := s.appliedLocked(), s.snap.Applied.Gen
+	for _, v := range s.snap.Views {
+		r := s.recs[v.Name]
+		if r == nil || v.Dropped {
+			continue
+		}
+		info, live := s.snap.Runs[v.Run]
+		live = live && info.Phase == loop.Live
+		if live && usage && info.PGID > 1 {
+			if m := s.metaLocked(v.Run); m != nil && m.Inputs != nil {
+				detections = append(detections, detection{r, v.Run, r.cfg})
 			}
-			cpu, mem, ok := treeUsage(table, children, p.livePID())
+			cpu, mem, ok := treeUsage(table, children, info.PGID)
 			if ok {
-				p.cpu, p.mem = cpu, mem
-				p.hist.add(cpu, mem, now)
+				r.cpu, r.mem = cpu, mem
+				r.hist.add(cpu, mem, now)
 				changed = true
-				if effs := s.overMemoryLocked(p, mem); len(effs) > 0 { //nolint:contextcheck // what a transition starts (hooks, launches) lives as long as the daemon, not this sample
-					overLimit = append(overLimit, effs)
+				if limit := r.cfg.MemoryLimit; limit.Bytes > 0 && mem > limit.Bytes && !info.Stopping {
+					note := "used " + limit.Over(mem) + ", over memory_limit " + limit.String()
+					logLine(r.logs, true, note+", stopping")
+					log.Printf("%s: %s; stopping it", v.Name, note)
+					findings = append(findings, loop.OverMemory{Name: v.Name, Record: v.ID, Run: v.Run, Note: note})
 				}
 			}
 		}
-		// watchReady keeps the listener of a starting or running server current.
-		if p.cfg.Port > 0 && p.status() != Starting && p.status() != Stopping && !(p.live() != nil && p.status() == Running) {
-			port := p.cfg.Port
-			if p.live() != nil {
-				port = p.running.Port
+		// The readiness checks keep the listener of a starting or running
+		// server current.
+		status := viewStatus(v, info, r.cfg.Oneshot)
+		if r.cfg.Port > 0 && status != Starting && status != Stopping && !(live && status == Running) {
+			port := r.cfg.Port
+			if live {
+				port = info.Port
 			}
 			pid, start := 0, ""
-			if p.external != nil {
-				pid, start = p.external.PID, p.external.Start
+			if r.external != nil {
+				pid, start = r.external.PID, r.external.Start
 			}
-			checks = append(checks, check{name, port, p.live() != nil, pid, start})
-			forwarded[name] = s.forwardedFromLocked(p) != ""
+			checks = append(checks, check{r, v.Name, port, live, v.Run, r.boundRun, pid, start})
+			forwarded[v.Name] = s.forwardedFromLocked(r, live) != ""
 		}
 	}
 	s.mu.Unlock()
-	for _, effs := range overLimit {
-		// A group left after SIGKILL is in the note (evGroupSurvived).
-		go func() { _ = s.runEffects(effs) }() //nolint:contextcheck // what a transition starts (hooks, launches) lives as long as the daemon, not this sample
+	for _, ev := range findings {
+		s.inform(ev)
 	}
 
 	if len(detections) > 0 {
-		base := s.env.get()
+		base := s.env.Get(ctx, cfg.OwnEnv, nil)
 		// Files such as a new .envrc change which tool a restart would use.
 		for _, d := range detections {
-			env := launchEnv(base, d.cfg, prepend, globalEnv)
-			key := detectTool(d.cfg, lookupEnv(env, "PATH"), nvmScript(env)).key()
+			if ctx.Err() != nil {
+				break
+			}
+			key := shellenv.ToolKey(base, d.cfg, cfg)
 			s.mu.Lock()
-			if p := s.procs[d.name]; p != nil && p.livePID() == d.pid && (p.detected == nil || *p.detected != key) {
-				p.detected = &key
+			if v, ok := s.snap.view(d.r.name); ok && s.recs[d.r.name] == d.r && v.Run == d.run && s.snap.Applied.Gen == gen &&
+				(d.r.detected == nil || *d.r.detected != key) {
+				d.r.detected = &key
 				changed = true
 			}
 			s.mu.Unlock()
@@ -261,7 +287,7 @@ func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, us
 		listening := !forwarded[c.name] && ports.Listening(c.port)
 		var owner *ports.Listener
 		if !c.alive && listening {
-			if knownExternal[c.name] != c.port || c.pid == 0 || c.start == "" || processStart(c.pid) != c.start {
+			if knownExternal[c.name] != c.port || c.pid == 0 || c.start == "" || processToken(c.pid) != c.start {
 				if l, ok := ports.Owner(ctx, c.port); ok {
 					owner = &l
 				} else {
@@ -270,37 +296,39 @@ func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, us
 			}
 		}
 		if owner != nil && owner.PID != 0 {
-			owner.Start = processStart(owner.PID) //nolint:contextcheck // ps runs under its own deadline (psWait)
+			*owner = HostProcs().IdentifyOne(ctx, *owner)
 		}
+		var free bool
 		s.mu.Lock()
-		p, ok := s.procs[c.name]
-		if ok && c.alive == (p.live() != nil) {
-			if c.alive {
-				changed = changed || p.listening != listening
-				p.listening = listening
-			} else if !listening {
-				if p.external != nil {
-					p.external = nil
+		v, ok := s.snap.view(c.name)
+		info := s.snap.Runs[v.Run]
+		if ok && !v.Dropped && s.recs[c.name] == c.r && v.Run == c.run && c.r.boundRun == c.boundRun &&
+			s.snap.Applied.Gen == gen && c.alive == (info.Phase == loop.Live) {
+			r := c.r
+			switch {
+			case c.alive:
+				changed = changed || r.listening != listening
+				r.listening = listening
+			case !listening:
+				if r.external != nil {
+					r.external = nil
 					changed = true
 				}
-				if p.status() == Blocked {
-					s.transitionLocked(p, evSettle{status: Stopped}) //nolint:contextcheck // what a transition starts (hooks, launches) lives as long as the daemon, not this sample
-					p.note = ""
-					changed = true
-				}
+				free = v.Status == loop.Blocked
 				delete(knownExternal, c.name)
-			} else if owner != nil {
-				changed = changed || p.external == nil || !p.external.Same(*owner)
-				p.external = owner
+			case owner != nil:
+				changed = changed || r.external == nil || !r.external.Same(*owner)
+				r.external = owner
 				knownExternal[c.name] = c.port
 			}
 		}
 		s.mu.Unlock()
+		if free {
+			s.inform(loop.PortFree{Name: c.name})
+		}
 	}
 	if changed {
-		s.mu.Lock()
-		s.changedLocked()
-		s.mu.Unlock()
+		s.changes.Notify()
 	}
 	if s.exposureDue(usage, now) {
 		s.checkExposure(ctx, table, now)

@@ -249,3 +249,23 @@ func TestWheelScrollsTheListByItsStep(t *testing.T) {
 		}
 	}
 }
+
+// TestWheelInShortPaneMovesByItsStep: in a pane too short for the margin
+// kept around the cursor, one wheel step moves the cursor by the step.
+func TestWheelInShortPaneMovesByItsStep(t *testing.T) {
+	env := testEnv()
+	env.State.Docker.Containers = nil
+	for i := 1; i <= 12; i++ {
+		name := fmt.Sprintf("job-%02d", i)
+		env.State.Docker.Containers = append(env.State.Docker.Containers, docker.Container{
+			ID: "id-" + name, Name: name, State: "running",
+		})
+	}
+	pane := New()
+	pane.Update(env, ui.SelectMsg{Item: ui.ContainerItem("id-job-04", "job-04")})
+	pane.View(env, 60, 3, true)
+	pane.Update(env, tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	if got := pane.Cursor(env).Name; got != "job-07" {
+		t.Fatalf("one wheel step moved from job-04 to %s, want job-07", got)
+	}
+}

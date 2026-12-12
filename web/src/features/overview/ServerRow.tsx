@@ -5,7 +5,7 @@ import { useLive } from '../../state/live'
 import { selectServer } from '../../state/route'
 import { Lamp } from '../../ui/Lamp'
 import { Sparkline } from '../../ui/charts'
-import { canStopAndStart, restartServer, startServer, stopAndStart, useActionBusy } from '../servers/actions'
+import { canFreePort, freeServerPort, restartServer, startServer, useActionBusy } from '../servers/actions'
 import { bareUrl, formatBytes, formatCpu, formatUptime } from '../servers/format'
 import { useProtectedReason } from '../servers/holder'
 import { isDegraded, serverNote } from '../servers/note'
@@ -95,9 +95,9 @@ export function ServerRow({ server: v, now, cursor }: Props) {
           </>
         ) : v.external ? (
           <>
-            <button type="button" className="btn btn--primary btn--sm" disabled={busy || reason !== null || !canStopAndStart(v)} onClick={() => stopAndStart(v)} title={reason ? t('banner.protected', { reason }) : undefined}>
+            <button type="button" className="btn btn--primary btn--sm" disabled={busy || reason !== null || !canFreePort(v)} onClick={() => freeServerPort(v)} title={reason ? t('banner.protected', { reason }) : undefined}>
               <Unplug size={15} aria-hidden="true" />
-              {t('free.stopAndStart')}
+              {t('free.action')}
             </button>
             {v.heldWhileRetrying && <StopButton server={v} disabled={stopping} />}
           </>

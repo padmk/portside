@@ -29,12 +29,17 @@ export function useActionBusy(key: string): { busy: boolean; stopping: boolean }
 /** Runs one request per key at a time and reports failures as toasts. */
 export async function run<T>(key: string, fn: () => Promise<T>): Promise<T | undefined> {
   if (busy.get().has(key)) return undefined
+  busy.set(new Set(busy.get()).add(key))
   try {
-    return await runOn(key, fn)
+    return await fn()
   } catch (e) {
     toastError(e)
     if (e instanceof ApiError && e.code === 'port_busy') selectServer(key)
     return undefined
+  } finally {
+    const next = new Set(busy.get())
+    next.delete(key)
+    busy.set(next)
   }
 }
 
@@ -42,40 +47,27 @@ export const startServer = (name: string) => run(name, () => api.start(name))
 export const stopServer = (name: string) => run(stopKey(name), () => api.stop(name))
 export const restartServer = (name: string) => run(name, () => api.restart(name))
 
-/** Whether the daemon names the process holding v's port well enough for Stop it and start. */
-export const canStopAndStart = (v: ServerView) => !!v.external?.pid && !!v.external.start
+/** Whether the daemon names the process holding v's port well enough for Free port. */
+export const canFreePort = (v: ServerView) => !!v.external?.pid && !!v.external.start
 
-/** Asks before stopping the process holding v's port and then starting v. */
-export function stopAndStart(v: ServerView) {
-  if (v.external && canStopAndStart(v)) openDialog({ kind: 'stopAndStart', name: v.name, holder: v.external })
+/** Asks before stopping the process holding v's port; v itself starts only with its own Start. */
+export function freeServerPort(v: ServerView) {
+  if (v.external && canFreePort(v)) openDialog({ kind: 'freePort', name: v.name, holder: v.external })
 }
 
 /**
- * Has the daemon free the port holder holds (SIGTERM, or SIGKILL with force), then start
- * thenStart. Resolves to the process still holding the port when it outlasted the signal, null
- * once the port is free; other failures reject.
+ * Has the daemon free the port holder holds (SIGTERM, or SIGKILL with force); it starts nothing.
+ * Resolves to the process still holding the port when it outlasted the signal, null once the port
+ * is free; other failures reject.
  */
-export async function freePort(holder: Listener, force: boolean, thenStart?: string): Promise<Listener | null> {
-  const run = () => api.killListener({ port: holder.port, pid: holder.pid, start: holder.start ?? '', force, thenStart })
+export async function freePort(holder: Listener, force: boolean): Promise<Listener | null> {
   try {
-    await (thenStart ? runOn(thenStart, run) : run())
+    await api.killListener({ port: holder.port, pid: holder.pid, start: holder.start ?? '', force })
     return null
   } catch (e) {
     const busy = e instanceof ApiError && e.code === 'busy' ? (e.detail as { holder?: Listener } | undefined)?.holder : undefined
     if (busy?.start) return busy
     throw e
-  }
-}
-
-/** Runs fn as a request on key, which shows key busy meanwhile; failures reject. */
-async function runOn<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  busy.set(new Set(busy.get()).add(key))
-  try {
-    return await fn()
-  } finally {
-    const next = new Set(busy.get())
-    next.delete(key)
-    busy.set(next)
   }
 }
 

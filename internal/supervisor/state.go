@@ -1,90 +1,141 @@
 package supervisor
 
 import (
-	"cmp"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
-	"syscall"
 	"time"
 
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
+	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
-// persisted survives daemon restarts: which servers the user wants running
-// and which process groups the previous daemon left behind.
+// stateFormat is the format of state.json this daemon writes and reads. A
+// file of any other format is treated as unreadable: there is no decoder
+// for older ones.
+const stateFormat = 3
+
+// persisted is state.json. It holds the loop's image and nothing else: the
+// executor writes stateOf(image), and load reads it back as the image.
 type persisted struct {
-	Running []string             `json:"running"`
-	Groups  map[string]pidStamp  `json:"groups,omitempty"`
-	Servers map[string]exitState `json:"servers,omitempty"`
-	// Temporary lists the temporary servers that run in other checkouts.
-	Temporary []temporary `json:"temporary,omitempty"`
-	// Saved is when the file was written; every group in Groups had its
-	// leader alive then (see orphanedGroup).
+	Format int `json:"format"`
+	// Running are the records the user wants running, by record id;
+	// NextRecord is the record number the next id follows.
+	Running    []loop.RecordID `json:"running"`
+	NextRecord uint64          `json:"nextRecord,omitempty"`
+	// Servers is each record's entry, keyed by its id.
+	Servers map[loop.RecordID]exitState `json:"servers,omitempty"`
+	// Applied are the runs whose exits this history holds; Boot the boot
+	// the copies were saved under.
+	Applied []string `json:"applied,omitempty"`
+	Boot    string   `json:"boot,omitempty"`
+	// Temporary are the temporary copies with their intent and definitions.
+	Temporary []temporaryState `json:"temporary,omitempty"`
+	// Saved is when the file was written.
 	Saved time.Time `json:"saved,omitzero"`
 }
 
+// exitState is one record's entry.
 type exitState struct {
-	Status  Status    `json:"status"`
-	Note    string    `json:"note,omitempty"`
-	Code    int       `json:"exitCode"`
-	HasExit bool      `json:"hasExit"`
-	At      time.Time `json:"exitedAt"`
-	// What hooks have reported, so a restart or an upgrade neither repeats
-	// nor forgets it.
-	Trigger       string    `json:"trigger,omitempty"`
-	Streak        int       `json:"streak,omitempty"`
-	Incident      string    `json:"incident,omitempty"`
-	IncidentSince time.Time `json:"incidentSince,omitzero"`
-	// RestartAt is when a pending automatic restart after a crash starts
-	// the server (for one already waiting for its prerequisites, at once),
-	// and Retries the restarts of its round so far.
-	RestartAt time.Time `json:"restartAt,omitzero"`
-	Retries   int       `json:"retries,omitempty"`
-	// RetryAt is when a v0.12.2 daemon's retry after the removed
-	// retry_after was due; only legacyRetries reads it.
-	RetryAt time.Time `json:"retryAt,omitzero"`
-	// The schedule's next run, the expression it was computed for, and
-	// the latest scheduled run.
-	Schedule string    `json:"schedule,omitempty"`
-	NextRun  time.Time `json:"nextRun,omitzero"`
-	LastRun  time.Time `json:"lastRun,omitzero"`
-	// When a task's latest run or start attempt ended and its last run
-	// that succeeded did (settledAt and doneAt), and when the start of a
-	// server still waiting for its dependencies was asked for: an upgrade
-	// in place goes on with that request, which runs it served count for.
-	SettledAt   time.Time `json:"settledAt,omitzero"`
-	DoneAt      time.Time `json:"doneAt,omitzero"`
-	RequestedAt time.Time `json:"requestedAt,omitzero"`
+	Name    string        `json:"name"`
+	Status  Status        `json:"status"`
+	Note    string        `json:"note,omitempty"`
+	Exit    loop.ExitFact `json:"exit"`
+	Retries int           `json:"retries,omitempty"`
+	Crashes int           `json:"crashes,omitempty"`
+	Restart bool          `json:"restartPending,omitempty"`
+	Done    bool          `json:"done,omitempty"`
+	// The trigger of the round the hooks report on, what hooks reported and
+	// the schedule.
+	Trigger  string             `json:"trigger,omitempty"`
+	Hooks    loop.HookState     `json:"hooks"`
+	Schedule loop.ScheduleState `json:"schedule"`
+	// When the latest run ended and the latest success did, Unix nanoseconds.
+	SettledAt int64 `json:"settledAt,omitempty"`
+	DoneAt    int64 `json:"doneAt,omitempty"`
 }
 
-type pidStamp struct {
-	PID   int    `json:"pid"`
-	Start string `json:"start"`
+// temporaryState is a temporary copy: its record, its own intent and the
+// definition the shell admitted it with (see temporary).
+type temporaryState struct {
+	ID         loop.RecordID   `json:"id"`
+	Wanted     bool            `json:"wanted,omitempty"`
+	Dismissed  bool            `json:"dismissed,omitempty"`
+	Definition json.RawMessage `json:"definition"`
 }
 
 func statePath(stateDir string) string { return filepath.Join(stateDir, "state.json") }
 
-func (s *Supervisor) saveLocked() {
-	if s.closing {
-		return // a shutdown writes its final state once; a handoff saved before it began
+// unreadablePath is where an unreadable state.json is kept.
+func unreadablePath(state string) string { return state + ".unreadable" }
+
+// save is the executor's write of the loop's image, the only write of
+// state.json. The loop keeps one save in flight.
+func (s *Supervisor) save(x loop.Save) error {
+	if s.keepFailed {
+		s.saved(errStateKept)
+		return errStateKept
 	}
-	s.savedLocked(writeState(s.state, s.stateLocked()))
+	st := stateOf(x.Image)
+	st.Saved = time.Now()
+	err := writeState(s.state, st)
+	s.saved(err)
+	return err
 }
 
-// savedLocked records whether a state write worked, logging when that
+// errStateKept is the error of a save while an unreadable state file could
+// not be kept: the file stays as it is.
+var errStateKept = errors.New("the unreadable state file could not be kept, so it is not replaced")
+
+// stateOf is the file layout of the loop's image.
+func stateOf(img loop.Image) persisted {
+	st := persisted{Format: stateFormat, Running: slices.Clone(img.Wanted), NextRecord: img.NextRecord,
+		Servers: map[loop.RecordID]exitState{}, Applied: slices.Clone(img.Applied),
+		Boot: img.Boot}
+	for _, e := range img.Servers {
+		st.Servers[e.ID] = exitState{Name: e.Name, Status: Status(e.Status), Note: e.Note, Retries: e.Retries, Crashes: e.Crashes,
+			Restart: e.RestartPending, Done: e.Done, Exit: e.LastExit, Hooks: e.Hooks, Schedule: e.Schedule,
+			Trigger: triggerName(e.Trigger), SettledAt: e.SettledAt, DoneAt: e.DoneAt}
+	}
+	for _, c := range img.Copies {
+		st.Temporary = append(st.Temporary, temporaryState{ID: c.ID, Wanted: c.Wanted, Dismissed: c.Dismissed, Definition: json.RawMessage(c.Opaque)})
+	}
+	return st
+}
+
+// imageOf is the loop's image of a state file read by readStateFile.
+func imageOf(st persisted, cfg *config.Config) loop.Image {
+	img := loop.Image{Wanted: slices.Clone(st.Running), Applied: slices.Clone(st.Applied),
+		Boot: st.Boot, NextRecord: st.NextRecord}
+	for _, id := range slices.Sorted(maps.Keys(st.Servers)) {
+		e := st.Servers[id]
+		img.Servers = append(img.Servers, loop.ImageServer{
+			ID: id, Name: e.Name, Status: loop.Status(e.Status), Note: e.Note, Retries: e.Retries, Crashes: e.Crashes,
+			RestartPending: e.Restart, Done: e.Done, LastExit: e.Exit, Hooks: e.Hooks, Schedule: e.Schedule,
+			SettledAt: e.SettledAt, DoneAt: e.DoneAt, Trigger: triggerNamed(e.Trigger),
+		})
+	}
+	for _, c := range st.Temporary {
+		// readStateFile decoded every definition before it returned st.
+		t, _ := decodeTemporary(string(c.Definition))
+		img.Copies = append(img.Copies, loop.ImageCopy{ID: c.ID, Origin: t.Origin, Def: loopDef(cfg, t.Config), Opaque: string(c.Definition),
+			Wanted: c.Wanted, Dismissed: c.Dismissed})
+	}
+	return img
+}
+
+// saved records whether a state write worked, logging when that
 // changes: without the file, a server the user stopped starts again after
 // a daemon crash.
-func (s *Supervisor) savedLocked(err error) {
+func (s *Supervisor) saved(err error) {
 	msg := ""
 	if err != nil {
 		// The temporary file's name changes with every write.
@@ -93,17 +144,20 @@ func (s *Supervisor) savedLocked(err error) {
 		}
 		msg = fmt.Sprintf("%s: %v", paths.ShortenHome(filepath.Dir(s.state)), err)
 	}
-	if msg == s.saveErr {
+	s.mu.Lock()
+	prev := s.saveErr
+	s.saveErr = msg
+	s.mu.Unlock()
+	if msg == prev {
 		return
 	}
 	switch {
-	case msg != "" && s.saveErr == "":
+	case msg != "" && prev == "":
 		log.Printf("state: cannot save to %s; servers stopped since may start again after a crash", msg)
 	case msg == "":
 		log.Print("state: saved again")
 	}
-	s.saveErr = msg
-	s.changedLocked()
+	s.changes.Notify()
 }
 
 // SaveError reports why the server state could not be saved, or "" when the
@@ -114,50 +168,6 @@ func (s *Supervisor) SaveError() string {
 	return s.saveErr
 }
 
-func (s *Supervisor) stateLocked() persisted {
-	st := persisted{Groups: map[string]pidStamp{}, Servers: map[string]exitState{}, Saved: time.Now()}
-	for _, name := range s.order {
-		p := s.procs[name]
-		if p == nil {
-			continue
-		}
-		st.Servers[name] = exitState{
-			Status: p.status(), Note: p.note, Code: p.exitCode, HasExit: p.hasExit, At: p.exitedAt,
-			Trigger: p.trigger, Streak: p.streak, Incident: p.incident, IncidentSince: p.incidentSince,
-			Schedule: p.scheduleExpr, NextRun: p.nextRun, LastRun: p.lastRun,
-			SettledAt: p.settledAt, DoneAt: p.doneAt,
-		}
-		if req := p.request(); req != nil {
-			e := st.Servers[name]
-			if req.trigger == "" {
-				// An automatic restart waiting for its prerequisites is
-				// saved as a pending one due at once: the next daemon goes
-				// on with it, with its round's budget, and starts no
-				// prerequisite for it.
-				e.RestartAt, e.Retries = s.now(), p.retries
-			} else {
-				e.RequestedAt = req.at
-			}
-			st.Servers[name] = e
-		}
-		if pd := p.pending(); pd != nil {
-			e := st.Servers[name]
-			e.RestartAt, e.Retries = pd.at, p.retries
-			st.Servers[name] = e
-		}
-		if p.wanted() {
-			st.Running = append(st.Running, name)
-		}
-		if p.live() != nil {
-			st.Groups[name] = pidStamp{PID: p.live().pid, Start: p.live().pidStart}
-		}
-		if p.temp != nil && !p.removed {
-			st.Temporary = append(st.Temporary, *p.temp)
-		}
-	}
-	return st
-}
-
 func writeState(path string, st persisted) error {
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -166,300 +176,100 @@ func writeState(path string, st persisted) error {
 	if err := os.MkdirAll(filepath.Dir(path), paths.DirMode); err != nil {
 		return err
 	}
-	return paths.WriteFile(path, data)
+	return paths.WriteDurable(path, data)
 }
 
-func (s *Supervisor) load() persisted {
-	var st persisted
-	data, err := os.ReadFile(s.state)
-	if err == nil {
-		_ = json.Unmarshal(data, &st)
+// readStateFile reads the state file at path. A missing file is an empty state
+// and no error. A file that cannot be read or parsed, or is of another
+// format, is an empty state and an error; data is what could be read of it.
+func readStateFile(path string) (st persisted, data []byte, err error) {
+	data, err = os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return persisted{}, nil, nil
+	case err != nil:
+		return persisted{}, nil, err
 	}
-	legacyRetries(&st)
-	return st
-}
-
-// legacyRetries reads what a v0.12.2 daemon saved for a server whose
-// restarts had given up and that waited for its retry after retry_after
-// (RetryAt), a setting this daemon no longer has: the server stays down
-// as its restarts left it, so it is not among those to start, and its note
-// loses the announced retry.
-func legacyRetries(st *persisted) {
-	for name, e := range st.Servers {
-		if e.RetryAt.IsZero() {
-			continue
+	if err := json.Unmarshal(data, &st); err != nil {
+		return persisted{}, data, err
+	}
+	if st.Format != stateFormat {
+		return persisted{}, data, fmt.Errorf("format %d, not %d", st.Format, stateFormat)
+	}
+	for _, id := range st.Running {
+		if _, ok := st.Servers[id]; !ok {
+			// The intent of a record with no history cannot be attached to it.
+			return persisted{}, data, fmt.Errorf("the record %s is wanted but has no entry", id)
 		}
-		st.Running = slices.DeleteFunc(st.Running, func(n string) bool { return n == name })
-		e.RetryAt = time.Time{}
-		e.Note, _, _ = strings.Cut(e.Note, restartingNote)
-		st.Servers[name] = e
 	}
+	for i, c := range st.Temporary {
+		if _, err := decodeTemporary(string(c.Definition)); err != nil {
+			return persisted{}, data, fmt.Errorf("the definition of the copy %s: %w", c.ID, err)
+		}
+		// The file is indented; a definition is compared as the loop holds it, compact.
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, c.Definition); err != nil {
+			return persisted{}, data, fmt.Errorf("the definition of the copy %s: %w", c.ID, err)
+		}
+		st.Temporary[i].Definition = compact.Bytes()
+	}
+	return st, data, nil
 }
 
-// Recover ends process groups orphaned by a daemon that died without
-// cleaning up, then starts the servers that were running before (if the
-// config asks for it and restore is set). Servers taken over by Adopt are
-// left running, and observed from its end when restore is set, which also
-// stops those no longer configured; without it (a stop came during the
-// upgrade) the caller shuts down next, which observes and stops them.
-// Call once, before serving requests.
-func (s *Supervisor) Recover(restore bool) {
-	// Without restore (a stop came during the upgrade), Shutdown observes
-	// the adopted runs, once nothing starts.
-	observeAdopted := restore
+// load reads the previous daemon's state and returns the loop's image. An
+// unreadable file loses intent and history, not ownership (the runs the
+// inventory found show as removed servers' runs): it is kept as state.json.unreadable and
+// reported, and the daemon starts from an empty state. When that copy
+// cannot be kept, state.json is not replaced during this daemon's life:
+// every save fails with the reason, so a stop reports that its intent could
+// not be saved.
+func (s *Supervisor) load(cfg *config.Config) *loop.Image {
+	st, data, err := readStateFile(s.state)
+	s.hasImage = err == nil && data != nil
+	switch {
+	case err == nil && data == nil:
+		log.Printf("state: no state file at %s", paths.ShortenHome(s.state))
+	case err != nil:
+		s.unreadable = fmt.Sprintf("%s: %v", paths.ShortenHome(s.state), err)
+		kept := false
+		if data != nil {
+			if werr := paths.WriteDurable(unreadablePath(s.state), data); werr != nil {
+				s.unreadable += fmt.Sprintf("; could not keep a copy: %v", werr)
+			} else {
+				kept = true
+				s.unreadable += "; kept as " + paths.ShortenHome(unreadablePath(s.state))
+			}
+		}
+		if !kept {
+			s.keepFailed = true
+			s.unreadable += "; state.json is not replaced during this daemon's life"
+		}
+		log.Printf("state: cannot read %s; servers wanted before are not restored", s.unreadable)
+	}
+	img := imageOf(st, cfg)
+	return &img
+}
+
+// recordIDLocked is the id of the record name resolves to in the last
+// snapshot, "" for none.
+func (s *Supervisor) recordIDLocked(name string) loop.RecordID {
+	v, _ := s.snapViewLocked(name)
+	return v.ID
+}
+
+// snapViewLocked is the view of the record name resolves to in the last
+// snapshot, false before the first one.
+func (s *Supervisor) snapViewLocked(name string) (loop.View, bool) {
+	if s.snap == nil {
+		return loop.View{}, false
+	}
+	return s.snap.view(name)
+}
+
+// UnreadableState reports why the previous daemon's state could not be
+// read, or "" when it was read or there was none.
+func (s *Supervisor) UnreadableState() string {
 	s.mu.Lock()
-	if !s.upgraded {
-		s.skipMissedLocked()
-	}
-	st := s.previous
-	s.previous = persisted{}
-	removed := s.adoptedRemoved
-	s.adoptedRemoved = nil
-	exited := s.handoffRestarts
-	s.handoffRestarts = nil
-	gone := s.handoffExited
-	s.handoffExited = nil
-	// Servers adopted from the daemon this process replaced keep running.
-	adopted := map[int]bool{}
-	for _, p := range s.procs {
-		if p.live() != nil {
-			adopted[p.live().pid] = true
-		}
-	}
-	// A group's leader was alive when the state was saved and, unless it
-	// exited during an upgrade, when the previous daemon last wrote the
-	// server's log: a crashed daemon's servers outlive it.
-	alive := map[string]time.Time{}
-	for name := range st.Groups {
-		alive[name] = st.Saved
-		if p := s.procs[name]; p != nil && !gone[name] && p.logs.previousWrite.After(st.Saved) {
-			alive[name] = p.logs.previousWrite
-		}
-	}
-	for name, last := range st.Servers {
-		// An adopted server that exited since keeps what its exit recorded.
-		if p := s.procs[name]; p != nil && p.live() == nil && !gone[name] && !s.handedOver[name] {
-			p.exitCode, p.hasExit, p.exitedAt = last.Code, last.HasExit, last.At
-			if last.Status == Crashed || last.Status == Exited || last.Status == Blocked {
-				// A restart it announced is scheduled again below, or not at all.
-				s.transitionLocked(p, evSettle{status: last.Status})
-				p.note, _, _ = strings.Cut(last.Note, restartingNote)
-			}
-		}
-	}
-	s.mu.Unlock()
-	for name, g := range st.Groups {
-		if g.PID <= 1 || g.Start == "" || adopted[g.PID] {
-			continue
-		}
-		if !s.orphanedGroup(g, alive[name]) {
-			if s.sys.signalGroup(g.PID, 0) == nil {
-				log.Printf("recover: left process group %d (%s) alone: its processes cannot be tied to the server", g.PID, name)
-			}
-			continue
-		}
-		_ = s.sys.signalGroup(g.PID, syscall.SIGTERM)
-		for i := 0; i < 30 && s.sys.signalGroup(g.PID, 0) == nil; i++ {
-			time.Sleep(100 * time.Millisecond)
-		}
-		// Checked again: a group that emptied meanwhile may have given its
-		// id to an unrelated program.
-		if s.sys.signalGroup(g.PID, 0) == nil && s.orphanedGroup(g, alive[name]) {
-			_ = s.sys.signalGroup(g.PID, syscall.SIGKILL)
-		}
-	}
-	// Servers that exited during the upgrade restart as after a crash, and
-	// those started again after they exited before it run, whatever
-	// restore says; a stop requested meanwhile (restore false) wins.
-	started := map[string]bool{}
-	if restore {
-		for _, r := range exited {
-			started[r.name] = true
-			if r.req == nil {
-				_ = s.start(r.name, StartOptions{}) // the round its restarts belong to goes on
-				continue
-			}
-			s.startAfterHandoff(r.name, *r.req)
-		}
-	}
-	s.mu.Lock()
-	// A pending automatic restart goes on with the time it had
-	// left and the restarts its round used, after an upgrade in place, or
-	// after a crash when restore brings servers back.
-	if restore && (s.upgraded || s.cfg.Restore) {
-		for name, last := range st.Servers {
-			p := s.procs[name]
-			if p == nil || p.live() != nil || gone[name] || started[name] || !p.cfg.Enabled || p.removed {
-				continue
-			}
-			switch {
-			case !last.RestartAt.IsZero() && p.cfg.Restart != config.RestartNo:
-				p.retries = last.Retries
-				s.scheduleRestartLocked(p, s.now(), last.RestartAt)
-			case !last.RestartAt.IsZero():
-				// The config no longer restarts it: it stays down.
-				started[name] = true
-				continue
-			default:
-				continue
-			}
-			started[name] = true
-			s.changedLocked()
-		}
-	}
-	// An upgrade in place keeps every wanted server, such as one that was
-	// still starting, whatever restore says; it is not a restore, so the
-	// server keeps the trigger of its round.
-	upgrade := restore && s.upgraded
-	restore = restore && s.cfg.Restore
-	s.mu.Unlock()
-	// After an upgrade the start goes on with the request the previous
-	// daemon was serving, so a task that ended during it (with an unknown
-	// result) fails the server waiting for it instead of running again.
-	var since time.Time
-	if upgrade {
-		since = st.Saved
-	}
-	if restore || upgrade {
-		for _, name := range st.Running {
-			// A server that exited during the upgrade was handled above, by
-			// its restart policy, and an adopted one follows its own state
-			// (a task that finished since is done).
-			if started[name] || gone[name] || s.handedOver[name] {
-				continue
-			}
-			s.mu.Lock()
-			p, ok := s.procs[name]
-			// A restart already pending keeps its time, and an
-			// adopted server runs.
-			enabled := ok && p.cfg.Enabled && !p.removed && p.pending() == nil && p.live() == nil
-			trigger := triggerRestore
-			if ok && upgrade && p.trigger != "" {
-				trigger = p.trigger
-			}
-			// The request the previous daemon was serving, when the server
-			// waited for its dependencies: a task's run that served it
-			// serves it still.
-			requested := since
-			if last := st.Servers[name]; ok && upgrade && !last.RequestedAt.IsZero() {
-				requested = last.RequestedAt
-			}
-			s.mu.Unlock()
-			if enabled {
-				_ = s.Start(name, StartOptions{trigger: trigger, Since: requested})
-			}
-		}
-	}
-	s.mu.Lock()
-	s.saveLocked()
-	// The adopted runs are observed from now on, so a start asked for after
-	// one that has ended runs only now.
-	observe := func() {}
-	if observeAdopted {
-		observe = s.observeAdoptedLocked()
-	}
-	s.mu.Unlock()
-	observe()
-	if !observeAdopted {
-		// Shutdown stops them once it has started the observers that see
-		// their exits.
-		return
-	}
-	for _, name := range removed {
-		go func() { _ = s.Stop(name) }()
-	}
-}
-
-// startAfterHandoff runs the start req asked for after name's run, which
-// ended during the upgrade, as wait would have: with the request's own
-// time, so a task it waits for that ran since serves it, and without the
-// check of a task's own run, which ended before the request.
-func (s *Supervisor) startAfterHandoff(name string, req startRequest) {
-	s.mu.Lock()
-	p := s.procs[name]
-	if p == nil || p.live() != nil || p.request() != nil || s.startsRefusedLocked() {
-		s.mu.Unlock()
-		return
-	}
-	if req.at.IsZero() {
-		req.at = time.Now() // a daemon before Next did not say when
-	}
-	req.trigger = cmp.Or(req.trigger, triggerStart)
-	p.retries = 0
-	s.transitionLocked(p, evRequest{req: req})
-	deps, token := s.depsLocked(p, StartOptions{trigger: req.trigger}), p.startSeq
-	s.mu.Unlock()
-	_ = s.launch(p, deps, StartOptions{trigger: req.trigger, Since: req.at}, token)
-}
-
-// restoreHistoryLocked brings back what the hooks knew about each server
-// before this daemon started: the trigger of its round of runs, its crash
-// streak and the problem a hook reported, so reports from an upgrade or a
-// restart on continue them, each schedule's next and latest run, so a run
-// is neither repeated nor lost, and when a task's runs ended, so a request
-// is not served twice. Recover reads when a waiting server's start was
-// asked for from the saved state itself.
-func (s *Supervisor) restoreHistoryLocked(saved map[string]exitState) {
-	for name, last := range saved {
-		if p := s.procs[name]; p != nil {
-			p.trigger, p.streak, p.incident, p.incidentSince = last.Trigger, last.Streak, last.Incident, last.IncidentSince
-			p.scheduleExpr, p.nextRun, p.lastRun = last.Schedule, last.NextRun, last.LastRun
-			p.settledAt, p.doneAt = last.SettledAt, last.DoneAt
-		}
-	}
-}
-
-// orphanedGroup reports whether the process group g still holds only
-// processes a server started, so ending it cannot hit an unrelated program
-// that got the recycled id. A live leader must have the saved start time.
-// Without the leader, every member must have started between the leader's
-// start and alive, a time the leader was known to live: it held the id
-// until then, so a group with that id that an unrelated program creates
-// later has only members started after it.
-func (s *Supervisor) orphanedGroup(g pidStamp, alive time.Time) bool {
-	if s.sys.processStart(g.PID) != "" {
-		return s.sys.sameStart(g.PID, g.Start)
-	}
-	from, err := time.ParseInLocation(startLayout, g.Start, time.Local)
-	if err != nil || alive.IsZero() {
-		return false // saved by a daemon that did not record enough
-	}
-	// ps shows whole seconds, so a member started in the second of alive
-	// cannot be placed on either side of it.
-	until := alive.Truncate(time.Second)
-	members := s.sys.groupMembers(g.PID)
-	if len(members) == 0 {
-		return false
-	}
-	for _, started := range members {
-		if started.Before(from) || !started.Before(until) {
-			return false
-		}
-	}
-	return true
-}
-
-// groupMembers returns the start times of the processes in group pgid.
-// A process whose start time cannot be read gets the zero time, which no
-// group verifies with.
-func groupMembers(pgid int) []time.Time {
-	cmd := exec.Command("ps", "-A", "-o", "pgid=,lstart=")
-	cmd.Env = cLocaleEnv()
-	out, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-	var members []time.Time
-	for line := range strings.Lines(string(out)) {
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			continue
-		}
-		if id, err := strconv.Atoi(f[0]); err != nil || id != pgid {
-			continue
-		}
-		started, _ := time.ParseInLocation(startLayout, strings.Join(f[1:], " "), time.Local)
-		members = append(members, started)
-	}
-	return members
+	defer s.mu.Unlock()
+	return s.unreadable
 }

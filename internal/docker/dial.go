@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/padmk/portside/internal/procgroup"
 )
 
 // dialer returns how to open one connection to the engine at ep. A setup
@@ -190,7 +192,7 @@ func (c *sshConn) Close() error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.cmd.Process != nil && !c.reaped {
-			_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGTERM)
+			_ = procgroup.Signal(procgroup.Of(c.cmd.Process), syscall.SIGTERM)
 		}
 	})
 	return nil

@@ -266,7 +266,8 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, sink.URL+"/capture", http.StatusTemporaryRedirect)
 	}))
 	defer imposter.Close()
-	c.Base = imposter.URL
+	// The epoch proven by the daemon stays: the imposter gets the signed request.
+	c.at.base = imposter.URL
 	_ = c.Do(context.Background(), http.MethodPut, "/api/config", map[string]string{"value": "x"}, nil)
 	if hit {
 		t.Error("the client followed a redirect with its request")
@@ -283,7 +284,7 @@ func TestWebSocketDoesNotFollowRedirects(t *testing.T) {
 	f := &fakeDaemon{epoch: signing.NewEpoch()}
 	c, token := testClient(t, f)
 	f.key = token
-	real, err := url.Parse(c.Base)
+	real, err := url.Parse(c.Base())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,8 +297,7 @@ func TestWebSocketDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, sink.URL+"/capture", http.StatusTemporaryRedirect)
 	}))
 	defer imposter.Close()
-	c.Base = imposter.URL
-	c.Port = imposter.Listener.Addr().(*net.TCPAddr).Port
+	c.moveTo("127.0.0.1", imposter.Listener.Addr().(*net.TCPAddr).Port)
 	if h, err := c.Ping(context.Background()); err != nil || !h.Verified {
 		t.Fatalf("handshake through the imposter: %+v %v", h, err)
 	}

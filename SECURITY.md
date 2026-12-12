@@ -18,6 +18,6 @@ Portside runs the commands in your config as your user, so a program that alread
 - reaching a shared daemon through Tailscale without a paired device's key, or a paired connection being impersonated or replayed;
 - the `*.localhost` proxy, project icons or log replies leading to script running on the dashboard's origin;
 - config, state or log files readable by other accounts;
-- the release artifacts, the Homebrew cask and formula, the macOS app's install path and its in-place daemon upgrade.
+- the release artifacts, the Homebrew cask and formula, and the macOS app's install path.
 
 [docs/security.md](docs/security.md) describes the protections in detail.

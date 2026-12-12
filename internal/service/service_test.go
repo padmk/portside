@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -134,6 +135,70 @@ func TestOwnsReadsPinnedLocations(t *testing.T) {
 			tt.setup(t, state)
 			if got := Owns(tt.cfg); got != tt.want {
 				t.Errorf("Owns(%q) = %v, want %v", tt.cfg, got, tt.want)
+			}
+		})
+	}
+}
+
+// fakeManager replaces the service manager for one test: every command in
+// fail fails, and so does every one whose first two words are not in up
+// (the queries that find the service still there); the rest succeed. It
+// records the commands.
+func fakeManager(t *testing.T, fail, up []string) *[]string {
+	t.Helper()
+	var calls []string
+	old := manage
+	manage = func(name string, args ...string) error {
+		cmd := strings.Join(append([]string{name}, args...), " ")
+		calls = append(calls, cmd)
+		for _, f := range fail {
+			if strings.HasPrefix(cmd, f) {
+				return errors.New("exit status 5")
+			}
+		}
+		for _, q := range []string{"launchctl print", "systemctl --user is-enabled", "systemctl --user is-active"} {
+			if strings.HasPrefix(cmd, q) && !slices.ContainsFunc(up, func(u string) bool { return strings.HasPrefix(cmd, u) }) {
+				return errors.New("exit status 1")
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { manage = old })
+	return &calls
+}
+
+// A removal the service manager fails while it keeps the service is
+// reported, and the definition stays; one that fails because the service
+// was not loaded removes the definition.
+func TestUninstallReportsAServiceManagerFailure(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("no service manager here")
+	}
+	remove := map[string]string{"darwin": "launchctl bootout", "linux": "systemctl --user disable"}[runtime.GOOS]
+	still := map[string]string{"darwin": "launchctl print", "linux": "systemctl --user is-active"}[runtime.GOOS]
+	for _, c := range []struct {
+		name   string
+		up     []string
+		wantOK bool
+	}{
+		{"still loaded", []string{still}, false},
+		{"not loaded", nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			isolate(t)
+			if err := os.MkdirAll(filepath.Dir(File()), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(File(), []byte("definition"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			calls := fakeManager(t, []string{remove}, c.up)
+			err := Uninstall()
+			if (err == nil) != c.wantOK {
+				t.Fatalf("Uninstall: %v, want success %v (commands %q)", err, c.wantOK, *calls)
+			}
+			if _, serr := os.Stat(File()); (serr == nil) == c.wantOK {
+				t.Errorf("definition present %v after Uninstall returned %v", serr == nil, err)
 			}
 		})
 	}

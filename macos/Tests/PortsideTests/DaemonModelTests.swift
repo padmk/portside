@@ -2,8 +2,7 @@ import Foundation
 import Testing
 @testable import Portside
 
-/// Random sequences of user commands, `daemon info` answers, upgrades,
-/// states, failures and finished commands, with stale step and command ids
+/// Random sequences of user commands, `daemon info` answers, states, failures and finished commands, with stale step and command ids
 /// kept from earlier steps, checked after every step against what the app
 /// promises about the daemon.
 struct DaemonModelTests {
@@ -27,44 +26,33 @@ struct DaemonModelTests {
     }
 
     /// A daemon older than the app's API is not driven: its servers are not
-    /// read, and the app offers a restart for it after the upgrade in place
-    /// an outdated release gets, as for one that refuses the app.
+    /// read, and the app offers a restart for it, as for one that refuses the app.
     @Test func daemonBelowTheMinimumAPINeedsARestart() {
         let old = Self.state(version: "0.12.1", configError: nil, api: nil)
         #expect(old.servers.isEmpty && !old.daemon.drivable)
         #expect(Self.state(version: "0.13.0", configError: nil).servers.map(\.canStop) == [true])
 
-        for outdated in [true, false] {
-            var m = Model()
-            let daemon = Model.Running(api: Self.apis[0], verified: true, version: "0.12.1", outdated: outdated, newer: false)
-            _ = m.reduce(.launched)
-            var effects = m.reduce(.infoAnswered(step: m.awaitedStep!, .running(daemon)))
-            if outdated {
-                guard case .upgrade = effects.first else {
-                    Issue.record("the outdated daemon was not upgraded in place: \(effects)")
-                    continue
-                }
-                _ = m.reduce(.upgradeFinished(step: m.awaitedStep!, error: "too old to restart in place"))
-                effects = m.reduce(.infoAnswered(step: m.awaitedStep!, .running(daemon)))
-            }
-            guard case .listen = effects.first else {
-                Issue.record("the daemon's events were not followed: \(effects)")
-                continue
-            }
-            effects = m.reduce(.stateReceived(step: m.awaitedStep!, epoch: "e1", old))
-            #expect(m.phase == .refused(version: "0.12.1"), "outdated \(outdated): phase \(m.phase)")
-            #expect(m.api == nil)
-            #expect(!effects.contains { if case .applyState = $0 { true } else { false } }, "the older daemon's state was applied")
-            #expect(m.banner(bundledVersion: "0.13.0") == .refused(version: "0.12.1"))
-            guard effects.count == 1, case .query(_, false, _) = effects[0] else {
-                Issue.record("the loop did not try again: \(effects)")
-                continue
-            }
-            effects = m.reduce(.userRestart)
-            guard effects.count == 1, case .command(_, ["daemon", "restart"]) = effects[0] else {
-                Issue.record("Restart did not restart the daemon: \(effects)")
-                continue
-            }
+        var m = Model()
+        let daemon = Model.Running(api: Self.apis[0], verified: true, version: "0.12.1", newer: false)
+        _ = m.reduce(.launched)
+        var effects = m.reduce(.infoAnswered(step: m.awaitedStep!, .running(daemon)))
+        guard case .listen = effects.first else {
+            Issue.record("the daemon's events were not followed: \(effects)")
+            return
+        }
+        effects = m.reduce(.stateReceived(step: m.awaitedStep!, epoch: "e1", old))
+        #expect(m.phase == .refused(version: "0.12.1"))
+        #expect(m.api == nil)
+        #expect(!effects.contains { if case .applyState = $0 { true } else { false } }, "the older daemon's state was applied")
+        #expect(m.banner(bundledVersion: "0.13.0") == .refused(version: "0.12.1"))
+        guard effects.count == 1, case .query(_, false, _) = effects[0] else {
+            Issue.record("the loop did not try again: \(effects)")
+            return
+        }
+        effects = m.reduce(.userRestart)
+        guard effects.count == 1, case .command(_, ["daemon", "restart"]) = effects[0] else {
+            Issue.record("Restart did not restart the daemon: \(effects)")
+            return
         }
     }
 
@@ -72,7 +60,7 @@ struct DaemonModelTests {
     /// file, until Start or a start that succeeds forgets it.
     @Test func failedConfigIsForgotten() {
         let bad = Model.Info.notRunning(stopped: false, configError: "bad", configDate: Self.configDates[0])
-        let running = Model.Info.running(.init(api: Self.apis[0], verified: true, version: "0.12.2", outdated: false, newer: false))
+        let running = Model.Info.running(.init(api: Self.apis[0], verified: true, version: "0.12.2", newer: false))
         var m = Model()
         /// Answers the loop's step; returns whether the answer starts a daemon.
         func answer(_ info: Model.Info) -> Bool {
@@ -123,12 +111,9 @@ struct DaemonModelTests {
         var startAsked = false
         /// The config file's date when the last start failed on it.
         var failedConfig: Date?
-        var upgradedVersions: Set<String> = []
         var lastEpoch: String?
         /// The wait before the loop's next try after a failure.
         var backoff = Model.shortestWait
-        /// Why upgrading a version in place failed last.
-        var upgradeFailure: Model.UpgradeFailure?
 
         func pick<T>(_ xs: [T]) -> T { xs[Int.random(in: 0..<xs.count, using: &rng)] }
         func chance(_ n: Int) -> Bool { Int.random(in: 0..<n, using: &rng) == 0 }
@@ -145,16 +130,14 @@ struct DaemonModelTests {
         func info() -> Model.Info {
             let start = if case .loop(_, .info(start: true)) = model.runner { true } else { false }
             if !chance(start ? 2 : 3) {
-                // After an upgrade in place that failed, mostly the same version still runs.
-                let version = upgradeFailure != nil && chance(2) ? upgradeFailure?.version : pick(Self.versions)
-                return .running(.init(api: pick(Self.apis), verified: !chance(8), version: version,
-                                      outdated: chance(3), newer: chance(8)))
+                return .running(.init(api: pick(Self.apis), verified: !chance(8), version: pick(Self.versions),
+                                      newer: chance(8)))
             }
             return .notRunning(stopped: chance(2), configError: start || chance(2) ? "bad" : nil,
                                configDate: chance(4) ? Self.configDates[1] : Self.configDates[0])
         }
         /// Events by weight.
-        let kinds = [(0, 1), (1, 2), (2, 2), (3, 2), (4, 8), (5, 2), (6, 6), (7, 3), (8, 4)]
+        let kinds = [(0, 1), (1, 2), (2, 2), (3, 2), (4, 8), (6, 6), (7, 3), (8, 4)]
             .flatMap { Array(repeating: $0.0, count: $0.1) }
         func isQuery(_ effects: [Model.Effect], start: Bool, after: TimeInterval) -> Bool {
             guard effects.count == 1, case let .query(_, s, a) = effects[0] else { return false }
@@ -168,7 +151,6 @@ struct DaemonModelTests {
             if chance(2), case .loop(_, let awaited) = model.runner {
                 switch awaited {
                 case .info: kind = 4
-                case .upgrade: kind = 5
                 case .listen: kind = chance(4) ? 7 : 6
                 }
             }
@@ -178,7 +160,6 @@ struct DaemonModelTests {
             case 2: event = .userStop
             case 3: event = .userRestart
             case 4: event = .infoAnswered(step: stepID(), info())
-            case 5: event = .upgradeFinished(step: stepID(), error: chance(2) ? "refused" : nil)
             case 6:
                 // Mostly the version `daemon info` reported for the daemon listened to.
                 var version = pick(Self.versions) ?? "0.12.2"
@@ -190,7 +171,6 @@ struct DaemonModelTests {
             }
 
             let before = model
-            let upgradedBefore = upgradedVersions
             let (stoppedBefore, startAskedBefore, failedConfigBefore) = (userStopped, startAsked, failedConfig)
             let effects = model.reduce(event)
             trace.append("\(step): \(event)\n    -> \(effects)\n    phase \(model.phase), intent \(model.intent), runner \(model.runner)")
@@ -205,7 +185,7 @@ struct DaemonModelTests {
                     issued.append(id)
                     loopSteps += 1
                     if start { starts += 1 }
-                case .upgrade(let id), .listen(let id, _):
+                case .listen(let id, _):
                     issued.append(id)
                     loopSteps += 1
                 case .command(let id, _):
@@ -219,7 +199,7 @@ struct DaemonModelTests {
             // Only the answer the loop waits for, or a command that runs, changes anything.
             var finished = false
             switch event {
-            case .infoAnswered(let id, _), .upgradeFinished(let id, _), .stateReceived(let id, _, _), .connectionFailed(let id, _, _):
+            case .infoAnswered(let id, _), .stateReceived(let id, _, _), .connectionFailed(let id, _, _):
                 if id != before.awaitedStep, !unchanged { return fail("step \(id) was not the one waited for") }
             case .commandFinished(let id):
                 finished = commands.remove(id) != nil
@@ -251,12 +231,6 @@ struct DaemonModelTests {
                     return fail("a second start for a config that failed")
                 }
                 startAsked = false
-            }
-
-            // An upgrade in place at most once per version.
-            if effects.contains(where: { if case .upgrade = $0 { true } else { false } }) {
-                guard case let .infoAnswered(_, .running(r)) = event, let v = r.version else { return fail("an upgrade without a version") }
-                if !upgradedVersions.insert(v).inserted { return fail("upgraded \(v) twice") }
             }
 
             // The restart notification on a new epoch only.
@@ -306,7 +280,6 @@ struct DaemonModelTests {
                     if !unchanged { return fail("Start with a daemon connected changed something") }
                     break
                 }
-                if case .loop(_, .upgrade) = before.runner { break }
                 if model.phase != .connecting { return fail("Start left the phase \(model.phase)") }
                 if case .commands = before.runner {
                     if !effects.isEmpty { return fail("Start during a command did more than wait for it") }
@@ -324,10 +297,6 @@ struct DaemonModelTests {
                         return fail("an unverified daemon was not refused and tried again after \(backoff)")
                     }
                     backoff = min(backoff * 2, Model.longestWait)
-                } else if r.outdated, let v = r.version, !upgradedBefore.contains(v) {
-                    guard effects.count == 1, case .upgrade = effects[0], model.phase == .connecting else {
-                        return fail("the outdated daemon \(v) was not upgraded")
-                    }
                 } else {
                     guard effects.count == 1, case .listen(_, let api) = effects[0], api == r.api else {
                         return fail("the events of \(r.api.base) were not followed")
@@ -352,10 +321,6 @@ struct DaemonModelTests {
                     .notRunning(configError: configError)
                 }
                 if model.phase != phase { return fail("no daemon running gave the phase \(model.phase), not \(phase)") }
-            case let .upgradeFinished(id, error) where accepted(id):
-                guard case .loop(_, .upgrade(let version)) = before.runner else { break }
-                upgradeFailure = error.map { Model.UpgradeFailure(version: version, message: $0) }
-                if !isQuery(effects, start: false, after: 0) { return fail("the loop did not go on after an upgrade") }
             case let .stateReceived(id, _, state) where accepted(id) && !state.daemon.drivable:
                 guard case .loop(_, .listen) = before.runner else { break }
                 guard model.phase == .refused(version: state.daemon.version), isQuery(effects, start: false, after: backoff) else {
@@ -380,7 +345,6 @@ struct DaemonModelTests {
             default:
                 break
             }
-            if case .userRestart = event { upgradeFailure = nil }
 
             // The banner and the window's status follow the phase.
             let bundled = "0.12.2"
@@ -406,8 +370,7 @@ struct DaemonModelTests {
                 let want: Model.Banner? = if let err = s.configError {
                     .configError(err)
                 } else if Model.versionsDiffer(s.version, bundled) {
-                    s.newer ? .newer(version: s.version)
-                        : .differs(version: s.version, upgradeFailure: upgradeFailure?.version == s.version ? upgradeFailure?.message : nil)
+                    s.newer ? .newer(version: s.version) : .differs(version: s.version)
                 } else {
                     nil
                 }
@@ -421,10 +384,6 @@ struct DaemonModelTests {
                 startAsked = false
             case .userStart:
                 if case .connected = before.phase { break }
-                if case .loop(_, .upgrade) = before.runner {
-                    if !unchanged { return fail("a Start cut an upgrade in place short") }
-                    break
-                }
                 userStopped = false
                 startAsked = true
                 failedConfig = nil

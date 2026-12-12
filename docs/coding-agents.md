@@ -58,7 +58,7 @@ The server also gives agents instructions: reuse running servers rather than sta
 | --- | --- | --- | --- |
 | `list_servers` | `dir` | no | Each server with its status, URLs, port, CPU and memory, and the containers of its Compose project. `dir` keeps the servers of one checkout: in that directory, inside it or containing it, and in the same git working tree. |
 | `ensure_server` | `name`, `dir`, `timeout` | yes, starts | Starts the server and its dependencies if needed, waits until it is ready (`timeout`, default `90s`) and reports its URL and whether it was `reused` or `started`. A [task](configuration.md#tasks) runs again, and the call succeeds once it exits with code 0. `dir` runs it from another [worktree](#worktrees). |
-| `restart_server` | `name`, `timeout` | yes, interrupts | Restarts the server and waits until it is ready (`timeout`, default `90s`). |
+| `restart_server` | `name`, `timeout` | yes, interrupts | Restarts the server and waits until the restarted run is ready (`timeout`, default `90s`, covers the stop and the start). |
 | `stop_server` | `name` | yes, interrupts | Stops the server; a temporary one is removed. |
 | `server_logs`, `container_logs` | `name`, `lines`, `match`, `context`, `since` | no | Log lines, see [Logs](#logs). |
 | `list_containers` | `server` | no | Containers on the engine with state, health, published ports and the server each belongs to; `server` keeps one server's. |
@@ -69,7 +69,7 @@ The server also gives agents instructions: reuse running servers rather than sta
 
 The tools carry MCP annotations, which clients can use for their approval prompts: the reading tools are read-only, `ensure_server` is idempotent and not destructive, and the tools that interrupt running processes are destructive.
 
-A failed `ensure_server` or `restart_server` includes the last five output lines of a server that crashed while starting.
+A failed `ensure_server` or `restart_server` reports the first failure of the run it started, with that run's last five output lines. The `timeout` of `ensure_server` covers the whole call, from finding the worktree to the server's readiness. When the timeout passes first, the start goes on and the error says what the server was still waiting for.
 
 Through MCP an agent can start, stop and restart the configured servers, start, stop, restart and recreate containers, and read the logs and ports of every project on this computer. It cannot run arbitrary commands, delete volumes or edit the config through MCP; a server runs whatever command the config gives it. An agent that also has a shell can run the CLI anyway, so this limits the tools, not the agent: it is not a sandbox.
 
@@ -82,7 +82,7 @@ Without MCP, `portside ensure <name> --json`, `portside status --json`, `portsid
 - `lines`: how many trailing lines, or with `match` how many matching lines (default 150, at most 2000).
 - `match`: a case-insensitive regular expression. A server search covers its whole kept output; a container search its last 20,000 lines.
 - `context`: with `match`, lines before and after each match (at most 20).
-- `since`: only later lines, as a duration such as `10m` or an RFC 3339 time.
+- `since`: only later lines, as a duration such as `10m` or an RFC 3339 time. For server logs, restored scrollback with unknown line times is omitted.
 
 A server's line times are when the daemon received the output, to the second. Replies stay under 256 KiB: lines longer than 4 KiB are cut and the oldest lines are left out, and bracketed notes at the top say what is missing.
 
@@ -134,7 +134,7 @@ Agents often work in a linked git worktree (`git worktree add`), where the confi
 
 When `dir` is in the server's own checkout, `ensure` behaves as without it. `dir` must be in a worktree that git has registered for the repository (`git worktree list` shows it); anything else is refused, such as a separate clone or a directory whose `.git` file merely points into the repository. With [`--dir`](#modes-and-project-scope), `dir` must also be inside one of its paths.
 
-Temporary servers are not written to the config file. A copy's definition is its original's when the copy was created: later edits of the original do not change it (stop the copy and ensure it again to pick them up), and removing the original removes its copies. Copies are kept in the daemon's state, so they survive an upgrade in place, but not a cold start of the daemon (a reboot, `portside daemon stop` and start): the next `ensure` with `dir` creates the copy again. They appear in `status`, in the dashboard (under their original, marked `worktree`) and in `list_servers` with `temporary`, `origin` and `worktree`. Stopping one (`stop_server`, `portside down`, or Remove in the dashboard) removes it with its logs, and the daemon removes it on its own once its worktree directory is gone.
+Temporary servers are not written to the config file. A copy's definition is its original's when the copy was created: later edits of the original do not change it (stop the copy and ensure it again to pick them up), except that a stopped copy moves to another free port when the config gives its port to a configured server, and removing the original removes its copies. Copies do not survive a restart of the daemon (a reboot, `portside daemon restart`, or `portside daemon stop` and start): the next `ensure` with `dir` creates the copy again. They appear in `status`, in the dashboard (under their original, marked `worktree`) and in `list_servers` with `temporary`, `origin` and `worktree`. Stopping one (`stop_server`, `portside down`, Remove in the dashboard, or stopping the process on its port) removes it with its logs, and the daemon removes it on its own once its worktree directory is gone.
 
 ## Agent skill
 

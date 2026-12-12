@@ -83,7 +83,8 @@ func (l *List) ForgetClick() { l.lastRow = -1 }
 // edges; false when it can stay.
 func (l *List) Scroll(delta, cur, n int) (int, bool) {
 	l.Offset = max(0, min(l.Offset+delta, n-l.Height))
-	lo, hi := l.Offset+listMargin, l.Offset+l.Height-1-listMargin
+	m := l.margin()
+	lo, hi := l.Offset+m, l.Offset+l.Height-1-m
 	if l.Offset == 0 {
 		lo = 0
 	}
@@ -102,7 +103,7 @@ func (l *List) Scroll(delta, cur, n int) (int, bool) {
 // Follow scrolls so that the cursor, on row cur of n, stays the margin
 // from the edges.
 func (l *List) Follow(cur, n int) {
-	m := min(listMargin, max(0, (l.Height-1)/2))
+	m := l.margin()
 	if cur < l.Offset+m {
 		l.Offset = cur - m
 	}
@@ -111,6 +112,10 @@ func (l *List) Follow(cur, n int) {
 	}
 	l.Offset = max(0, min(l.Offset, n-l.Height))
 }
+
+// margin is how many rows stay visible above and below the cursor: the
+// list's margin, less in a list too short for it.
+func (l *List) margin() int { return min(listMargin, max(0, (l.Height-1)/2)) }
 
 // Position is the cursor's place for the bottom border, "4/25", while the
 // n rows do not fit; "" else.

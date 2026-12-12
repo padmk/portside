@@ -122,8 +122,8 @@ struct PortHolder: Decodable, Hashable {
     let port: Int?
     let pid: Int?
     let command: String?
-    /// The process's start time as the daemon identifies it, which a kill
-    /// action names it by.
+    /// The process's identity token, opaque to clients, which a kill
+    /// action names it by when echoed back.
     let start: String?
 
     /// Whether the daemon names the process well enough to stop it.
@@ -262,9 +262,6 @@ struct DaemonInfo: Decodable {
     let stopped: Bool?
     /// The config file does not load, so no daemon can start.
     let configError: String?
-    /// The verified daemon runs a release older than the bundled helper
-    /// (the helper compares; development builds never count).
-    let outdated: Bool?
     /// The verified daemon runs a release newer than the bundled helper, so
     /// restarting it from this app would be a downgrade, which is refused.
     let newer: Bool?
@@ -416,20 +413,41 @@ struct APIClient: Equatable {
     let base: URL
     let token: String?
 
+    /// How long a request refused by a restarting daemon is sent again.
+    static let restartWait: TimeInterval = 10
+
     /// Sends a signed request to a daemon that proved itself and checks the
     /// proof on its reply. A request refused for an old epoch (the daemon
     /// restarted) is sent once more after a new handshake. A proven refusal
     /// comes back as the reply; an unproven one throws `refused` without
     /// showing its words, and a daemon that cannot prove itself throws.
-    func send(_ make: () throws -> URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func send(within wait: TimeInterval = Self.restartWait, _ make: () throws -> URLRequest) async throws -> (Data, HTTPURLResponse) {
         var retried = false
+        // A restarting daemon's port refuses connections for a moment: a
+        // refused request is sent again until this deadline, which is
+        // checked before every attempt.
+        let restart = Date().addingTimeInterval(wait)
+        var refusal: URLError?
         while true {
-            let epoch = try await DaemonHandshake.shared.epoch(base: base, token: token)
-            var req = try make()
-            // A cached reply carries the proof for an earlier challenge.
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            guard let challenge = RequestSigner.sign(&req, token: token, epoch: epoch) else { throw DaemonError.unverified }
-            let (data, resp) = try await DaemonSession.shared.data(for: req)
+            if let refusal, Date() >= restart { throw refusal }
+            let epoch: String
+            let data: Data
+            let resp: URLResponse
+            var req: URLRequest
+            let challenge: String
+            do {
+                epoch = try await DaemonHandshake.shared.epoch(base: base, token: token)
+                req = try make()
+                // A cached reply carries the proof for an earlier challenge.
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                guard let c = RequestSigner.sign(&req, token: token, epoch: epoch) else { throw DaemonError.unverified }
+                challenge = c
+                (data, resp) = try await DaemonSession.shared.data(for: req)
+            } catch let error as URLError where error.code == .cannotConnectToHost && Date() < restart {
+                refusal = error
+                try await Task.sleep(for: .seconds(min(0.25, max(0, restart.timeIntervalSinceNow))))
+                continue
+            }
             guard let http = resp as? HTTPURLResponse else { throw DaemonError.failed("No reply from the daemon") }
             let proven = RequestSigner.provenReply(http, body: data, token: token, challenge: challenge) != nil
             if http.statusCode == 401, !proven {
@@ -496,18 +514,18 @@ struct APIClient: Equatable {
 
     /// How a kill action ended (`POST /api/listeners/kill`).
     enum FreeResult: Equatable {
-        /// The port is free, and the server to start was started.
+        /// The port is free.
         case free
         /// The process holding the port then outlasted SIGTERM.
         case busy(PortHolder)
     }
 
     /// Asks the daemon to free the port `holder` holds, with SIGKILL when
-    /// `force`, then to start `thenStart`. The daemon checks that the same
-    /// process (pid and start time) still holds the port right before it
-    /// signals, and never escalates by itself.
-    func freePort(_ holder: PortHolder, port: Int, force: Bool, thenStart: String) async throws -> FreeResult {
-        let body: [String: Any] = ["port": port, "pid": holder.pid ?? 0, "start": holder.start ?? "", "force": force, "thenStart": thenStart]
+    /// `force`. The daemon checks that the same process (pid and start
+    /// time) still holds the port right before it signals, never escalates
+    /// by itself and starts nothing.
+    func freePort(_ holder: PortHolder, port: Int, force: Bool) async throws -> FreeResult {
+        let body: [String: Any] = ["port": port, "pid": holder.pid ?? 0, "start": holder.start ?? "", "force": force]
         let (data, http) = try await send { try postRequest("api/listeners/kill", body: body, timeout: 60) }
         struct Reply: Decodable {
             let code: String?

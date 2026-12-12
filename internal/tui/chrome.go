@@ -57,8 +57,6 @@ func (m *model) topBar() string {
 	}
 	var right string
 	switch {
-	case m.restartingLabel() != "":
-		right = m.restartingLabel()
 	case !m.env.Connected && !m.retry.IsZero():
 		secs := int((m.retry.Sub(m.env.Now()) + time.Second - 1) / time.Second)
 		right = s.Warn.Render("reconnecting" + g.Ellipsis)

@@ -204,7 +204,7 @@ func TestApplyMirrorsRunningPorts(t *testing.T) {
 	}
 
 	// A local server about to start takes the port back.
-	m.Release(running)
+	m.Release(context.Background(), running)
 	if l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(running)); err != nil {
 		t.Errorf("port still held after Release: %v", err)
 	} else {
@@ -415,7 +415,7 @@ func TestSetLocalPort(t *testing.T) {
 	if got := m.store.locals(devbox.DNSName); got[p] != alt {
 		t.Errorf("stored = %v", got)
 	}
-	m.Release(alt)
+	m.Release(context.Background(), alt)
 	if _, ok := m.Forwarded(alt); ok {
 		t.Error("Release left the chosen local port bound")
 	}

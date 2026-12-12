@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -223,6 +224,33 @@ func SpecOf(s Server) Spec {
 	sp := s.spec
 	sp.Name = s.Name
 	return sp
+}
+
+// serverJSON is Server with its written entry, which JSON would leave out
+// as unexported: a definition saved in the state file (a worktree copy's,
+// a handed-over process's) reads back its entry after an upgrade in place.
+type serverJSON struct {
+	plainServer
+	Spec Spec `json:"spec"`
+}
+
+// plainServer is Server without its JSON methods.
+type plainServer Server
+
+// MarshalJSON writes s with its written entry.
+func (s Server) MarshalJSON() ([]byte, error) {
+	return json.Marshal(serverJSON{plainServer(s), s.spec})
+}
+
+// UnmarshalJSON reads what MarshalJSON writes.
+func (s *Server) UnmarshalJSON(data []byte) error {
+	var v serverJSON
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*s = Server(v.plainServer)
+	s.spec = v.Spec
+	return nil
 }
 
 // writtenSpec is a server's entry as the file writes it; restart is the

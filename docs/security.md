@@ -30,7 +30,7 @@ For manual use, the daemon also accepts the token as `Authorization: Bearer <tok
 
 ## The dashboard host and session
 
-The dashboard is served only at its own host, `http://d-<24 random hex digits>.localhost:<port>`. The host is new on every cold start of the daemon and written to `dashboard-host` (mode `0600`) beside the token. An in-place upgrade (`portside daemon restart`) keeps it, since the listening sockets are never released; an upgrade that has to listen anew gets a new host. No server may take a name of that form.
+The dashboard is served only at its own host, `http://d-<24 random hex digits>.localhost:<port>`. The host is new on every start of the daemon and written to `dashboard-host` (mode `0600`) beside the token. No server may take a name of that form.
 
 Browsers send cookies to every port of a host, so a cookie for `127.0.0.1` would reach every dev server, container or forwarded port opened there. The dashboard host is used by nothing else:
 
@@ -83,12 +83,12 @@ Limits:
 
 ## Killing processes
 
-Starting or restarting a server never ends another process: a server whose port another process holds is `blocked`, naming the process and its PID. Only one action ends a process the daemon did not start: **Stop it and start** on that server, or **Kill** in the ports overview, which every client asks you to confirm.
+Starting or restarting a server never ends another process: a server whose port another process holds is `blocked`, naming the process and its PID. Only one action ends a process the daemon did not start: **Free port** on that server, or **Kill** in the ports overview, which every client asks you to confirm.
 
-- It names the process you saw: the port, the PID and the process's start time. Right before it signals, the daemon checks that the same process still listens on that port (on Linux it holds the process through a pidfd); when another process holds the port by then, nothing is stopped.
+- It names the process you saw: the port, the PID and the process's identity, its start time as the kernel records it (to the microsecond on macOS, in clock ticks since boot on Linux). Right before it signals, the daemon checks that the same process still listens on that port (on Linux it holds the process through a pidfd); when another process holds the port by then, nothing is stopped.
 - It sends `SIGTERM` and waits up to 5 seconds for the port to be free, on every address, not only loopback. When the port is still busy it says so, naming the process that holds it, and never sends `SIGKILL` by itself: **Force kill** asks for that, after the same check.
 - When the holder is a server Portside runs, it stops that server as **Stop** does instead, so its restart policy does not take the port back.
-- **Stop it and start** starts the server only once the port is free. A Stop of that server, or of any server on that port, from any client (also through its group or a Stop of all servers), and removing such a server from the config cancel the action: before the signal nothing is stopped, after it the server is not started. The daemon's shutdown cancels it before it answers, and an upgrade in place waits until no such action runs.
+- The action ends with the port's state (free, still busy, or held by another process now) and starts nothing, also from **Free port** on a blocked server: the server starts only when you press its **Start**, which goes through the Start's usual checks. The command and directory a dialog shows are read between two reads of the process's identity; when the PID passed to another process meanwhile, the dialog shows neither and the process cannot be killed from it until the list refreshes, so **Force kill** never shows one process and targets another.
 
 It refuses, by process name, container engines and their port forwarders (Docker, OrbStack, Colima, Podman and the others listed in [Containers](containers.md#ownership-and-ports)), `launchd`, `systemd`, the AirPlay receiver and `rapportd`.
 

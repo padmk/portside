@@ -179,7 +179,6 @@ type Monitor struct {
 	killedAt  map[string]time.Time
 	killed    map[string]bool    // containers signalled to stop since they last started
 	jobs      map[string]*Job    // by container name
-	jobsHeld  bool               // no job begins: an upgrade in place is under way (HoldJobs)
 	composeOK map[string]bool    // CLIs whose compose subcommand works
 	tailnet   ports.TailnetAddrs // this machine's Tailscale addresses (SetTailnet)
 	changes   notify.Signals
@@ -249,6 +248,9 @@ func (m *Monitor) Snapshot() State {
 	st.Containers = make([]Container, 0, len(m.entries))
 	for _, e := range m.entries {
 		c := e.c
+		// Callers mark the ports they get (a network warning), each in its
+		// own copy.
+		c.Ports = slices.Clone(c.Ports)
 		if c.State == "running" {
 			c.CPUHistory = append([]float64(nil), e.cpu...)
 			c.MemHistory = append([]int64(nil), e.mem...)

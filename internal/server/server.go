@@ -50,13 +50,13 @@ type Options struct {
 	// DashboardHost is the dashboard's own host name, <label>.localhost:
 	// the only host whose requests may authenticate with the session cookie.
 	DashboardHost string
-	// Shutdown is called when a client asks the daemon to exit; restart is
-	// true when the client starts a daemon again right after.
-	Shutdown func(restart bool)
-	// Upgrade re-executes the daemon from the binary at exe (its own when
-	// empty), keeping servers running; it refuses a binary of an older
-	// release. It returns only when that did not happen.
-	Upgrade func(exe string) error
+	// MarkStop records a deliberate stop (the stop marker's detach) before
+	// the shutdown route answers a stop that no restart follows and that
+	// is not a stop of everything (which wrote its own marker).
+	MarkStop func() error
+	// Shutdown is called, after the answer, when a client asks the daemon
+	// to exit.
+	Shutdown func()
 	// Remote connects to the daemon on another of the owner's devices.
 	Remote *remote.Manager
 	// Share lets the owner's other devices connect to this daemon.
@@ -69,10 +69,8 @@ type Server struct {
 	sup           *supervisor.Supervisor
 	started       time.Time
 	editMu        sync.Mutex // serialises config file edits
-	cfgMu         sync.Mutex
-	cfgErr        string
+	cfgMu         sync.Mutex // guards cfgMod and shareWant
 	cfgMod        time.Time
-	cfgRev        string
 	devOrigins    map[string]bool
 	shareWant     bool // the share setting last handed to Options.Share
 	mux           *http.ServeMux
@@ -81,7 +79,6 @@ type Server struct {
 	signatures    signing.Verifier
 	epoch         string        // random per daemon start; signatures must name it
 	connOwner     connOwnerFunc // nil: ports.ConnectionOwner
-	kills         kills         // the kill actions under way (portkill.go)
 	// commandsClosed refuses every API request that changes something,
 	// once the daemon's shutdown has drained the servers (CloseCommands).
 	commandsClosed atomic.Bool
@@ -90,7 +87,7 @@ type Server struct {
 
 // New builds the HTTP server.
 func New(opt Options) *Server {
-	s := &Server{opt: opt, sup: opt.Supervisor, cfgErr: opt.ConfigError, started: time.Now(), devOrigins: map[string]bool{},
+	s := &Server{opt: opt, sup: opt.Supervisor, started: time.Now(), devOrigins: map[string]bool{},
 		epoch: signing.NewEpoch(), killSys: hostKillSystem()}
 	if opt.Token != "" {
 		s.sessionCookie = sessionValue(opt.Token, opt.DashboardHost)
@@ -108,9 +105,11 @@ func New(opt Options) *Server {
 	if st, err := os.Stat(opt.ConfigPath); err == nil {
 		s.cfgMod = st.ModTime()
 	}
+	var rev string
 	if data, err := os.ReadFile(opt.ConfigPath); err == nil {
-		s.cfgRev = config.Revision(data)
+		rev = config.Revision(data)
 	}
+	opt.Supervisor.ApplyRead(nil, rev, opt.ConfigError, supervisor.Rename{})
 	s.shareWant = opt.Supervisor.Config().Share
 	opt.Share.Set(s.shareWant)
 	opt.Supervisor.SetPublishedPorts(s.publishedBy)
@@ -192,11 +191,12 @@ func (s *Server) proved(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.body.Bytes())
 }
 
-// dispatch serves r through the routes, refusing a command once
-// CloseCommands has been called. Reads and streams go on to the end.
+// dispatch serves r through the routes, answering a command busy once
+// CloseCommands has been called, so a client retries into the next daemon.
+// Reads and streams go on to the end.
 func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 	if s.commandsClosed.Load() && r.Method != http.MethodGet && r.Method != http.MethodHead {
-		fail(w, http.StatusServiceUnavailable, errors.New("the daemon is shutting down"))
+		fail(w, http.StatusConflict, supervisor.ErrBusy)
 		return
 	}
 	s.mux.ServeHTTP(w, r)
@@ -379,13 +379,17 @@ func (s *Server) reloadIfChanged() {
 }
 
 // reload re-reads the config; a broken file keeps the previous config live.
-func (s *Server) reload() error { return s.reloadStarting("") }
+func (s *Server) reload() error {
+	_, err := s.reloadRenaming(supervisor.Rename{})
+	return err
+}
 
-// reloadStarting is reload that also starts the server named start, when
-// the new config has it enabled and down (see Supervisor.ApplyStarting).
-func (s *Server) reloadStarting(start string) error {
+// reloadRenaming is reload that also carries rename over (see
+// Supervisor.ApplyRead); it returns why the renamed server was not
+// started, "" when it was asked to or none was due.
+func (s *Server) reloadRenaming(rename supervisor.Rename) (string, error) {
 	// Save automatic ports first; an invalid file is reported by Parse below.
-	_, portsErr := config.LoadAssignedPorts(s.opt.ConfigPath, s.sup.TemporaryPorts())
+	_, portsErr := config.LoadAssignedPorts(s.opt.ConfigPath, s.sup.HeldPorts())
 	st, statErr := os.Stat(s.opt.ConfigPath)
 	data, err := os.ReadFile(s.opt.ConfigPath)
 	var cfg *config.Config
@@ -399,18 +403,16 @@ func (s *Server) reloadStarting(start string) error {
 	if statErr == nil {
 		s.cfgMod = st.ModTime()
 	}
-	s.cfgRev = config.Revision(data)
+	rev := config.Revision(data)
 	if err != nil {
-		s.cfgErr = err.Error()
 		s.cfgMu.Unlock()
 		log.Printf("config: %v", err)
-		s.sup.Apply(s.sup.Config()) // nudge subscribers so the error shows
-		return err
+		s.sup.ApplyRead(nil, rev, err.Error(), supervisor.Rename{})
+		return "", err
 	}
 	if err := config.CacheGood(s.opt.StateDir, s.opt.ConfigPath, data); err != nil {
 		log.Printf("cache config: %v", err)
 	}
-	s.cfgErr = ""
 	shareChanged := cfg.Share != s.shareWant
 	s.shareWant = cfg.Share
 	s.opt.Share.Set(cfg.Share)
@@ -425,10 +427,7 @@ func (s *Server) reloadStarting(start string) error {
 		}
 		cfg.Port = s.opt.Port
 	}
-	// The servers the new config drops are stopped and removed by the apply.
-	s.cancelKills(s.sup.Dropped(cfg)...)
-	s.sup.ApplyStarting(cfg, start)
-	return nil
+	return s.sup.ApplyRead(cfg, rev, "", rename), nil
 }
 
 // warnings returns the config's warnings and, when the server state could not
@@ -439,18 +438,6 @@ func (s *Server) warnings(cfg []string) []string {
 		return cfg
 	}
 	return append(slices.Clone(cfg), "the server state could not be saved ("+err+"); servers you stopped may start again after the daemon restarts")
-}
-
-func (s *Server) configError() string {
-	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
-	return s.cfgErr
-}
-
-func (s *Server) configRevision() string {
-	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
-	return s.cfgRev
 }
 
 // ── JSON helpers ─────────────────────────────────────────────────────────
@@ -465,11 +452,19 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 type apiError struct {
 	Error string `json:"error"`
 	Code  string `json:"code,omitempty"`
+	// Retryable: the same request may succeed when sent again in a moment.
+	Retryable bool `json:"retryable,omitempty"`
 }
 
+// fail answers err with status code. A busy server or daemon answers 409
+// with code "busy" and retryable, a held port 409 with code "port_busy".
 func fail(w http.ResponseWriter, code int, err error) {
 	e := apiError{Error: err.Error()}
-	if errors.Is(err, supervisor.ErrPortBusy) {
+	switch {
+	case errors.Is(err, supervisor.ErrBusy):
+		e.Code, e.Retryable = "busy", true
+		code = http.StatusConflict
+	case errors.Is(err, supervisor.ErrPortBusy):
 		e.Code = "port_busy"
 		code = http.StatusConflict
 	}

@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/logbuf"
 	"github.com/padmk/portside/internal/tui/theme"
 )
 
@@ -141,7 +141,7 @@ func highlight(s theme.Styles, l Line, match *regexp.Regexp, current bool, from,
 			if seq == "\x1b[0m" || seq == "\x1b[m" {
 				activeSGR = ""
 			} else if sgr.MatchString(seq) {
-				activeSGR = supervisor.CompactSequences(activeSGR + seq)
+				activeSGR = logbuf.CompactSequences(activeSGR + seq)
 			}
 			text = text[loc[1]:]
 			continue
@@ -156,7 +156,7 @@ func highlight(s theme.Styles, l Line, match *regexp.Regexp, current bool, from,
 			chunk, pos = chunk[skip:], pos+skip
 		}
 		if pos == from && before.Len() > 0 {
-			out.WriteString(supervisor.CompactSequences(before.String()))
+			out.WriteString(logbuf.CompactSequences(before.String()))
 			before.Reset()
 		}
 		chunk = chunk[:min(len(chunk), to-pos)]
