@@ -65,7 +65,6 @@ func settingsOf(path, text string) (Settings, error) {
 	if _, err := toml.Decode(text, &raw); err != nil {
 		return Settings{}, fmt.Errorf("%s: %w", path, err)
 	}
-	orTrue := func(b *bool) bool { return b == nil || *b }
 	s := Settings{
 		Root: raw.Root, Port: raw.Port, Path: raw.Path, Env: raw.Env, Restore: orTrue(raw.Restore), Notify: orTrue(raw.Notify),
 		StopTimeout: durationText(raw.StopTimeout), Shell: raw.Shell, DockerStart: raw.DockerStart,

@@ -2,6 +2,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -412,41 +413,11 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 	if err := caseDuplicates(meta); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	cfg := &Config{
-		Path:        path,
-		Root:        paths.ExpandHome(raw.Root),
-		Port:        raw.Port,
-		Shell:       raw.Shell,
-		Env:         raw.Env,
-		Restore:     raw.Restore == nil || *raw.Restore,
-		Notify:      raw.Notify == nil || *raw.Notify,
-		Editor:      strings.TrimSpace(raw.Editor),
-		Terminal:    strings.TrimSpace(raw.Terminal),
-		StopTimeout: DefaultStopTimeout,
-		DockerStart: strings.TrimSpace(raw.DockerStart),
-		Share:       raw.Share,
-		OwnEnv:      raw.LoginEnv != nil && !*raw.LoginEnv,
-	}
-	if cfg.Root == "" {
-		cfg.Root = filepath.Dir(path)
-	} else if !filepath.IsAbs(cfg.Root) {
-		cfg.Root = filepath.Join(filepath.Dir(path), cfg.Root)
-	}
 	port, err := dashboardPort(raw.Port)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	cfg.Port, cfg.PortAuto = port, raw.Port == 0
-	if cfg.Shell == "" {
-		cfg.Shell = DefaultShell
-	}
-	if raw.StopTimeout != nil {
-		cfg.StopTimeout = raw.StopTimeout.Duration
-	}
-	for _, p := range raw.Path {
-		cfg.PathPrepend = append(cfg.PathPrepend, paths.ExpandHome(p))
-	}
-	unreadyAfter, err := positive("unready_after", raw.UnreadyAft, DefaultUnreadyAfter)
+	unreadyAfter, err := checkUnreadyAfter(raw.UnreadyAft, DefaultUnreadyAfter)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -458,31 +429,31 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
-		var keys []string
-		for _, k := range undecoded {
-			if len(k) >= 3 && k[0] == "servers" && k[2] == "env" {
-				continue // env maps are free-form
-			}
-			keys = append(keys, k.String())
-		}
-		if len(keys) > 0 {
-			cfg.Warnings = append(cfg.Warnings, "unknown keys ignored: "+strings.Join(keys, ", "))
-		}
+	cfg := &Config{
+		Path:        path,
+		Root:        resolveDir(filepath.Dir(path), raw.Root),
+		Port:        port,
+		PortAuto:    raw.Port == 0,
+		Shell:       cmp.Or(raw.Shell, DefaultShell),
+		Env:         raw.Env,
+		Restore:     orTrue(raw.Restore),
+		Notify:      orTrue(raw.Notify),
+		Editor:      strings.TrimSpace(raw.Editor),
+		Terminal:    strings.TrimSpace(raw.Terminal),
+		StopTimeout: durationOr(raw.StopTimeout, DefaultStopTimeout),
+		DockerStart: strings.TrimSpace(raw.DockerStart),
+		Share:       raw.Share,
+		OwnEnv:      !orTrue(raw.LoginEnv),
 	}
-
-	// Keep servers in file order: map iteration order is random.
-	var order []string
-	seen := map[string]bool{}
-	for _, k := range meta.Keys() {
-		if len(k) >= 2 && k[0] == "servers" && !seen[k[1]] {
-			seen[k[1]] = true
-			order = append(order, k[1])
-		}
+	for _, p := range raw.Path {
+		cfg.PathPrepend = append(cfg.PathPrepend, paths.ExpandHome(p))
+	}
+	if keys := unknownKeys(meta); len(keys) > 0 {
+		cfg.Warnings = append(cfg.Warnings, "unknown keys ignored: "+strings.Join(keys, ", "))
 	}
 
 	explicit := map[int]string{}
-	for _, name := range order {
+	for _, name := range serverNames(meta) {
 		if name == app.ID {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: name is reserved for the dashboard; rename this server to use its alias", name))
 		} else if err := ValidName(name); err != nil {
@@ -493,114 +464,162 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 			return nil, fmt.Errorf("%s: [servers.%s]: cmd is required", path, name)
 		}
 		s := Server{
-			Name:      name,
-			DirRaw:    r.Dir,
-			Cmd:       r.Cmd,
-			Group:     r.Group,
-			DependsOn: r.DependsOn,
-			Projects:  r.Projects,
-			Env:       r.Env,
-			Restart:   r.Restart,
-			Health:    r.Health,
-			Open:      r.Open,
-			Wrap:      strings.TrimSpace(r.Wrap),
-			Stop:      cfg.StopTimeout,
-			Enabled:   r.Enabled == nil || *r.Enabled,
-			LAN:       r.LAN,
-			OnCrash:   orGlobal(r.OnCrash, raw.OnCrash),
-			OnUnready: orGlobal(r.OnUnready, raw.OnUnready),
-			OnRecover: orGlobal(r.OnRecover, raw.OnRecover),
-			Oneshot:   r.Oneshot,
+			Name:         name,
+			DirRaw:       r.Dir,
+			Cmd:          r.Cmd,
+			Group:        r.Group,
+			DependsOn:    r.DependsOn,
+			Projects:     r.Projects,
+			Env:          r.Env,
+			Restart:      r.Restart,
+			Health:       r.Health,
+			Open:         r.Open,
+			Wrap:         strings.TrimSpace(r.Wrap),
+			Dir:          resolveDir(cfg.Root, r.Dir),
+			IconRaw:      r.Icon,
+			Stop:         durationOr(r.StopTimeout, cfg.StopTimeout),
+			UnreadyAfter: unreadyAfter,
+			MemoryLimit:  memLimit,
+			Umask:        umask,
+			Enabled:      orTrue(r.Enabled),
+			LAN:          r.LAN,
+			OnCrash:      orGlobal(r.OnCrash, raw.OnCrash),
+			OnUnready:    orGlobal(r.OnUnready, raw.OnUnready),
+			OnRecover:    orGlobal(r.OnRecover, raw.OnRecover),
+			Oneshot:      r.Oneshot,
 		}
-		if s.UnreadyAfter, err = positive("unready_after", r.UnreadyAft, unreadyAfter); err != nil {
-			return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
-		}
-		if s.MemoryLimit, err = memoryLimit(r.MemoryLimit, memLimit); err != nil {
-			return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
+		if err := s.applySettings(path, r); err != nil {
+			return nil, err
 		}
 		if r.MemoryLimit != nil && s.MemoryLimit.Bytes > 0 && IsComposeCommand(s.Cmd) {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: memory_limit covers only the compose command's own processes, not its containers; set memory limits in the compose file", name))
 		}
-		s.Umask = umask
-		if r.Umask != nil {
-			if s.Umask, err = checkUmask(*r.Umask); err != nil {
-				return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
-			}
-		}
-		if strings.TrimSpace(r.Schedule) != "" {
-			if s.Schedule, err = ParseSchedule(r.Schedule); err != nil {
-				return nil, fmt.Errorf("%s: [servers.%s]: schedule %q: %w", path, name, r.Schedule, err)
-			}
-		}
-		if s.Watch, err = ParseWatch(r.Watch); err != nil {
-			return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
-		}
-		if r.ReadyLog != "" {
-			if _, err := regexp.Compile(r.ReadyLog); err != nil {
-				return nil, fmt.Errorf("%s: [servers.%s]: ready_log: %w", path, name, err)
-			}
-			s.ReadyLog = r.ReadyLog
-		}
-		if s.ReadyAfter, err = nonNegative("ready_after", r.ReadyAfter, 0); err != nil {
-			return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
-		}
-		projects := map[string]bool{}
-		for _, project := range s.Projects {
-			if !projectRe.MatchString(project) || projects[project] {
-				return nil, fmt.Errorf("%s: [servers.%s]: projects must contain unique compose project names (lowercase letters, digits, dashes and underscores)", path, name)
-			}
-			projects[project] = true
-		}
-		s.Dir = paths.ExpandHome(r.Dir)
-		if s.Dir == "" {
-			s.Dir = cfg.Root
-		} else if !filepath.IsAbs(s.Dir) {
-			s.Dir = filepath.Join(cfg.Root, s.Dir)
-		}
-		s.IconRaw = r.Icon
-		if r.Icon != "" {
-			s.Icon = paths.ExpandHome(r.Icon)
-			if !filepath.IsAbs(s.Icon) {
-				s.Icon = filepath.Join(s.Dir, s.Icon)
-			}
-		}
-		if r.StopTimeout != nil {
-			s.Stop = r.StopTimeout.Duration
-		}
-		switch s.Restart {
-		case "":
-			s.Restart = DefaultRestart(r.Oneshot)
-		case RestartNo, RestartOnFailure, RestartAlways:
-		default:
-			return nil, fmt.Errorf("%s: [servers.%s]: restart must be no, on-failure or always", path, name)
-		}
-		if err := checkOneshot(r, s); err != nil {
-			return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
-		}
-		s.spec = writtenSpec(name, r, s.Restart)
-		if r.Port != nil {
-			s.Port = *r.Port
-			if s.Port < 0 || s.Port > 65535 {
-				return nil, fmt.Errorf("%s: [servers.%s]: port %d out of range", path, name, s.Port)
-			}
-			if s.Port > 0 {
-				if other, dup := explicit[s.Port]; dup {
-					cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("port %d is used by both %s and %s", s.Port, other, name))
-				}
-				explicit[s.Port] = name
-				if Reserved[s.Port] {
-					cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: port %d is reserved by the OS or blocked by browsers", name, s.Port))
-				}
-				if s.Port == cfg.Port {
-					return nil, fmt.Errorf("%s: [servers.%s]: port %d is the daemon's own port", path, name, s.Port)
-				}
-			}
-		} else {
-			s.PortAuto = !s.Oneshot
+		if err := cfg.registerPort(&s, r.Port, explicit); err != nil {
+			return nil, err
 		}
 		cfg.Servers = append(cfg.Servers, s)
 	}
 
+	cfg.assignPorts(explicit, avoid)
+	if err := checkDeps(cfg); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func unknownKeys(meta toml.MetaData) []string {
+	var keys []string
+	for _, k := range meta.Undecoded() {
+		if len(k) >= 3 && k[0] == "servers" && k[2] == "env" {
+			continue // env maps are free-form
+		}
+		keys = append(keys, k.String())
+	}
+	return keys
+}
+
+// Keep servers in file order: map iteration order is random.
+func serverNames(meta toml.MetaData) []string {
+	var order []string
+	seen := map[string]bool{}
+	for _, k := range meta.Keys() {
+		if len(k) >= 2 && k[0] == "servers" && !seen[k[1]] {
+			seen[k[1]] = true
+			order = append(order, k[1])
+		}
+	}
+	return order
+}
+
+// applySettings validates the server's options and replaces inherited values
+// only where the server specifies its own.
+func (s *Server) applySettings(path string, r rawServer) error {
+	invalid := func(err error) error { return fmt.Errorf("%s: [servers.%s]: %w", path, s.Name, err) }
+	var err error
+	if s.UnreadyAfter, err = checkUnreadyAfter(r.UnreadyAft, s.UnreadyAfter); err != nil {
+		return invalid(err)
+	}
+	if s.MemoryLimit, err = memoryLimit(r.MemoryLimit, s.MemoryLimit); err != nil {
+		return invalid(err)
+	}
+	if r.Umask != nil {
+		if s.Umask, err = checkUmask(*r.Umask); err != nil {
+			return invalid(err)
+		}
+	}
+	if strings.TrimSpace(r.Schedule) != "" {
+		if s.Schedule, err = ParseSchedule(r.Schedule); err != nil {
+			return fmt.Errorf("%s: [servers.%s]: schedule %q: %w", path, s.Name, r.Schedule, err)
+		}
+	}
+	if s.Watch, err = ParseWatch(r.Watch); err != nil {
+		return invalid(err)
+	}
+	if r.ReadyLog != "" {
+		if _, err := regexp.Compile(r.ReadyLog); err != nil {
+			return fmt.Errorf("%s: [servers.%s]: ready_log: %w", path, s.Name, err)
+		}
+		s.ReadyLog = r.ReadyLog
+	}
+	s.ReadyAfter = durationOr(r.ReadyAfter, 0)
+	if s.ReadyAfter < 0 {
+		return invalid(errors.New("ready_after must not be negative"))
+	}
+	projects := map[string]bool{}
+	for _, project := range s.Projects {
+		if !projectRe.MatchString(project) || projects[project] {
+			return fmt.Errorf("%s: [servers.%s]: projects must contain unique compose project names (lowercase letters, digits, dashes and underscores)", path, s.Name)
+		}
+		projects[project] = true
+	}
+	if r.Icon != "" {
+		s.Icon = paths.ExpandHome(r.Icon)
+		if !filepath.IsAbs(s.Icon) {
+			s.Icon = filepath.Join(s.Dir, s.Icon)
+		}
+	}
+	switch s.Restart {
+	case "":
+		s.Restart = DefaultRestart(r.Oneshot)
+	case RestartNo, RestartOnFailure, RestartAlways:
+	default:
+		return fmt.Errorf("%s: [servers.%s]: restart must be no, on-failure or always", path, s.Name)
+	}
+	if err := checkOneshot(r, *s); err != nil {
+		return invalid(err)
+	}
+	s.spec = writtenSpec(s.Name, r, s.Restart)
+	return nil
+}
+
+// registerPort checks explicit ports in file order. A missing port requests
+// automatic assignment for a server, while an explicit zero disables it.
+func (cfg *Config) registerPort(s *Server, port *int, explicit map[int]string) error {
+	if port == nil {
+		s.PortAuto = !s.Oneshot
+		return nil
+	}
+	s.Port = *port
+	if s.Port == 0 {
+		return nil
+	}
+	if s.Port < 0 || s.Port > 65535 {
+		return fmt.Errorf("%s: [servers.%s]: port %d out of range", cfg.Path, s.Name, s.Port)
+	}
+	if s.Port == cfg.Port {
+		return fmt.Errorf("%s: [servers.%s]: port %d is the daemon's own port", cfg.Path, s.Name, s.Port)
+	}
+	if other, dup := explicit[s.Port]; dup {
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("port %d is used by both %s and %s", s.Port, other, s.Name))
+	}
+	explicit[s.Port] = s.Name
+	if Reserved[s.Port] {
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: port %d is reserved by the OS or blocked by browsers", s.Name, s.Port))
+	}
+	return nil
+}
+
+func (cfg *Config) assignPorts(explicit map[int]string, avoid func(int) bool) {
 	// Automatic ports: lowest free port from AutoPortBase, in file order.
 	next := AutoPortBase
 	for i := range cfg.Servers {
@@ -611,14 +630,28 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 			next++
 		}
 		cfg.Servers[i].Port = next
-		explicit[next] = cfg.Servers[i].Name
 		next++
 	}
+}
 
-	if err := checkDeps(cfg); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+func resolveDir(base, dir string) string {
+	dir = paths.ExpandHome(dir)
+	if dir == "" {
+		return base
 	}
-	return cfg, nil
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(base, dir)
+}
+
+func orTrue(b *bool) bool { return b == nil || *b }
+
+func durationOr(d *Duration, def time.Duration) time.Duration {
+	if d == nil {
+		return def
+	}
+	return d.Duration
 }
 
 // checkOneshot refuses settings a task (oneshot = true) cannot use: it has
@@ -651,24 +684,12 @@ func orGlobal(own *string, global string) string {
 	return strings.TrimSpace(global)
 }
 
-// nonNegative returns a duration setting, def when it is not set.
-func nonNegative(key string, d *Duration, def time.Duration) (time.Duration, error) {
-	if d == nil {
-		return def, nil
+func checkUnreadyAfter(d *Duration, def time.Duration) (time.Duration, error) {
+	v := durationOr(d, def)
+	if v <= 0 {
+		return 0, errors.New("unready_after must be positive")
 	}
-	if d.Duration < 0 {
-		return 0, fmt.Errorf("%s must not be negative", key)
-	}
-	return d.Duration, nil
-}
-
-// positive returns a duration setting that must be above zero, def when it
-// is not set.
-func positive(key string, d *Duration, def time.Duration) (time.Duration, error) {
-	if d != nil && d.Duration <= 0 {
-		return 0, fmt.Errorf("%s must be positive", key)
-	}
-	return nonNegative(key, d, def)
+	return v, nil
 }
 
 // checkUmask accepts "" or three or four octal digits, such as "0007".

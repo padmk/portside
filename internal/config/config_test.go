@@ -138,6 +138,56 @@ port = 0
 	}
 }
 
+func TestParseRelativePaths(t *testing.T) {
+	cfg, err := Parse("/cfg/app.toml", []byte(`root = "../work"
+[servers.web]
+cmd = "run"
+dir = "frontend"
+icon = "web.svg"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ok := cfg.Server("web")
+	if !ok || cfg.Root != "/work" || s.Dir != "/work/frontend" || s.Icon != "/work/frontend/web.svg" {
+		t.Fatalf("root %q, dir %q, icon %q", cfg.Root, s.Dir, s.Icon)
+	}
+}
+
+func TestParsePortWarningsInFileOrder(t *testing.T) {
+	cfg, err := Parse("app.toml", []byte(`[servers.web]
+cmd = "run"
+port = 5000
+[servers.api]
+cmd = "run"
+port = 5000
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"web: port 5000 is reserved by the OS or blocked by browsers",
+		"port 5000 is used by both web and api",
+		"api: port 5000 is reserved by the OS or blocked by browsers",
+	}
+	if !slices.Equal(cfg.Warnings, want) {
+		t.Fatalf("warnings = %q, want %q", cfg.Warnings, want)
+	}
+}
+
+func TestParseFirstServerError(t *testing.T) {
+	_, err := Parse("app.toml", []byte(`[servers.web]
+cmd = "run"
+ready_after = "-1s"
+port = 70000
+[servers.api]
+cmd = ""
+`))
+	if want := "app.toml: [servers.web]: ready_after must not be negative"; err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
 func TestParseRejectsInvalid(t *testing.T) {
 	cases := map[string]string{
 		"missing cmd":      "[servers.a]\ndir = \"x\"\n",
