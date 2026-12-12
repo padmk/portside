@@ -31,7 +31,6 @@ type Settings struct {
 	OnUnready    string            `json:"onUnready"`
 	OnRecover    string            `json:"onRecover"`
 	UnreadyAfter string            `json:"unreadyAfter"`
-	RetryAfter   string            `json:"retryAfter"`
 	MemoryLimit  string            `json:"memoryLimit"`
 	LoginEnv     bool              `json:"loginEnv"`
 	Umask        string            `json:"umask"`
@@ -40,7 +39,7 @@ type Settings struct {
 // settingsOrder lists the keys of Settings in the file's spelling.
 var settingsOrder = []string{
 	"root", "port", "path", "env", "restore", "notify", "stop_timeout", "shell", "docker_start",
-	"on_crash", "on_unready", "on_recover", "unready_after", "retry_after", "memory_limit",
+	"on_crash", "on_unready", "on_recover", "unready_after", "memory_limit",
 	"login_env", "umask",
 }
 
@@ -64,8 +63,8 @@ func settingsOf(raw rawConfig) Settings {
 		Root: raw.Root, Port: raw.Port, Path: raw.Path, Env: raw.Env, Restore: orTrue(raw.Restore), Notify: orTrue(raw.Notify),
 		StopTimeout: durationText(raw.StopTimeout), Shell: raw.Shell, DockerStart: raw.DockerStart,
 		OnCrash: raw.OnCrash, OnUnready: raw.OnUnready, OnRecover: raw.OnRecover,
-		UnreadyAfter: durationText(raw.UnreadyAft), RetryAfter: durationText(raw.RetryAfter),
-		LoginEnv: orTrue(raw.LoginEnv), Umask: raw.Umask,
+		UnreadyAfter: durationText(raw.UnreadyAft),
+		LoginEnv:     orTrue(raw.LoginEnv), Umask: raw.Umask,
 	}
 	if raw.MemoryLimit != nil {
 		s.MemoryLimit = *raw.MemoryLimit
@@ -120,7 +119,6 @@ func settingLiterals(s, def Settings) map[string]string {
 	str("on_unready", s.OnUnready, def.OnUnready)
 	str("on_recover", s.OnRecover, def.OnRecover)
 	str("unready_after", s.UnreadyAfter, def.UnreadyAfter)
-	str("retry_after", s.RetryAfter, def.RetryAfter)
 	str("memory_limit", s.MemoryLimit, def.MemoryLimit)
 	flag("login_env", s.LoginEnv, def.LoginEnv)
 	str("umask", s.Umask, def.Umask)

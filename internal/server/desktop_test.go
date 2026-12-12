@@ -29,7 +29,7 @@ func TestOpenLogsRefusesPaths(t *testing.T) {
 
 	state := t.TempDir()
 	sup := supervisor.New(&config.Config{Servers: []config.Server{{Name: "web"}}}, state)
-	defer sup.Shutdown()
+	defer sup.Shutdown(nil)
 	srv := &Server{sup: sup, opt: Options{StateDir: state}}
 	open := func(name string) int {
 		body, _ := json.Marshal(openBody{Target: "logs", Name: name})

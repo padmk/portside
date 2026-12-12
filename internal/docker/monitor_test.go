@@ -316,3 +316,27 @@ func TestBuildMergesPortBindings(t *testing.T) {
 		t.Errorf("ports = %+v, want %+v", got, want)
 	}
 }
+
+// An upgrade in place is refused, naming the container, while a compose
+// job runs; once held, no job begins until the hold is released.
+func TestHoldJobsForAnUpgrade(t *testing.T) {
+	m := NewMonitor(fakeHost{}, time.Second, func() string { return "" })
+	m.jobs["demo-db-1"] = &Job{running: true, done: make(chan struct{})}
+	if _, err := m.HoldJobs(); err == nil || !strings.Contains(err.Error(), "a compose job runs for demo-db-1") {
+		t.Fatalf("hold during a job: %v", err)
+	}
+	m.jobs["demo-db-1"].running = false
+	release, err := m.HoldJobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.HoldJobs(); err == nil || err.Error() != errUpgrading {
+		t.Fatalf("a second hold: %v", err)
+	}
+	release()
+	release, err = m.HoldJobs()
+	if err != nil {
+		t.Fatalf("hold after the release: %v", err)
+	}
+	release()
+}

@@ -2,7 +2,7 @@ package supervisor
 
 import (
 	"cmp"
-	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -38,7 +38,7 @@ func (s *Supervisor) RestartTogether(names []string, opt StartOptions) []error {
 	stops := make([]restartStop, len(unique))
 	var wg sync.WaitGroup
 	for i, n := range unique {
-		wg.Go(func() { stops[i], errs[i] = s.stop(n, true) })
+		wg.Go(func() { stops[i], _, errs[i] = s.stop(n, true, 0) })
 	}
 	wg.Wait()
 	// The stops settle tasks after a request time taken before them, which
@@ -65,9 +65,9 @@ func (s *Supervisor) RestartTogether(names []string, opt StartOptions) []error {
 func (s *Supervisor) startRestart(st restartStop, opt StartOptions) error {
 	p := st.p
 	s.mu.Lock()
-	if s.closing {
+	if s.startsRefusedLocked() {
 		s.mu.Unlock()
-		return errors.New("the daemon is shutting down")
+		return errShuttingDown
 	}
 	if p.startSeq != st.seq || p.removed || s.procs[p.cfg.Name] != p {
 		s.mu.Unlock()
@@ -86,7 +86,7 @@ func (s *Supervisor) startRestart(st restartStop, opt StartOptions) error {
 		s.mu.Unlock()
 		return nil
 	}
-	deps := s.depsLocked(p)
+	deps := s.depsLocked(p, opt)
 	s.mu.Unlock()
 	return s.launch(p, deps, opt, st.seq)
 }
@@ -95,18 +95,19 @@ func (s *Supervisor) startRestart(st restartStop, opt StartOptions) error {
 // after a crash that continues its round of restarts. A start or stop
 // meanwhile cancels it.
 func (s *Supervisor) scheduleRestartLocked(p *proc, now, at time.Time) {
-	s.transitionLocked(p, evPending{kind: pendingRestart, now: now, at: at})
+	s.transitionLocked(p, evPending{now: now, at: at})
 }
 
-// pendingNoteLocked ends p's note with when its pending restart at the time
-// at happens, and returns how long that is from now.
+// pendingNoteLocked ends p's note with which restart of its round is
+// pending and when it happens at the time at, as in ", restart 2 of 5 in
+// 4s", and returns how long that is from now.
 func pendingNoteLocked(p *proc, now, at time.Time) time.Duration {
 	left := max(at.Sub(now), 0)
 	if left > time.Second {
 		left = left.Round(time.Second)
 	}
 	p.note, _, _ = strings.Cut(p.note, restartingNote)
-	p.note += restartingNote + left.String()
+	p.note += fmt.Sprintf("%s %d of %d in %s", restartingNote, max(p.retries, 1), maxRetries, left)
 	return left
 }
 
@@ -130,42 +131,12 @@ func (s *Supervisor) afterLocked(d time.Duration, f func() func()) {
 	})
 }
 
-// retryLocked starts p again after its retry_after, with a fresh round of
-// automatic restarts, when it is down for good although its restart policy
-// would keep it running; it reports whether a retry is due. A start or stop
-// meanwhile cancels it.
-func (s *Supervisor) retryLocked(p *proc) bool {
-	// During an upgrade in place the retry waits for it to end (afterLocked):
-	// a failed upgrade must keep it.
-	if !p.cfg.RetriesAfterGivingUp() || p.removed || (s.closing && !s.handoff) {
-		return false
-	}
-	now := s.now()
-	s.scheduleRetryLocked(p, now, now.Add(p.cfg.RetryAfter))
-	return true
-}
-
-// scheduleRetryLocked starts p again at the time at, with a fresh round of
-// automatic restarts. A start or stop meanwhile cancels it, and so does a
-// config that no longer asks for retries.
-func (s *Supervisor) scheduleRetryLocked(p *proc, now, at time.Time) {
-	s.transitionLocked(p, evPending{kind: pendingRetry, now: now, at: at})
-}
-
-// pendingStart is an automatic start of a server that is down: a restart
-// after a crash, which continues its round of restarts, or a retry after
-// retry_after, which begins a new round.
+// pendingStart is an automatic restart of a server that is down after a
+// crash, which continues its round of restarts.
 type pendingStart struct {
-	kind pendingKind
-	at   time.Time
+	at time.Time
 }
 
-type pendingKind int
-
-const (
-	pendingRestart pendingKind = iota + 1
-	pendingRetry
-)
-
-// restartingNote starts the part of a note that announces an automatic restart.
-const restartingNote = ", restarting in "
+// restartingNote starts the part of a note that announces an automatic
+// restart; it also finds the ", restarting in" of older daemons.
+const restartingNote = ", restart"

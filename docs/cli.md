@@ -16,13 +16,14 @@ portside check [name|group]... [--json]  exit 0 when every server that should ru
                                          one named) is ready, 1 when one is not, 2 when the
                                          daemon cannot tell
 portside up <name|group>... | --all      start, dependencies first; --wait waits until each
-                                         is ready and prints its URL (done for a task),
-                                         --takeover stops a foreign process holding the port
+                                         is ready and prints its URL (done for a task); a
+                                         port another process holds blocks the server, and the
+                                         error names that process and how to free the port
 portside down <name|group>... | --all    stop gracefully; removes temporary servers
-portside restart <name|group>...         restart; --wait and --takeover as for up
+portside restart <name|group>...         restart; --wait as for up
 portside ensure <name> [--json]          start if needed, wait until ready, print the URL
                                          (a task runs again and must exit with code 0);
-                                         --timeout 90s, --takeover as for up,
+                                         --timeout 90s,
                                          --dir <checkout> runs it from another git worktree
 portside logs <name> [-n 200] [-f]       print or follow a server's or container's output;
                                          characters that reorder or hide text show as �,
@@ -60,10 +61,9 @@ portside config [path|edit|check]        print the config's path (default), open
 portside daemon                          run the daemon in the foreground
 portside daemon start|stop|status        start it in the background, stop it and its
                                          servers, or show whether it runs (exit 3 if not)
-portside daemon restart [--in-place] [--allow-downgrade]
-                                         upgrade in place, else stop and start;
-                                         --in-place fails instead of restarting the servers,
-                                         --allow-downgrade replaces a newer daemon
+portside daemon restart [--in-place]   upgrade in place, else stop and start;
+                                         --in-place fails instead of restarting the servers;
+                                         a newer daemon is refused (no downgrades)
 portside daemon info [--no-start]        JSON for the macOS app; with --no-start exit 3
                                          when no daemon runs; exit 4 when none runs and
                                          the config does not load (a running daemon keeps

@@ -77,14 +77,14 @@ unready_after = "2s"
 on_unready = 'echo "\$PORTSIDE_EVENT" >> $work/events'
 on_recover = 'echo "\$PORTSIDE_EVENT \$PORTSIDE_RECOVERED_FROM" >> $work/events'
 
-# Its start fails (no directory), so retry_after starts it again.
-[servers.retrying]
+# Its start fails (no directory) before a process runs, so it is
+# reported once and never restarted.
+[servers.unstartable]
 cmd = "true"
 dir = "$work/missing"
 port = 0
 restart = "on-failure"
-retry_after = "3s"
-on_crash = 'echo "\$PORTSIDE_TRIGGER \$PORTSIDE_STREAK" >> $work/retries'
+on_crash = 'echo "\$PORTSIDE_TRIGGER \$PORTSIDE_STREAK" >> $work/unstartable'
 EOF
 
 step "service install"
@@ -116,13 +116,15 @@ step "daemon logs from the journal"
 portside daemon logs -n 50 > "$work/logs"
 grep -q "on_crash for failing ran" "$work/logs" || { cat "$work/logs"; fail "daemon logs does not show the journal"; }
 
-step "on_unready, on_recover and retry_after"
-portside up flaky retrying > /dev/null 2>&1 || true
+step "on_unready, on_recover and a start that fails before its process runs"
+portside up flaky unstartable > /dev/null 2>&1 || true
 wait_for 30 grep -q "^recovered unready$" "$work/events" || fail "on_unready and on_recover for flaky: $(cat "$work/events" 2>/dev/null)"
 [ "$(head -1 "$work/events")" = unready ] && [ "$(wc -l < "$work/events")" = 2 ] || fail "flaky events: $(cat "$work/events")"
-wait_for 20 grep -q "^retry 2$" "$work/retries" || fail "retry_after for retrying: $(cat "$work/retries" 2>/dev/null)"
-[ "$(head -1 "$work/retries")" = "start 1" ] || fail "first report for retrying: $(cat "$work/retries")"
-portside down flaky retrying > /dev/null
+wait_for 20 grep -q "^start 1$" "$work/unstartable" || fail "on_crash for unstartable: $(cat "$work/unstartable" 2>/dev/null)"
+sleep 5
+[ "$(wc -l < "$work/unstartable")" = 1 ] || fail "unstartable was started again: $(cat "$work/unstartable")"
+[ "$(field unstartable status)" = crashed ] || fail "unstartable is $(field unstartable status)"
+portside down flaky unstartable > /dev/null
 
 step "in-place upgrade, with a server still waiting for its ready_log line"
 portside up slow > /dev/null

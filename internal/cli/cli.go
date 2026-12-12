@@ -146,10 +146,10 @@ func init() {
 	commands = []*command{
 		{names: []string{"status", "ls", "ps", "st"}, section: "Servers", usage: "status [--json]", summary: "List servers with state, port and usage", run: cmdStatus, remote: true},
 		{names: []string{"check"}, section: "Servers", usage: "check [name|group]... [--json]", summary: "Exit 0 when every server that should run (or each one named) is ready, 1 when one is not, 2 when the daemon cannot tell", run: cmdCheck},
-		{names: []string{"up", "start"}, section: "Servers", usage: "up <name|group>... | --all [--wait] [--takeover]", summary: "Start servers (dependencies first)", run: cmdUp, remote: true},
+		{names: []string{"up", "start"}, section: "Servers", usage: "up <name|group>... | --all [--wait]", summary: "Start servers (dependencies first)", run: cmdUp, remote: true},
 		{names: []string{"down", "stop"}, section: "Servers", usage: "down <name|group>... | --all", summary: "Stop servers gracefully (removes temporary ones)", run: cmdDown, remote: true},
-		{names: []string{"restart"}, section: "Servers", usage: "restart <name|group>... [--wait] [--takeover]", summary: "Restart servers", run: cmdRestart, remote: true},
-		{names: []string{"ensure"}, section: "Servers", usage: "ensure <name> [--dir <checkout>] [--timeout 90s] [--takeover] [--json]", summary: "Start if needed, wait until ready, print the URL; --dir runs it from another worktree", run: cmdEnsure, remote: true},
+		{names: []string{"restart"}, section: "Servers", usage: "restart <name|group>... [--wait]", summary: "Restart servers", run: cmdRestart, remote: true},
+		{names: []string{"ensure"}, section: "Servers", usage: "ensure <name> [--dir <checkout>] [--timeout 90s] [--json]", summary: "Start if needed, wait until ready, print the URL; --dir runs it from another worktree", run: cmdEnsure, remote: true},
 		{names: []string{"logs", "log"}, section: "Servers", usage: "logs <name> [-n 200] [-f] [--raw] [--grep <regexp> [-C N]] [-t] [--since 10m]", summary: "Print, search or follow a server's or container's output", run: cmdLogs, remote: true},
 		{names: []string{"attach", "a"}, section: "Servers", usage: "attach <name>", summary: "Interactive terminal of a server (Ctrl-] detaches)", run: cmdAttach, remote: true},
 		{names: []string{"open"}, section: "Servers", usage: "open [name] [--alias] [--print]", summary: "Open the dashboard or a server in the browser", run: cmdOpen},
@@ -171,7 +171,7 @@ func init() {
 		{names: []string{"init"}, section: "Configuration", usage: "init", summary: "Create the config file", run: cmdInit},
 		{names: []string{"config"}, section: "Configuration", usage: "config [path|edit|check]", summary: "Show, edit or validate the config", run: cmdConfig},
 
-		{names: []string{"daemon"}, section: "Daemon", usage: "daemon [start|stop|restart [--in-place] [--allow-downgrade]|status|info [--no-start]|logs [-n 100] [-f]]", summary: "Run the daemon in the foreground, or control it", run: cmdDaemon},
+		{names: []string{"daemon"}, section: "Daemon", usage: "daemon [start|stop|restart [--in-place]|status|info [--no-start]|logs [-n 100] [-f]]", summary: "Run the daemon in the foreground, or control it", run: cmdDaemon},
 		{names: []string{"service"}, section: "Daemon", usage: "service install|uninstall|status", summary: "Start the daemon at login (launchd / systemd)", run: cmdService},
 		{names: []string{"share"}, section: "Daemon", usage: "share [on|off|code|devices|revoke <device>]", summary: "Let your paired devices on Tailscale connect to this computer", run: cmdShare},
 		{names: []string{"mcp"}, section: "Daemon", usage: "mcp [--mode read-only|start|full] [--dir <path>]...", summary: "MCP server on stdio for coding agents; --mode limits what the tools change (--read-only for read-only), --dir the projects they see", run: cmdMCP},

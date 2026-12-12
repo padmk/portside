@@ -173,7 +173,7 @@ func lifecycleSupervisor(t *testing.T, script, restart string) *Supervisor {
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{Name: "web", Cmd: script, Dir: t.TempDir(), Enabled: true, Restart: restart, Stop: time.Second}}}
 	s := New(cfg, t.TempDir())
 	s.env.env, s.env.fetched = os.Environ(), time.Now()
-	t.Cleanup(s.Shutdown)
+	t.Cleanup(func() { s.Shutdown(nil) })
 	return s
 }
 
@@ -302,10 +302,10 @@ func TestRecoverCrashStateAndLogs(t *testing.T) {
 	if err := s.WaitReady(context.Background(), "web", time.Time{}, 5*time.Second); err == nil {
 		t.Fatal("expected crash")
 	}
-	s.Shutdown()
+	s.Shutdown(nil)
 	recovered := New(s.cfg, filepath.Dir(s.state))
 	recovered.env.env, recovered.env.fetched = os.Environ(), time.Now()
-	t.Cleanup(recovered.Shutdown)
+	t.Cleanup(func() { recovered.Shutdown(nil) })
 	recovered.Recover(true)
 	v := recovered.Snapshot(19000)[0]
 	if v.Status != Crashed || v.ExitCode == nil || *v.ExitCode != 9 || v.ExitedAt == nil {
@@ -317,30 +317,47 @@ func TestRecoverCrashStateAndLogs(t *testing.T) {
 	}
 }
 
-func TestRenamePreservesLiveProcess(t *testing.T) {
-	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
+// The name is the identity: a config that renames a running server stops
+// it under its old name, its whole process group gone once Apply returns,
+// and adds the new name stopped, with a log of its own; it starts on
+// request.
+func TestRenameStopsTheOldAndAddsTheNew(t *testing.T) {
+	s := lifecycleSupervisor(t, "sleep 60 & sleep 60", config.RestartNo)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	before := s.Snapshot(19000)[0]
+	waitStatus(t, s, "web", Running)
+	pgid := viewOf(s, "web").PID
+	logs, _ := s.Logs("web")
 	cfg := *s.cfg
 	cfg.Servers = append([]config.Server(nil), cfg.Servers...)
 	cfg.Servers[0].Name = "renamed"
-	logs, _ := s.Logs("web")
-	s.ApplyRenamed(&cfg, "web", "renamed")
-	after := s.Snapshot(19000)[0]
-	if after.Name != "renamed" || after.PID != before.PID || !after.Wanted {
-		t.Fatalf("lost process: %+v", after)
+	s.Apply(&cfg)
+	if syscall.Kill(-pgid, 0) == nil {
+		t.Fatal("the old server's group outlived the rename")
 	}
-	if next, _ := s.Logs("renamed"); next != logs {
-		t.Fatal("log buffer replaced")
+	if v := viewOf(s, "renamed"); v.Status != Stopped || v.Wanted || v.PID != 0 {
+		t.Fatalf("renamed = %+v", v)
 	}
-	if err := s.Stop("renamed"); err != nil {
+	if next, _ := s.Logs("renamed"); next == logs {
+		t.Fatal("the new name took over the old log")
+	}
+	waitGone(t, s, "web")
+	if err := s.Start("renamed", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if s.Snapshot(19000)[0].Status != Stopped {
-		t.Fatal("renamed exit not tracked")
+	waitStatus(t, s, "renamed", Running)
+}
+
+// waitGone waits until the supervisor no longer knows name.
+func waitGone(t *testing.T, s *Supervisor, name string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, ok := s.Logs(name); !ok {
+			return
+		}
 	}
+	t.Fatalf("%s is still known", name)
 }
 
 func TestEffectiveLaunchSettingsStale(t *testing.T) {
@@ -429,10 +446,9 @@ func TestUsageCheckRefreshesStaleExternalOwner(t *testing.T) {
 	port := h.Listener.Addr().(*net.TCPAddr).Port
 	p := s.procs["web"]
 	p.cfg.Port = port
-	p.external = &ports.Listener{Port: port, PID: os.Getpid(), Command: "cached"}
-	p.externalStart = "stale process identity"
+	p.external = &ports.Listener{Port: port, PID: os.Getpid(), Command: "cached", Start: "stale process identity"}
 	s.check(context.Background(), map[string]int{"web": port}, true)
-	if p.external == nil || p.external.Command == "cached" || p.external.PID != os.Getpid() || p.externalStart == "stale process identity" {
+	if p.external == nil || p.external.Command == "cached" || p.external.PID != os.Getpid() || p.external.Start == "stale process identity" {
 		t.Fatalf("owner not refreshed: %+v", p.external)
 	}
 }
@@ -473,9 +489,9 @@ func TestAdoptHandedOffServer(t *testing.T) {
 	if got := s.Adopt([]Handoff{h}); len(got) != 1 {
 		t.Fatalf("adopted %v", got)
 	}
+	s.Recover(true)
 	waitLog(t, s, "web", "tick 3")
 	waitLog(t, s, "web", "tick 6")
-	s.Recover(true)
 	v := s.Snapshot(19000)[0]
 	if v.PID != pid || v.Status != Running || !v.Wanted {
 		t.Fatalf("after adoption: pid %d status %s wanted %v", v.PID, v.Status, v.Wanted)
@@ -561,7 +577,7 @@ func TestRecoverAfterHandoffKeepsPreviousState(t *testing.T) {
 	}}
 	s := New(cfg, state)
 	s.env.env, s.env.fetched = os.Environ(), time.Now()
-	t.Cleanup(s.Shutdown)
+	t.Cleanup(func() { s.Shutdown(nil) })
 	// The terminal descriptor is not usable, so the handoff fails.
 	h := Handoff{Name: "api", PID: pgid, PIDStart: processStart(pgid), PTY: 1 << 20, Status: Running, Want: true}
 	if got := s.Adopt([]Handoff{h}); len(got) != 0 {

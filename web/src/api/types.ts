@@ -16,6 +16,19 @@ export interface Listener {
   cwd?: string
   /** Local addresses the process listens on at this port, such as `127.0.0.1`, `[::1]` or `*`. */
   addresses?: string[]
+  /** The process's start time as the daemon identifies it; a kill action names the process by it. */
+  start?: string
+}
+
+/** A kill action's request (POST /listeners/kill): the listener the client saw. */
+export interface KillRequest {
+  port: number
+  pid: number
+  start: string
+  /** SIGKILL instead of SIGTERM. */
+  force?: boolean
+  /** A server to start once the port is free. */
+  thenStart?: string
 }
 
 /** Where a listener can be reached from: this computer, Tailscale addresses only, or the network. */
@@ -75,8 +88,6 @@ export interface ServerView {
   tool?: string
   /** A crashed or exited server waits for its automatic restart. */
   restartPending?: boolean
-  /** The pending restart is a retry after `retry_after`, scheduled once the automatic restarts gave up. */
-  retrying?: boolean
   /** A stopping server starts again once its process exits: the stop is a restart's, or a start was asked for meanwhile. */
   startFollows?: boolean
   /** Ports the process tree listens on, when they differ from the configured port. */
@@ -275,7 +286,6 @@ export interface Spec {
   onUnready?: string
   onRecover?: string
   unreadyAfter?: string
-  retryAfter?: string
   umask?: string
   memoryLimit?: string
   comment?: string
@@ -297,7 +307,6 @@ export interface Settings {
   onUnready: string
   onRecover: string
   unreadyAfter: string
-  retryAfter: string
   memoryLimit: string
   loginEnv: boolean
   umask: string

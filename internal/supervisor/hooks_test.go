@@ -270,32 +270,56 @@ func TestUnreadyAndRecoveryReportedOnce(t *testing.T) {
 	}
 }
 
-// retry_after starts a server again once its restarts gave up, with a
-// fresh round of restarts, until a stop.
-func TestRetryAfterGivingUp(t *testing.T) {
+// Both restarting policies share one budget of 5 automatic restarts after
+// a launched process exits (on-failure for a crash, always also for code
+// 0); once it is spent the server is crashed with the reason in its note,
+// reported once, and nothing restarts it later.
+func TestRestartBudget(t *testing.T) {
 	old := restartDelay
 	restartDelay = 10 * time.Millisecond
 	t.Cleanup(func() { restartDelay = old })
+	for _, tc := range []struct{ restart, script string }{
+		{config.RestartOnFailure, "exit 3"},
+		{config.RestartAlways, "exit 0"},
+	} {
+		t.Run(tc.restart, func(t *testing.T) {
+			runs := filepath.Join(t.TempDir(), "runs")
+			s := lifecycleSupervisor(t, "echo run >> "+runs+"; "+tc.script, tc.restart)
+			out := eventHook(t, s, func(p *proc, c string) { p.cfg.OnCrash = c })
+			if err := s.Start("web", StartOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if calls := waitCalls(t, out, 1, 20*time.Second); !slices.Equal(calls, []string{"crashed|start|1|"}) {
+				t.Fatalf("calls = %q", calls)
+			}
+			time.Sleep(500 * time.Millisecond) // nothing restarts it later
+			v := viewOf(s, "web")
+			if v.Status != Crashed || v.RestartPending || v.Wanted || v.Restarts != maxRetries || !strings.Contains(v.Note, "gave up after 5 restarts") {
+				t.Fatalf("view after giving up: %+v", v)
+			}
+			data, _ := os.ReadFile(runs)
+			if n := strings.Count(string(data), "run\n"); n != 1+maxRetries {
+				t.Fatalf("%d runs, want %d", n, 1+maxRetries)
+			}
+		})
+	}
+}
+
+// A run that lasted longer than a minute starts a new round: the restarts
+// used before it no longer count.
+func TestRestartBudgetResetsAfterALongRun(t *testing.T) {
 	s := lifecycleSupervisor(t, "exit 3", config.RestartOnFailure)
-	out := eventHook(t, s, func(p *proc, c string) { p.cfg.OnCrash, p.cfg.RetryAfter = c, 300*time.Millisecond })
-	if err := s.Start("web", StartOptions{}); err != nil {
-		t.Fatal(err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.procs["web"]
+	setPhase(t, p, running{run: &run{}})
+	p.retries = maxRetries
+	if d := s.backoffLocked(p, 30*time.Second); d != 0 {
+		t.Fatalf("a short run after %d restarts: restart in %v", maxRetries, d)
 	}
-	calls := waitCalls(t, out, 2, 20*time.Second)
-	if want := []string{"crashed|start|1|", "crashed|retry|2|"}; !slices.Equal(calls[:2], want) {
-		t.Fatalf("calls = %q, want %q first", calls, want)
-	}
-	if v := s.Snapshot(19000)[0]; !v.RestartPending || !strings.Contains(v.Note, "gave up after 5 restarts, restarting in 300ms") {
-		t.Fatalf("view after giving up: pending %v, note %q", v.RestartPending, v.Note)
-	}
-	if err := s.Stop("web"); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(200 * time.Millisecond)
-	before, _ := os.ReadFile(out)
-	time.Sleep(time.Second)
-	if after, _ := os.ReadFile(out); len(after) != len(before) {
-		t.Fatalf("a stopped server was retried: %q", after)
+	p.retries = maxRetries
+	if d := s.backoffLocked(p, 2*time.Minute); d != restartDelay || p.retries != 1 {
+		t.Fatalf("after a long run: restart in %v as restart %d, want %v as 1", d, p.retries, restartDelay)
 	}
 }
 
@@ -369,36 +393,10 @@ func TestOwnEnvironment(t *testing.T) {
 	}
 }
 
-// A takeover limited to the process a client confirmed leaves a port held
-// by another process alone, with the server blocked as without takeover.
-func TestTakeoverOnlyStopsTheConfirmedProcess(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	port := ln.Addr().(*net.TCPAddr).Port
-	if _, found := ports.Owner(context.Background(), port); !found {
-		t.Skip("no tool here tells which process listens on a port (lsof, ss)")
-	}
-	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
-	s.procs["web"].cfg.Port = port
-	err = s.Start("web", StartOptions{Takeover: true, TakeoverPID: os.Getpid() + 1})
-	if !errors.Is(err, ErrPortBusy) {
-		t.Fatalf("Start = %v, want the port busy", err)
-	}
-	s.mu.Lock()
-	holder := s.procs["web"].external
-	s.mu.Unlock()
-	if holder == nil || holder.PID != os.Getpid() {
-		t.Errorf("web shows %+v as the port's holder", holder)
-	}
-}
-
-// A takeover that fails (here the port's holder is this daemon, which it
-// refuses to end) settles the start as blocked: the server is neither left
+// A start on a port another process holds (here this daemon) ends nothing
+// and settles as blocked, naming the holder: the server is neither left
 // starting nor wanted, and the next start is not ignored as one under way.
-func TestFailedTakeoverSettlesTheStart(t *testing.T) {
+func TestBusyPortSettlesTheStart(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -410,19 +408,19 @@ func TestFailedTakeoverSettlesTheStart(t *testing.T) {
 	}
 	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
 	s.procs["web"].cfg.Port = port
-	if err := s.Start("web", StartOptions{Takeover: true}); err == nil {
-		t.Fatal("a refused takeover started the server")
+	if err := s.Start("web", StartOptions{}); !errors.Is(err, ErrPortBusy) {
+		t.Fatalf("Start = %v, want the port busy", err)
 	}
 	s.mu.Lock()
 	p := s.procs["web"]
 	status, wanted, holder := p.status(), p.wanted(), p.external
 	st := s.stateLocked()
 	s.mu.Unlock()
-	if status != Blocked || wanted || holder == nil || holder.PID != os.Getpid() {
-		t.Fatalf("after the refused takeover: %s, wanted %v, holder %+v", status, wanted, holder)
+	if status != Blocked || wanted || holder == nil || holder.PID != os.Getpid() || holder.Start == "" {
+		t.Fatalf("after the busy start: %s, wanted %v, holder %+v", status, wanted, holder)
 	}
 	if slices.Contains(st.Running, "web") {
-		t.Fatalf("saved Running still contains web after refused takeover: %v", st.Running)
+		t.Fatalf("saved Running still contains web after the busy start: %v", st.Running)
 	}
 	if err := s.Start("web", StartOptions{}); !errors.Is(err, ErrPortBusy) {
 		t.Fatalf("the next start = %v, want the port busy", err)

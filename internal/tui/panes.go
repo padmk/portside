@@ -34,6 +34,6 @@ var paneActions = map[keymap.Scope][]string{
 		"toggle", "restart", "start", "stop", "shell", "open", "copy-url", "recreate", "rebuild", "pull",
 		"start-project", "stop-project", "down-project", "dismiss-job"},
 	// ports.Pane.Do, likewise.
-	keymap.ScopePorts: {"down", "up", "next-page", "prev-page", "top", "bottom", "kill", "takeover", "open", "copy-url",
+	keymap.ScopePorts: {"down", "up", "next-page", "prev-page", "top", "bottom", "kill", "stop-and-start", "open", "copy-url",
 		"open-detail", "filter", "back"},
 }

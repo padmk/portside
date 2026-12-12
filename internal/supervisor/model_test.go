@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +18,7 @@ import (
 )
 
 // The model tests drive servers through random sequences of starts, stops,
-// exits, reaps, the passing of time, upgrades in place, renames and config
+// exits, reaps, the passing of time, upgrades in place and config
 // reloads, on a fake process table and clock (fakesys_test.go), and compare
 // the supervisor after each step with a reference model that knows only
 // what the documentation promises. Deeper runs:
@@ -31,7 +32,7 @@ import (
 type modelPhase int
 
 const (
-	mDown      modelPhase = iota // no process; a restart or retry may be pending
+	mDown      modelPhase = iota // no process; a restart may be pending
 	mPreflight                   // a start waits in its preflight, before the process starts
 	mUp                          // the process runs
 	mHeld                        // the leader exited and was reaped; a member still holds its terminal
@@ -47,14 +48,12 @@ type modelPending int
 const (
 	noPending modelPending = iota
 	restartPending
-	retryPending
 )
 
 // model is the reference: what a user of the server is promised.
 type model struct {
-	task       bool
-	restart    string
-	retryAfter bool
+	task    bool
+	restart string
 
 	phase   modelPhase
 	code    int  // the exit code of a held run
@@ -113,56 +112,32 @@ func (m *model) ended(code int, known, stopped bool) {
 	if m.retries < maxRetries {
 		m.retries++
 		m.pending = restartPending
-		return
-	}
-	if m.retryAfter {
-		m.pending = retryPending
 	}
 }
 
 // tick lets time pass until nothing is due: a held terminal is let go, a
-// pending restart or retry runs.
+// pending restart runs.
 func (m *model) tick() {
 	if m.phase == mHeld {
 		m.ended(m.code, true, false)
 	}
 	if m.phase == mDown && m.pending != noPending {
-		if m.pending == retryPending {
-			m.retries = 0
-		}
 		m.launch()
 	}
 }
 
-// upgrade is an upgrade in place: running servers keep running, a start in
-// its preflight goes on in the new daemon, a run that ended during it has
-// an unknown exit code, pending restarts keep their time.
-func (m *model) upgrade() {
-	switch {
-	case m.phase == mPreflight:
-		m.launch()
-	case m.phase != mHeld:
-	case m.again:
-		m.launch()
-	case m.task:
-		m.phase = mDown // ended during the upgrade: neither done nor a crash
-	case m.restart != config.RestartNo && m.retries < maxRetries:
-		m.retries++
-		m.launch()
-	default:
-		m.phase = mDown
-		if m.retryAfter && m.restart != config.RestartNo {
-			m.pending = retryPending
-		}
-	}
+// refusesUpgrade reports whether the server defers an upgrade in place: a
+// stop under way, a start in its preflight, or the end of what a leader
+// that exited on its own left behind (mHeld: the exec would cut it short).
+// An upgrade otherwise changes nothing in the model: running servers keep
+// running and pending restarts keep their time.
+func (m *model) refusesUpgrade() bool {
+	return m.phase == mStopping || m.phase == mPreflight || m.phase == mHeld
 }
 
-func (m *model) reload(restart string, retryAfter bool) {
-	m.restart, m.retryAfter = restart, retryAfter
+func (m *model) reload(restart string) {
+	m.restart = restart
 	if m.pending == restartPending && restart == config.RestartNo {
-		m.pending = noPending
-	}
-	if m.pending == retryPending && (!retryAfter || restart == config.RestartNo) {
 		m.pending = noPending
 	}
 }
@@ -236,7 +211,7 @@ type harness struct {
 	w        *fakeWorld
 	s        *Supervisor
 	m        model
-	name     string // the server's name, which a rename changes
+	name     string // the server's name
 	dir      string
 	port     int
 	stateDir string
@@ -253,19 +228,11 @@ func (h *harness) config() *config.Config {
 		Name: h.name, Cmd: "fake", Dir: h.dir, Port: h.port, Enabled: true, Oneshot: h.m.task,
 		Restart: h.m.restart, Stop: time.Hour, ReadyAfter: time.Nanosecond,
 	}
-	if h.m.retryAfter {
-		sv.RetryAfter = 30 * time.Second
-	}
 	return &config.Config{Shell: "sh", Servers: []config.Server{sv}}
 }
 
 func (h *harness) newSupervisor(cfg *config.Config) *Supervisor {
-	s := newWithClock(cfg, h.stateDir, h.w.clock)
-	s.sys = &fakeSystem{w: h.w, daemon: h.daemon}
-	s.env.env, s.env.fetched = os.Environ(), time.Now()
-	s.notifier = nil
-	s.SetPortRelease(h.gate.hook(h.daemon))
-	return s
+	return newModelSupervisor(h.w, h.daemon, cfg, h.stateDir, h.gate.hook(h.daemon))
 }
 
 // observed is the supervisor's server in the model's terms.
@@ -277,6 +244,7 @@ type observed struct {
 	launches int
 	live     int // pid of the leader that runs, 0 for none
 	exited   bool
+	ending   bool // the server's process group is being ended
 }
 
 func (h *harness) observe() observed {
@@ -285,6 +253,7 @@ func (h *harness) observe() observed {
 	if p := h.s.procs[h.name]; p != nil {
 		o.status, o.pid, o.want, o.pending = p.status(), p.livePID(), p.wanted(), p.pending() != nil
 	}
+	o.ending = h.s.endingLocked(h.name) != nil
 	h.s.mu.Unlock()
 	h.w.mu.Lock()
 	o.launches = h.w.launches[h.dir]
@@ -327,10 +296,14 @@ func (h *harness) mismatch(o observed) string {
 		if o.pid != 0 || o.live != 0 || up || o.status == Stopping {
 			diffs = append(diffs, "not down")
 		}
+		// The group a run left behind is ended once its members exit.
+		if o.ending {
+			diffs = append(diffs, "its process group still being ended")
+		}
 		if o.pending != (m.pending != noPending) {
 			diffs = append(diffs, fmt.Sprintf("restart pending %v, want %v", o.pending, m.pending != noPending))
 		}
-		// Down, it is wanted only for the restart or retry that is due.
+		// Down, it is wanted only for the restart that is due.
 		if o.want != o.pending {
 			diffs = append(diffs, fmt.Sprintf("wanted %v, restart pending %v", o.want, o.pending))
 		}
@@ -397,23 +370,10 @@ func (h *harness) tick() {
 
 // upgrade replaces the daemon in place, as exec would; it reports false
 // when the supervisor refused the handoff.
-func (h *harness) upgrade(t modelTB) bool {
-	hs, err := h.s.PrepareHandoff()
-	if err != nil {
+func (h *harness) upgrade() bool {
+	hs, ok := handOver(h.s)
+	if !ok {
 		return false
-	}
-	// exec keeps the terminals open in the new image; here the new daemon
-	// gets its own descriptor for each.
-	for i := range hs {
-		fd, err := KeepOnExec(hs[i].pty, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dup, err := syscallDup(fd)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hs[i].PTY = dup
 	}
 	// Starts the old daemon held in their preflight end with it.
 	h.gate.open(true)
@@ -475,9 +435,8 @@ func TestModelLifecycle(t *testing.T) {
 		defer func() { _ = os.RemoveAll(h.dir) }()
 		h.name, h.port = modelServer, freeModelPort(t)
 		h.m = model{
-			task:       rapid.Bool().Draw(t, "task"),
-			restart:    rapid.SampledFrom([]string{config.RestartNo, config.RestartOnFailure, config.RestartAlways}).Draw(t, "restart"),
-			retryAfter: rapid.Bool().Draw(t, "retryAfter"),
+			task:    rapid.Bool().Draw(t, "task"),
+			restart: rapid.SampledFrom([]string{config.RestartNo, config.RestartOnFailure, config.RestartAlways}).Draw(t, "restart"),
 		}
 		h.s = h.newSupervisor(h.config())
 		defer h.cleanup()
@@ -616,36 +575,21 @@ func TestModelLifecycle(t *testing.T) {
 				h.settle(t)
 			},
 			"Upgrade": func(t *rapid.T) {
-				if !h.upgrade(t) {
-					if h.m.phase != mStopping {
-						t.Fatal("PrepareHandoff refused with no stop under way")
+				if !h.upgrade() {
+					if !h.m.refusesUpgrade() {
+						t.Fatalf("PrepareHandoff refused in phase %s", h.m.phase)
 					}
 					h.settle(t)
 					return
 				}
-				if h.m.phase == mStopping {
-					t.Fatal("PrepareHandoff went ahead while a stop was under way")
-				}
-				h.m.upgrade()
-				h.settle(t)
-			},
-			// A rename also while a start waits in its preflight: the start
-			// goes on under the new name.
-			"Rename": func(t *rapid.T) {
-				old := h.name
-				h.name = map[string]string{modelServer: modelServer + "-renamed", modelServer + "-renamed": modelServer}[old]
-				s, cfg, name := h.s, h.config(), h.name
-				if h.gate.isClosed() {
-					h.call(func() { s.ApplyRenamed(cfg, old, name) })
-				} else {
-					s.ApplyRenamed(cfg, old, name)
+				if h.m.refusesUpgrade() {
+					t.Fatalf("PrepareHandoff went ahead in phase %s", h.m.phase)
 				}
 				h.settle(t)
 			},
 			"Reload": func(t *rapid.T) {
 				restart := rapid.SampledFrom([]string{config.RestartNo, config.RestartOnFailure, config.RestartAlways}).Draw(t, "restart")
-				retry := rapid.Bool().Draw(t, "retryAfter")
-				h.m.reload(restart, retry)
+				h.m.reload(restart)
 				h.s.Apply(h.config())
 				h.settle(t)
 			},
@@ -670,10 +614,37 @@ func logSteps(steps map[string]func(*rapid.T)) map[string]func(*rapid.T) {
 // modelChecks makes the default run short enough for every go test; the
 // flags still choose deeper runs.
 func modelChecks() {
+	if !modelFlags()["rapid.checks"] {
+		_ = flag.Set("rapid.checks", "20")
+	}
+}
+
+// modelFlags are the flags the command line sets, read before any model
+// test sets its defaults.
+var modelFlags = sync.OnceValue(func() map[string]bool {
 	set := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	if !set["rapid.checks"] {
-		_ = flag.Set("rapid.checks", "20")
+	return set
+})
+
+// modelRun gives one model test its own number of checks and of steps in
+// each, unless the command line sets them, and returns what puts back the
+// values the other tests run with.
+func modelRun(checks, steps int) func() {
+	modelChecks()
+	var restore []func()
+	for name, v := range map[string]int{"rapid.checks": checks, "rapid.steps": steps} {
+		if modelFlags()[name] {
+			continue
+		}
+		old := flag.Lookup(name).Value.String()
+		_ = flag.Set(name, strconv.Itoa(v))
+		restore = append(restore, func() { _ = flag.Set(name, old) })
+	}
+	return func() {
+		for _, r := range restore {
+			r()
+		}
 	}
 }
 
@@ -700,7 +671,7 @@ func TestUpgradeKeepsAStartAfterTheExit(t *testing.T) {
 	if err := h.s.Start(h.name, StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if !h.upgrade(t) {
+	if !h.upgrade() {
 		t.Fatal("PrepareHandoff refused")
 	}
 	h.w.mu.Lock()

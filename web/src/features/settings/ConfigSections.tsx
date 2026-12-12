@@ -32,7 +32,6 @@ export function ConfigSectionPanel({ section, settings, leave }: { section: Conf
           <p className="set-intro">{t('settings.serversIntro')}</p>
           <SettingGroup id="set-run" title={t('settings.stopping')}>
             {text('stopTimeout', t('settings.stopTimeout'), t('settings.stopTimeoutHint'))}
-            {text('retryAfter', t('settings.retryAfter'), t('settings.retryAfterHint'), t('settings.never'))}
             {text('memoryLimit', t('settings.memoryLimit'), t('settings.memoryLimitHint'))}
           </SettingGroup>
           <SettingGroup id="set-docker" title={t('settings.docker')}>

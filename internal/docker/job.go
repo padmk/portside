@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -184,6 +185,10 @@ func (m *Monitor) runCompose(c Container, kind string) (*Job, error) {
 		service = ""
 	}
 	m.mu.Lock()
+	if m.jobsHeld {
+		m.mu.Unlock()
+		return nil, errors.New(errUpgrading)
+	}
 	// One compose up per service: it recreates every replica.
 	for _, j := range m.jobs {
 		if j.running && j.project == c.Project && (j.service == service || j.service == "" || service == "") {
@@ -300,15 +305,33 @@ func (j *Job) Wait(ctx context.Context) (JobResult, error) {
 	return JobResult{JobView: j.view(), Output: strings.Join(j.logs.Tail(100, 1000), "\n")}, nil
 }
 
-// RunningJobs names the containers whose compose job is still running.
-func (m *Monitor) RunningJobs() []string {
+// errUpgrading is why no compose job begins during an upgrade in place.
+const errUpgrading = "the daemon is upgrading in place; try again in a moment"
+
+// HoldJobs refuses new compose jobs for an upgrade in place, whose exec
+// would cut a job's output pipe, or refuses the upgrade, naming the
+// containers, while a job runs. release lets jobs begin again after an
+// upgrade that did not happen.
+func (m *Monitor) HoldJobs() (release func(), err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []string
+	if m.jobsHeld {
+		return nil, errors.New(errUpgrading)
+	}
+	var running []string
 	for name, j := range m.jobs {
 		if j.running {
-			out = append(out, name)
+			running = append(running, name)
 		}
 	}
-	return out
+	if len(running) > 0 {
+		slices.Sort(running)
+		return nil, fmt.Errorf("a compose job runs for %s; try again once it has finished", strings.Join(running, ", "))
+	}
+	m.jobsHeld = true
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.jobsHeld = false
+	}, nil
 }

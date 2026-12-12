@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/padmk/portside/internal/app"
@@ -53,9 +54,9 @@ type Options struct {
 	// true when the client starts a daemon again right after.
 	Shutdown func(restart bool)
 	// Upgrade re-executes the daemon from the binary at exe (its own when
-	// empty), keeping servers running; a binary of an older release only
-	// with allowDowngrade. It returns only when that did not happen.
-	Upgrade func(exe string, allowDowngrade bool) error
+	// empty), keeping servers running; it refuses a binary of an older
+	// release. It returns only when that did not happen.
+	Upgrade func(exe string) error
 	// Remote connects to the daemon on another of the owner's devices.
 	Remote *remote.Manager
 	// Share lets the owner's other devices connect to this daemon.
@@ -80,12 +81,17 @@ type Server struct {
 	signatures    signing.Verifier
 	epoch         string        // random per daemon start; signatures must name it
 	connOwner     connOwnerFunc // nil: ports.ConnectionOwner
+	kills         kills         // the kill actions under way (portkill.go)
+	// commandsClosed refuses every API request that changes something,
+	// once the daemon's shutdown has drained the servers (CloseCommands).
+	commandsClosed atomic.Bool
+	killSys        killSystem
 }
 
 // New builds the HTTP server.
 func New(opt Options) *Server {
 	s := &Server{opt: opt, sup: opt.Supervisor, cfgErr: opt.ConfigError, started: time.Now(), devOrigins: map[string]bool{},
-		epoch: signing.NewEpoch()}
+		epoch: signing.NewEpoch(), killSys: hostKillSystem()}
 	if opt.Token != "" {
 		s.sessionCookie = sessionValue(opt.Token, opt.DashboardHost)
 	}
@@ -168,16 +174,16 @@ func (s *Server) Handler() http.Handler {
 // (which has no body to prove) with the short proof.
 func (s *Server) proved(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get(signing.HeaderChallenge) == "" || r.Method == http.MethodHead {
-		s.mux.ServeHTTP(w, r)
+		s.dispatch(w, r)
 		return
 	}
 	if isWebSocket(r) {
 		signing.Prove(w.Header(), r.Header, s.opt.Token, s.epoch)
-		s.mux.ServeHTTP(w, r)
+		s.dispatch(w, r)
 		return
 	}
 	buf := &replyBuffer{ResponseWriter: w}
-	s.mux.ServeHTTP(buf, r)
+	s.dispatch(buf, r)
 	if buf.status == 0 {
 		buf.status = http.StatusOK
 	}
@@ -185,6 +191,20 @@ func (s *Server) proved(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(buf.status)
 	_, _ = w.Write(buf.body.Bytes())
 }
+
+// dispatch serves r through the routes, refusing a command once
+// CloseCommands has been called. Reads and streams go on to the end.
+func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
+	if s.commandsClosed.Load() && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		fail(w, http.StatusServiceUnavailable, errors.New("the daemon is shutting down"))
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+// CloseCommands refuses the API requests that change something from now
+// on; the daemon calls it once its shutdown has drained the servers.
+func (s *Server) CloseCommands() { s.commandsClosed.Store(true) }
 
 // replyBuffer holds a reply back until it is complete, so its proof can
 // cover the body. It does not flush: replies proved this way are not
@@ -352,7 +372,11 @@ func (s *Server) reloadIfChanged() {
 }
 
 // reload re-reads the config; a broken file keeps the previous config live.
-func (s *Server) reload(rename ...string) error {
+func (s *Server) reload() error { return s.reloadStarting("") }
+
+// reloadStarting is reload that also starts the server named start, when
+// the new config has it enabled and down (see Supervisor.ApplyStarting).
+func (s *Server) reloadStarting(start string) error {
 	// Save automatic ports first; an invalid file is reported by Parse below.
 	_, portsErr := config.LoadAssignedPorts(s.opt.ConfigPath, s.sup.TemporaryPorts())
 	st, statErr := os.Stat(s.opt.ConfigPath)
@@ -394,11 +418,9 @@ func (s *Server) reload(rename ...string) error {
 		}
 		cfg.Port = s.opt.Port
 	}
-	if len(rename) == 2 {
-		s.sup.ApplyRenamed(cfg, rename[0], rename[1])
-	} else {
-		s.sup.Apply(cfg)
-	}
+	// The servers the new config drops are stopped and removed by the apply.
+	s.cancelKills(s.sup.Dropped(cfg)...)
+	s.sup.ApplyStarting(cfg, start)
 	return nil
 }
 

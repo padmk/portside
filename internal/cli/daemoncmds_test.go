@@ -24,6 +24,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/signing"
 )
 
 // isolateDaemon points the config, state directory and daemon port at
@@ -393,15 +394,126 @@ func TestShutdownSignalsOnlyProvenDaemon(t *testing.T) {
 func TestRestartRefusesNewerDaemon(t *testing.T) {
 	defer func(v string) { app.Version = v }(app.Version)
 	app.Version = "0.3.1"
-	if err := refuseDowngrade(client.Health{Version: "0.4.3"}, false); err == nil || !strings.Contains(err.Error(), "--allow-downgrade") {
-		t.Errorf("newer daemon: %v, want a refusal naming --allow-downgrade", err)
+	if err := refuseDowngrade(client.Health{Version: "0.4.3"}); err == nil || !strings.Contains(err.Error(), "not supported") {
+		t.Errorf("newer daemon: %v, want a refusal", err)
 	}
-	for _, c := range []struct {
-		daemon string
-		allow  bool
-	}{{"0.4.3", true}, {"0.3.1", false}, {"0.2.0", false}, {"dev", false}} {
-		if err := refuseDowngrade(client.Health{Version: c.daemon}, c.allow); err != nil {
-			t.Errorf("daemon %s, allow %v: %v", c.daemon, c.allow, err)
+	for _, v := range []string{"0.3.1", "0.2.0", "dev"} {
+		if err := refuseDowngrade(client.Health{Version: v}); err != nil {
+			t.Errorf("daemon %s: %v", v, err)
 		}
+	}
+}
+
+// handoffDaemon stands in for a daemon that upgrades in place while it is
+// asked to stop: the first instance accepts the stop request but
+// re-executes before the stop takes effect; the replacement holds the
+// inherited lock and does not answer while it starts (health checks time
+// out), then answers with a new start time. Only a stop request to the
+// replacement releases the lock.
+type handoffDaemon struct {
+	token string
+	lock  *os.File
+
+	mu        sync.Mutex
+	instance  int // 0: the old daemon, 1: the replacement starting, 2: the replacement serving
+	shutdowns []int
+	released  time.Time
+}
+
+func (d *handoffDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	instance := d.instance
+	d.mu.Unlock()
+	if instance == 1 {
+		// The sockets carried over, so the request waits unanswered.
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+		return
+	}
+	epoch := strings.Repeat(strconv.Itoa(instance), 32)
+	reply := func(body []byte) {
+		signing.ProveReply(w.Header(), r.Header, d.token, epoch, http.StatusOK, body)
+		_, _ = w.Write(body)
+	}
+	switch r.URL.Path {
+	case "/api/health":
+		started := time.Date(2026, 1, 1, 0, 0, instance, 0, time.UTC)
+		body, _ := json.Marshal(client.Health{App: app.ID, Version: app.Version, PID: os.Getpid(), StartedAt: started})
+		reply(body)
+	case "/api/shutdown":
+		reply([]byte(`{"ok":true}`))
+		d.mu.Lock()
+		d.shutdowns = append(d.shutdowns, instance)
+		d.mu.Unlock()
+		if instance == 0 {
+			d.setInstance(1)
+			time.AfterFunc(2500*time.Millisecond, func() { d.setInstance(2) })
+			return
+		}
+		time.AfterFunc(300*time.Millisecond, func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.released.IsZero() {
+				d.released = time.Now()
+				d.lock.Close()
+			}
+		})
+	}
+}
+
+func (d *handoffDaemon) setInstance(n int) {
+	d.mu.Lock()
+	d.instance = n
+	d.mu.Unlock()
+}
+
+// TestStopFollowsUpgradeInPlace checks that `daemon stop` reports success
+// only once no daemon holds the state directory's lock: a stop that meets
+// an upgrade in place waits for the replacement and asks it to stop too.
+func TestStopFollowsUpgradeInPlace(t *testing.T) {
+	cfg, state, port := isolateDaemon(t)
+	token := signing.RandomHex(32)
+	if err := os.WriteFile(filepath.Join(state, paths.TokenName), []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Create(filepath.Join(state, paths.LockName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	d := &handoffDaemon{token: token, lock: lock}
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: d}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	e, out, _ := testEnv(cfg)
+	err = cmdDaemon(e, []string{"stop"})
+	returned := time.Now()
+	if err != nil {
+		t.Fatalf("daemon stop: %v", err)
+	}
+	d.mu.Lock()
+	shutdowns, released := d.shutdowns, d.released
+	d.mu.Unlock()
+	if released.IsZero() || returned.Before(released) {
+		t.Fatalf("daemon stop reported %q while the replacement still held the lock (stop requests to instances %v)", strings.TrimSpace(out.String()), shutdowns)
+	}
+	if len(shutdowns) != 2 || shutdowns[0] != 0 || shutdowns[1] != 2 {
+		t.Errorf("stop requests went to instances %v, want the old daemon and then its replacement", shutdowns)
+	}
+	if !strings.Contains(out.String(), "daemon stopped") {
+		t.Errorf("output %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(state, "stopped")); err != nil {
+		t.Errorf("no stop marker after the stop: %v", err)
 	}
 }

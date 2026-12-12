@@ -83,7 +83,14 @@ Limits:
 
 ## Killing processes
 
-Killing a foreign process is limited to processes listening on a port. It refuses, by process name, container engines and their port forwarders (Docker, OrbStack, Colima, Podman and the others listed in [Containers](containers.md#ownership-and-ports)), `launchd`, `systemd`, the AirPlay receiver and `rapportd`.
+Starting or restarting a server never ends another process: a server whose port another process holds is `blocked`, naming the process and its PID. Only one action ends a process the daemon did not start: **Stop it and start** on that server, or **Kill** in the ports overview, which every client asks you to confirm.
+
+- It names the process you saw: the port, the PID and the process's start time. Right before it signals, the daemon checks that the same process still listens on that port (on Linux it holds the process through a pidfd); when another process holds the port by then, nothing is stopped.
+- It sends `SIGTERM` and waits up to 5 seconds for the port to be free, on every address, not only loopback. When the port is still busy it says so, naming the process that holds it, and never sends `SIGKILL` by itself: **Force kill** asks for that, after the same check.
+- When the holder is a server Portside runs, it stops that server as **Stop** does instead, so its restart policy does not take the port back.
+- **Stop it and start** starts the server only once the port is free. A Stop of that server, or of any server on that port, from any client (also through its group or a Stop of all servers), and removing such a server from the config cancel the action: before the signal nothing is stopped, after it the server is not started. The daemon's shutdown cancels it before it answers, and an upgrade in place waits until no such action runs.
+
+It refuses, by process name, container engines and their port forwarders (Docker, OrbStack, Colima, Podman and the others listed in [Containers](containers.md#ownership-and-ports)), `launchd`, `systemd`, the AirPlay receiver and `rapportd`.
 
 ## Sharing
 

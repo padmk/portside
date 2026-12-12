@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -95,7 +94,7 @@ func Run(cfgPath string) error {
 	// log redirect) lose group and other access.
 	paths.Restrict(cfgPath, stateDir)
 	// Save automatic ports first; an invalid file is reported by LoadRecoverable.
-	_, portsErr := config.LoadAssignedPorts(cfgPath, supervisor.SavedTemporaryPorts(stateDir))
+	_, portsErr := config.LoadAssignedPorts(cfgPath, copyPorts(stateDir, ho != nil))
 	cfg, configErr := config.LoadRecoverable(cfgPath, stateDir)
 	if configErr != nil {
 		log.Printf("config: %v; using recovered settings", configErr)
@@ -117,7 +116,7 @@ func Run(cfgPath string) error {
 	}
 	if listeners == nil {
 		var err error
-		if listeners, err = listenConfigured(cfg, cfgPath, stateDir, supervisor.SavedTemporaryPorts(stateDir)); err != nil {
+		if listeners, err = listenConfigured(cfg, cfgPath, stateDir, copyPorts(stateDir, ho != nil)); err != nil {
 			return err
 		}
 	}
@@ -178,23 +177,25 @@ func Run(cfgPath string) error {
 
 	upgrades := make(chan upgradeRequest)
 	// upgrade checks the new binary, then has the main loop exec it. It
-	// returns only when the exec did not happen.
-	upgrade := func(exe string, allowDowngrade bool) error {
+	// returns only when the exec did not happen. No compose job begins from
+	// here on (its output pipe would not survive the exec) until the exec
+	// fails.
+	upgrade := func(exe string) error {
+		release, err := dock.HoldJobs()
+		if err != nil {
+			return err
+		}
+		defer release()
 		if exe == "" {
-			var err error
 			if exe, err = selfExecutable(); err != nil {
 				return err
 			}
-		}
-		// A compose job's output pipe would not survive the exec.
-		if jobs := dock.RunningJobs(); len(jobs) > 0 {
-			return fmt.Errorf("a compose job runs for %s; try again once it has finished", strings.Join(jobs, ", "))
 		}
 		version, err := checkBinary(exe)
 		if err != nil {
 			return err
 		}
-		if err := refuseDowngrade(exe, version, allowDowngrade); err != nil {
+		if err := refuseDowngrade(exe, version); err != nil {
 			return err
 		}
 		if stopping() {
@@ -236,6 +237,14 @@ func Run(cfgPath string) error {
 	sup.Recover(!stopDuringUpgrade)
 	if stopDuringUpgrade {
 		log.Printf("a stop was requested during the upgrade")
+		shutdown()
+	}
+	// A stop that came while this daemon started wins too, until the moment
+	// it serves: `daemon stop` writes the marker before it looks for a
+	// daemon, and the marker was cleared or acted on above, so one present
+	// now is new.
+	if !stopDuringUpgrade && Stopped() {
+		log.Printf("a stop was requested while the daemon started")
 		shutdown()
 	}
 	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, ConnContext: server.ConnContext}
@@ -338,7 +347,7 @@ func Run(cfgPath string) error {
 		if err := supervisor.KeepTerminalsOnExec(servers, true); err != nil {
 			return fail(err)
 		}
-		h := handoff{Nonce: nonce, PID: os.Getpid(), Version: app.Version,
+		h := handoff{Format: handoffFormat, Nonce: nonce, PID: os.Getpid(), Version: app.Version,
 			Lock: lockFD, Port: cfg.Port, Listeners: fds, Servers: servers, DashboardHost: creds.Host}
 		if err := writeHandoff(hoPath, h); err != nil {
 			return fail(err)
@@ -405,11 +414,17 @@ wait:
 		os.Exit(1)
 	}()
 	cancel()
+	srv.EndKills()
 	rem.Close()
 	cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
 	sh.Close(cctx)
 	ccancel()
-	sup.Shutdown()
+	// Starts are refused from here on; Stops still reach the state while
+	// the servers drain, and once they have, commands are refused and
+	// the state is written. A Stop accepted meanwhile answers once that
+	// write is done, which the HTTP shutdown below waits for; streams stay
+	// open until then.
+	sup.Shutdown(srv.CloseCommands)
 	sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer scancel()
 	_ = httpSrv.Shutdown(sctx)
@@ -446,6 +461,17 @@ func errorText(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// copyPorts reports the ports of the worktree copies saved in stateDir,
+// which the starting daemon must not assign to configured servers, only
+// when it takes over in place (upgrade): a cold start does not restore
+// copies, so their ports are free again.
+func copyPorts(stateDir string, upgrade bool) func(port int) bool {
+	if !upgrade {
+		return func(int) bool { return false }
+	}
+	return supervisor.SavedTemporaryPorts(stateDir)
 }
 
 // refreshInstalledSkill reports whether this daemon is the account's main

@@ -1,5 +1,5 @@
 import { api, ApiError, isCurrent } from '../../api/client'
-import type { BulkAction, BulkTarget, GroupActions, OpenTarget, ServerView, State } from '../../api/types'
+import type { BulkAction, BulkTarget, GroupActions, Listener, OpenTarget, ServerView, State } from '../../api/types'
 import { applyState, currentState } from '../../state/live'
 import { isSelected, selectServer } from '../../state/route'
 import { createStore, useStore } from '../../state/store'
@@ -43,9 +43,46 @@ export async function run<T>(key: string, fn: () => Promise<T>): Promise<T | und
   }
 }
 
-export const startServer = (name: string, takeover = false) => run(name, () => api.start(name, takeover))
+export const startServer = (name: string) => run(name, () => api.start(name))
 export const stopServer = (name: string) => run(stopKey(name), () => api.stop(name))
-export const restartServer = (name: string, takeover = false) => run(name, () => api.restart(name, takeover))
+export const restartServer = (name: string) => run(name, () => api.restart(name))
+
+/** Whether the daemon names the process holding v's port well enough for Stop it and start. */
+export const canStopAndStart = (v: ServerView) => !!v.external?.pid && !!v.external.start
+
+/** Asks before stopping the process holding v's port and then starting v. */
+export function stopAndStart(v: ServerView) {
+  if (v.external && canStopAndStart(v)) openDialog({ kind: 'stopAndStart', name: v.name, holder: v.external })
+}
+
+/**
+ * Has the daemon free the port holder holds (SIGTERM, or SIGKILL with force), then start
+ * thenStart. Resolves to the process still holding the port when it outlasted the signal, null
+ * once the port is free; other failures reject.
+ */
+export async function freePort(holder: Listener, force: boolean, thenStart?: string): Promise<Listener | null> {
+  const run = () => api.killListener({ port: holder.port, pid: holder.pid, start: holder.start ?? '', force, thenStart })
+  try {
+    await (thenStart ? runOn(thenStart, run) : run())
+    return null
+  } catch (e) {
+    const busy = e instanceof ApiError && e.code === 'busy' ? (e.detail as { holder?: Listener } | undefined)?.holder : undefined
+    if (busy?.start) return busy
+    throw e
+  }
+}
+
+/** Runs fn as a request on key, which shows key busy meanwhile; failures reject. */
+async function runOn<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  busy.set(new Set(busy.get()).add(key))
+  try {
+    return await fn()
+  } finally {
+    const next = new Set(busy.get())
+    next.delete(key)
+    busy.set(next)
+  }
+}
 
 export function toggleServer(v: ServerView) {
   if (v.canStop) return stopServer(v.name)

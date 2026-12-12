@@ -43,7 +43,7 @@ func cmdDaemon(e *env, args []string) error {
 		}
 		fmt.Fprintf(e.out, "%s daemon running (pid %d) at %s\n", app.Name, h.PID, c.Base)
 	case "stop":
-		ran, err := stopDaemon(e, c)
+		ran, err := stopDaemon(e)
 		if err != nil {
 			return err
 		}
@@ -58,7 +58,6 @@ func cmdDaemon(e *env, args []string) error {
 	case "restart":
 		fs := flag.NewFlagSet("daemon restart", flag.ContinueOnError)
 		inPlace := fs.Bool("in-place", false, "only upgrade a running daemon in place")
-		allowDowngrade := fs.Bool("allow-downgrade", false, "replace a daemon of a newer release")
 		if _, err := parse(fs, args[1:]); err != nil {
 			return err
 		}
@@ -66,9 +65,9 @@ func cmdDaemon(e *env, args []string) error {
 			return fmt.Errorf("refusing to restart daemon: %w", err)
 		}
 		if *inPlace {
-			return daemonUpgrade(e, c, *allowDowngrade)
+			return daemonUpgrade(e, c)
 		}
-		return daemonRestart(e, c, *allowDowngrade)
+		return daemonRestart(e, c)
 	case "info":
 		return daemonInfo(e, c, args[1:])
 	case "status":
@@ -129,7 +128,7 @@ func cmdService(e *env, args []string) error {
 		if _, err := c.Ping(e.ctx); err == nil {
 			// Hand over from a manually started daemon; restore brings servers back.
 			_ = shutdown(e, c, restartBody)
-			_ = waitGone(c, e)
+			_ = waitGone(e)
 		}
 		// Locations an earlier version kept under XDG variables move now that
 		// no daemon uses them, before the service is pinned to them again.
@@ -157,7 +156,7 @@ func cmdService(e *env, args []string) error {
 	case "uninstall":
 		// The daemon may run outside the service (started by the app or a
 		// command), so it is stopped first, the same way as `daemon stop`.
-		ran, err := stopDaemon(e, client.New(e.port()))
+		ran, err := stopDaemon(e)
 		if err != nil {
 			return err
 		}
@@ -185,23 +184,113 @@ func cmdService(e *env, args []string) error {
 	return nil
 }
 
-// stopDaemon stops the daemon c reaches, with its servers, and waits until it
-// has exited. It reports whether one was running. The stop marker keeps
-// background clients (the menu bar app) from starting it again.
-func stopDaemon(e *env, c *client.Client) (bool, error) {
+// stopDaemon stops the daemon of this state directory, with its servers,
+// and returns once no daemon holds the state lock. It reports whether one
+// was running. The stop marker, written first, keeps background clients
+// (the menu bar app) from starting a daemon again, and a daemon taking over
+// from an upgrade in place finds it and stops instead of serving.
+//
+// The lock, not an answer on the port, tells whether a daemon runs: the
+// replacement of an upgrade in place holds the lock it inherited while it
+// does not answer yet, and a stop request can reach the old daemon just
+// before it re-executes. So every daemon that answers while the lock is
+// held is asked to stop once, a replacement too.
+func stopDaemon(e *env) (bool, error) {
 	if err := daemon.MarkStopped(); err != nil {
 		return false, err
 	}
-	if _, err := c.Ping(e.ctx); err != nil {
-		return false, nil //nolint:nilerr // no daemon answers: none was running
+	wait := stopWait(e.cfgPath)
+	deadline := time.Now().Add(wait)
+	// Requests end at the deadline too, so one that hangs cannot outlast it.
+	ctx, cancel := context.WithDeadline(e.ctx, deadline)
+	defer cancel()
+	bounded := *e
+	bounded.ctx = ctx
+	port := e.port()
+	ran := false
+	var asked *client.Health // the daemon run last asked to stop
+	for client.DaemonRunning() {
+		ran = true
+		// A daemon that moved to another port records it once it serves.
+		c := client.New(port)
+		if p := client.LivePort(); p > 0 && e.envPort() == 0 {
+			c = client.New(p)
+		}
+		if h, err := c.Ping(ctx); err == nil && (asked == nil || !sameDaemon(h, *asked)) {
+			if err := shutdown(&bounded, c, nil); err == nil {
+				asked = &h
+			} else if again, pingErr := c.Ping(ctx); pingErr == nil && sameDaemon(again, h) {
+				// It refused and runs on: nothing stopped, so nothing may
+				// keep the daemon from running.
+				daemon.ClearStopped()
+				return true, err
+			}
+			// Otherwise it re-executed or went away meanwhile; the next
+			// round finds what holds the lock.
+		}
+		if err := pause(e.ctx, deadline); err != nil {
+			return true, notStopped(err, wait)
+		}
 	}
-	if err := shutdown(e, c, nil); err != nil {
-		// Nothing stopped, so nothing may keep the daemon from running.
-		daemon.ClearStopped()
-		return true, err
-	}
-	return true, waitGone(c, e)
+	return ran, nil
 }
+
+// sameDaemon reports whether two health answers come from one daemon run:
+// an upgrade in place keeps the pid and changes the start time.
+func sameDaemon(a, b client.Health) bool {
+	return a.PID == b.PID && a.StartedAt.Equal(b.StartedAt)
+}
+
+// stopWait is how long a daemon may take to stop: the longest stop_timeout
+// of its servers, which SIGTERM and SIGKILL follow within seconds, and a
+// minute for the rest of the shutdown and for a daemon still taking over
+// from an upgrade in place.
+func stopWait(cfgPath string) time.Duration {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		// The daemon then runs on the last good config; reading it writes
+		// nothing for a config that does not load.
+		cfg, _ = config.LoadRecoverable(cfgPath, paths.StateDir())
+	}
+	longest := cfg.StopTimeout
+	for _, s := range cfg.Servers {
+		longest = max(longest, s.Stop)
+	}
+	return longest + time.Minute
+}
+
+// errStillRunning means a daemon still held the state lock at the deadline.
+var errStillRunning = errors.New("daemon did not stop")
+
+// pause waits before the next look at the daemon. It fails once deadline
+// has passed or ctx ends.
+func pause(ctx context.Context, deadline time.Time) error {
+	left := time.Until(deadline)
+	if left <= 0 {
+		return errStillRunning
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(min(200*time.Millisecond, left)):
+		return nil
+	}
+}
+
+func notStopped(err error, wait time.Duration) error {
+	if errors.Is(err, errStillRunning) {
+		return fmt.Errorf("%w within %s; it still holds %s; `%s daemon logs` shows why", err, wait, paths.ShortenHome(filepath.Join(paths.StateDir(), paths.LockName)), app.ID)
+	}
+	return err
+}
+
+// errStoppedMeanwhile ends a restart that a deliberate stop overtook: the
+// stop wins, so the restart starts no daemon.
+var errStoppedMeanwhile = fmt.Errorf("a stop was requested during the restart, so the daemon stays stopped; `%s daemon start` starts it", app.ID)
+
+// stoppedMeanwhile reports whether the stop marker appeared since a
+// restart began, when there was none (marked false).
+func stoppedMeanwhile(marked bool) bool { return !marked && daemon.Stopped() }
 
 // restartBody tells /api/shutdown that a new daemon follows, so the stop is
 // not recorded as deliberate.
@@ -265,16 +354,17 @@ func daemonListens(ctx context.Context, port, pid int) bool {
 // keeping its servers running. A daemon too old for that, or none at all,
 // is stopped and started again, through the login service when it runs
 // this daemon, so the service keeps supervising it.
-func daemonRestart(e *env, c *client.Client, allowDowngrade bool) error {
+func daemonRestart(e *env, c *client.Client) error {
+	marked := daemon.Stopped()
 	old, pingErr := c.Ping(e.ctx)
 	running := pingErr == nil
 	// One that cannot prove itself gets no signed request; shutdown stops it
 	// when it is this account's daemon.
 	if running && old.Verified {
-		if err := refuseDowngrade(old, allowDowngrade); err != nil {
+		if err := refuseDowngrade(old); err != nil {
 			return err
 		}
-		if done, err := upgradeInPlace(e, c, old, allowDowngrade); done || err != nil {
+		if done, err := upgradeInPlace(e, c, old); done || err != nil {
 			return err
 		}
 	}
@@ -285,15 +375,21 @@ func daemonRestart(e *env, c *client.Client, allowDowngrade bool) error {
 			if err := shutdown(e, c, restartBody); err != nil {
 				return err
 			}
-			if err := waitGone(c, e); err != nil {
+			if err := waitGone(e); err != nil {
 				return err
 			}
 			running = false
+		}
+		if stoppedMeanwhile(marked) {
+			return errStoppedMeanwhile
 		}
 		err := service.Restart()
 		if err == nil {
 			deadline := time.Now().Add(100 * time.Second)
 			for time.Now().Before(deadline) {
+				if stoppedMeanwhile(marked) {
+					return errStoppedMeanwhile
+				}
 				next := e.nextClient()
 				if h, err := next.Ping(e.ctx); err == nil && h.Verified && (!running || h.PID != old.PID) {
 					fmt.Fprintf(e.out, "daemon restarted by the login service (pid %d) at %s; servers that were running are being restored\n", h.PID, next.Base)
@@ -311,9 +407,12 @@ func daemonRestart(e *env, c *client.Client, allowDowngrade bool) error {
 		if err := shutdown(e, c, restartBody); err != nil {
 			return err
 		}
-		if err := waitGone(c, e); err != nil {
+		if err := waitGone(e); err != nil {
 			return err
 		}
+	}
+	if stoppedMeanwhile(marked) {
+		return errStoppedMeanwhile
 	}
 	next := e.nextClient()
 	h, err := next.Ensure(e.ctx)
@@ -327,7 +426,7 @@ func daemonRestart(e *env, c *client.Client, allowDowngrade bool) error {
 // daemonUpgrade replaces a running daemon with this binary in place and
 // fails instead of stopping it when that is not possible, so its servers
 // never restart. The menu bar app runs it for a daemon older than itself.
-func daemonUpgrade(e *env, c *client.Client, allowDowngrade bool) error {
+func daemonUpgrade(e *env, c *client.Client) error {
 	old, err := c.Ping(e.ctx)
 	if err != nil {
 		return fmt.Errorf("no daemon is running: %w", err)
@@ -335,10 +434,10 @@ func daemonUpgrade(e *env, c *client.Client, allowDowngrade bool) error {
 	if !old.Verified {
 		return c.Unverified()
 	}
-	if err := refuseDowngrade(old, allowDowngrade); err != nil {
+	if err := refuseDowngrade(old); err != nil {
 		return err
 	}
-	done, err := upgradeInPlace(e, c, old, allowDowngrade)
+	done, err := upgradeInPlace(e, c, old)
 	if err != nil {
 		return err
 	}
@@ -349,13 +448,13 @@ func daemonUpgrade(e *env, c *client.Client, allowDowngrade bool) error {
 }
 
 // refuseDowngrade fails when the running daemon is a newer release than
-// this command, unless --allow-downgrade was given. The daemon checks the
-// same for the binary it is asked to run.
-func refuseDowngrade(old client.Health, allow bool) error {
-	if allow || !app.Newer(old.Version) {
+// this command: downgrades are not supported. The daemon checks the same
+// for the binary it is asked to run.
+func refuseDowngrade(old client.Health) error {
+	if !app.Newer(old.Version) {
 		return nil
 	}
-	return fmt.Errorf("the daemon runs %s, newer than this command (%s); `%s daemon restart --allow-downgrade` replaces it anyway", old.Version, app.Version, app.ID)
+	return fmt.Errorf("the daemon runs %s, newer than this command (%s); downgrades are not supported", old.Version, app.Version)
 }
 
 // nextClient is a client for the daemon that comes up next: at the port it
@@ -374,12 +473,13 @@ func (e *env) nextClient() *client.Client {
 // upgradeInPlace asks the daemon to re-execute this binary and waits until
 // the new one answers with this version. It reports false without an error
 // when the daemon predates in-place upgrades.
-func upgradeInPlace(e *env, c *client.Client, old client.Health, allowDowngrade bool) (bool, error) {
+func upgradeInPlace(e *env, c *client.Client, old client.Health) (bool, error) {
+	marked := daemon.Stopped()
 	exe, err := os.Executable()
 	if err != nil {
 		return false, nil //nolint:nilerr // without its own path this binary cannot take over; the caller restarts instead
 	}
-	err = c.Do(e.ctx, http.MethodPost, "/api/upgrade", map[string]any{"exe": exe, "allowDowngrade": allowDowngrade}, nil)
+	err = c.Do(e.ctx, http.MethodPost, "/api/upgrade", map[string]any{"exe": exe}, nil)
 	if errors.Is(err, client.ErrUnverified) {
 		return false, nil
 	}
@@ -395,6 +495,10 @@ func upgradeInPlace(e *env, c *client.Client, old client.Health, allowDowngrade 
 	// new one, so err is usually a transport error here.
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
+		// The new daemon then stops instead of serving, or a stop follows it.
+		if stoppedMeanwhile(marked) {
+			return true, errStoppedMeanwhile
+		}
 		next := e.nextClient()
 		h, err := next.Ping(e.ctx)
 		if err == nil && h.Verified && h.PID == old.PID && !h.StartedAt.Equal(old.StartedAt) {
@@ -411,7 +515,10 @@ func upgradeInPlace(e *env, c *client.Client, old client.Health, allowDowngrade 
 		time.Sleep(200 * time.Millisecond)
 	}
 	// The new binary did not come up. A fresh daemon recovers the servers
-	// as after a crash.
+	// as after a crash, unless a stop came meanwhile.
+	if stoppedMeanwhile(marked) {
+		return true, errStoppedMeanwhile
+	}
 	next := e.nextClient()
 	h, err := next.Ensure(e.ctx)
 	if err != nil {
@@ -420,17 +527,18 @@ func upgradeInPlace(e *env, c *client.Client, old client.Health, allowDowngrade 
 	return true, fmt.Errorf("the upgraded daemon did not answer; started a fresh one (pid %d), which restores servers that were running; `%s daemon logs` shows why", h.PID, app.ID)
 }
 
-// waitGone polls until the daemon stops answering, giving it 90s to stop
-// its servers.
-func waitGone(c *client.Client, e *env) error {
-	deadline := time.Now().Add(90 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := c.Ping(e.ctx); err != nil {
-			return nil //nolint:nilerr // a daemon that no longer answers has stopped
+// waitGone waits until no daemon holds the state lock, as long as a stop
+// may take (stopWait). A daemon that no longer answers may still be
+// stopping its servers or taking over from an upgrade in place.
+func waitGone(e *env) error {
+	wait := stopWait(e.cfgPath)
+	deadline := time.Now().Add(wait)
+	for client.DaemonRunning() {
+		if err := pause(e.ctx, deadline); err != nil {
+			return notStopped(err, wait)
 		}
-		time.Sleep(200 * time.Millisecond)
 	}
-	return errors.New("daemon did not stop within 90s")
+	return nil
 }
 
 // Exit codes of `daemon info` besides 0 (running) and 1 (other errors); the
@@ -514,7 +622,13 @@ func lingerHint(e *env) {
 	}
 }
 
+// cmdVersion prints the version; `version --handoff` adds the handoff
+// formats this binary reads, which a daemon checks before an upgrade in
+// place hands its servers to it.
 func cmdVersion(e *env, args []string) error {
 	fmt.Fprintf(e.out, "%s %s (%s/%s)\n", app.ID, app.Version, runtime.GOOS, runtime.GOARCH)
+	if len(args) == 1 && args[0] == "--handoff" {
+		fmt.Fprintln(e.out, daemon.HandoffFormats())
+	}
 	return nil
 }

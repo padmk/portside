@@ -38,7 +38,7 @@ func taskSupervisor(t *testing.T, migrate string) (*Supervisor, string) {
 	}}
 	s := New(cfg, t.TempDir())
 	s.env.env, s.env.fetched = os.Environ(), time.Now()
-	t.Cleanup(s.Shutdown)
+	t.Cleanup(func() { s.Shutdown(nil) })
 	return s, files
 }
 
@@ -222,13 +222,13 @@ func TestStoppedTaskFailsItsWaiters(t *testing.T) {
 
 // A task whose process exits while the daemon upgrades in place has an
 // unknown exit code: it is neither done nor crashed, so it is not reported,
-// restarted or retried, also when restore brings servers back, and a server
+// restarted, also when restore brings servers back, and a server
 // that was waiting for it fails without running it again.
 func TestTaskEndedDuringHandoff(t *testing.T) {
 	s, files := taskSupervisor(t, `echo run >> "$RUNS"; sleep 60`)
 	out := filepath.Join(t.TempDir(), "calls")
 	p := s.procs["migrate"]
-	p.cfg.Restart, p.cfg.RetryAfter = config.RestartOnFailure, time.Second
+	p.cfg.Restart = config.RestartOnFailure
 	p.cfg.OnCrash = fmt.Sprintf(`printf '%%s\n' "$%s" >> %s`, app.Env("NOTE"), out)
 	s.cfg.Restore = true
 	s.previous = persisted{Running: []string{"migrate", "api"}, Saved: time.Now()}
@@ -249,7 +249,7 @@ func TestTaskEndedDuringHandoff(t *testing.T) {
 		t.Fatalf("adopted %v", got)
 	}
 	s.Recover(true)
-	time.Sleep(1500 * time.Millisecond) // longer than retry_after
+	time.Sleep(1500 * time.Millisecond) // longer than a first restart's delay
 	v := viewOf(s, "migrate")
 	if v.Status != Exited || v.Note != noteEndedInHandoff || v.Done || v.Wanted || v.PID != 0 || v.RestartPending {
 		t.Errorf("migrate = %+v", v)

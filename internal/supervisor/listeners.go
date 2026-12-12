@@ -2,11 +2,9 @@ package supervisor
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/ports"
@@ -14,21 +12,33 @@ import (
 
 // IsManagedPID reports whether pid belongs to a process tree Portside runs.
 func (s *Supervisor) IsManagedPID(pid int) (string, bool) {
+	name, _, ok := s.ManagedRun(pid)
+	return name, ok
+}
+
+// ManagedRun returns the server whose live run's process tree pid belongs
+// to, and that run, which StopRun stops only while it is still the
+// server's.
+func (s *Supervisor) ManagedRun(pid int) (name string, run int, ok bool) {
+	type root struct {
+		name string
+		gen  int
+	}
 	s.mu.Lock()
-	roots := map[int]string{}
+	roots := map[int]root{}
 	for name, p := range s.procs {
 		if p.live() != nil {
-			roots[p.livePID()] = name
+			roots[p.livePID()] = root{name: name, gen: p.gen}
 		}
 	}
 	s.mu.Unlock()
 	if len(roots) == 0 {
-		return "", false
+		return "", 0, false
 	}
 	table := sampleProcesses(context.Background())
 	for cur, hops := pid, 0; cur > 1 && hops < 64; hops++ {
-		if name, ok := roots[cur]; ok {
-			return name, true
+		if r, ok := roots[cur]; ok {
+			return r.name, r.gen, true
 		}
 		ps, ok := table[cur]
 		if !ok {
@@ -36,7 +46,7 @@ func (s *Supervisor) IsManagedPID(pid int) (string, bool) {
 		}
 		cur = ps.ppid
 	}
-	return "", false
+	return "", 0, false
 }
 
 // composeOwnsPort reports whether a container runtime holds the port for a
@@ -74,9 +84,9 @@ func IsContainerRuntime(command string) bool {
 	return false
 }
 
-// protected process names are never killed by takeover: stopping them would
-// take down a container engine, AirPlay or the session rather than a stray
-// dev server.
+// protected process names are never killed through the kill action:
+// stopping them would take down a container engine, AirPlay or the session
+// rather than a stray dev server.
 var protected = append([]string{"launchd", "controlce", "rapportd", "systemd"}, containerRuntimes...)
 
 // Killable reports why a foreign listener may not be killed, or "" if it may.
@@ -93,40 +103,33 @@ func (s *Supervisor) Killable(l ports.Listener) string {
 	return ""
 }
 
-// KillListener ends a foreign process that holds a port.
-func (s *Supervisor) KillListener(l ports.Listener) error {
-	return s.killForeign(l)
+// Foreign is a process this daemon did not start, held while a kill action
+// signals it: signals reach that process only, also once its pid belongs to
+// another one (foreign_linux.go, foreign_darwin.go).
+type Foreign struct{ fp *foreignProcess }
+
+// OpenForeign holds the live process pid when its start time is start, as
+// ProcessStart gives it; false when the pid runs no process or another one.
+// The process is held before its start time is compared, so the one
+// compared is the one held.
+func OpenForeign(pid int, start string) (*Foreign, bool) {
+	fp, ok := openForeign(pid)
+	if !ok {
+		return nil, false
+	}
+	if start == "" || processStart(pid) != start {
+		fp.close()
+		return nil, false
+	}
+	return &Foreign{fp: fp}, true
 }
 
-func (s *Supervisor) killForeign(l ports.Listener) error {
-	if why := s.Killable(l); why != "" {
-		return errors.New(why)
-	}
-	if name, ok := s.IsManagedPID(l.PID); ok {
-		return s.Stop(name)
-	}
-	// Hold the process we are signalling: once it is gone its pid may be
-	// reused, and nothing else must receive the escalation.
-	fp, ok := openForeign(l.PID)
-	if !ok {
-		return nil // already gone
-	}
-	defer fp.close()
-	if err := fp.signal(syscall.SIGTERM); err != nil {
-		return fmt.Errorf("kill %d: %w", l.PID, err)
-	}
-	for i := 0; i < 50 && fp.alive(); i++ {
-		time.Sleep(100 * time.Millisecond)
-	}
-	_ = fp.signal(syscall.SIGKILL) // only while it still runs
-	for i := 0; i < 20 && fp.alive(); i++ {
-		time.Sleep(50 * time.Millisecond)
-	}
-	for i := 0; i < 30 && l.Port > 0 && ports.Listening(l.Port); i++ {
-		time.Sleep(100 * time.Millisecond)
-	}
-	if l.Port > 0 && ports.Listening(l.Port) {
-		return fmt.Errorf("port %d is still in use", l.Port)
-	}
-	return nil
-}
+// Signal sends sig to the held process while it runs.
+func (f *Foreign) Signal(sig syscall.Signal) error { return f.fp.signal(sig) }
+
+// Close lets go of the process.
+func (f *Foreign) Close() { f.fp.close() }
+
+// ProcessStart identifies the live process pid by its start time for a
+// client (ports.Listener.Start); "" when it does not exist.
+func ProcessStart(pid int) string { return processStart(pid) }

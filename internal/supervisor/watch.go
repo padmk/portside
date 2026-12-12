@@ -70,22 +70,19 @@ const (
 	watchOn                      // changes restart it
 )
 
-// watchModeLocked tells what changes do to p. A server the user stopped,
-// a disabled or removed one, and a task that is not running ignore them; a
-// server stopping or restarting already takes them in, so a restart never
+// watchModeLocked tells what changes do to p. Only a live process (a
+// server starting or running, or a task's run) is restarted by them; a
+// server that is down (stopped, crashed or exited) and a disabled or
+// removed one ignore them, and changes never start it. A server stopping,
+// restarting or still in its preflight takes them in, so a restart never
 // stacks on another.
 func watchModeLocked(p *proc) watchMode {
 	switch {
 	case p.removed || !p.cfg.Enabled:
 		return watchOff
-	case p.watch.restarting || p.status() == Stopping:
+	case p.watch.restarting || p.status() == Stopping || (p.status() == Starting && p.live() == nil):
 		return watchAbsorb
-	case p.cfg.Oneshot:
-		if p.status() == Starting {
-			return watchOn
-		}
-		return watchOff
-	case p.status() == Starting || p.status() == Running || p.status() == Crashed || p.status() == Exited:
+	case p.live() != nil && (p.status() == Starting || p.status() == Running):
 		return watchOn
 	}
 	return watchOff
@@ -133,21 +130,22 @@ type watchJob struct {
 	watch *config.Watch
 }
 
-// watchStart is a start or restart that changed files asked for.
+// watchStart is a restart that changed files asked for, of the live run
+// r with the start sequence seq.
 type watchStart struct {
-	name  string
-	p     *proc
-	alive bool
-	seq   int
+	name string
+	p    *proc
+	r    *run
+	seq  int
 }
 
 // checkWatches scans the watched files of servers that changes can
 // restart, at now, and starts what they ask for. It reports whether any
-// server has watch patterns, or the daemon is closing (an upgrade in place
+// server has watch patterns, or starts are refused (an upgrade in place
 // can fail, and the scans then go on).
 func (s *Supervisor) checkWatches(now time.Time) bool {
 	s.mu.Lock()
-	if s.closing {
+	if s.startsRefusedLocked() {
 		s.mu.Unlock()
 		return true
 	}
@@ -195,7 +193,7 @@ func (s *Supervisor) checkWatches(now time.Time) bool {
 	changedView := false
 	for i, j := range jobs {
 		p := j.p
-		if s.closing || s.procs[j.name] != p || p.watch == nil || p.watch.key != j.key {
+		if s.startsRefusedLocked() || s.procs[j.name] != p || p.watch == nil || p.watch.key != j.key {
 			continue
 		}
 		w := p.watch
@@ -238,15 +236,10 @@ func (s *Supervisor) checkWatches(now time.Time) bool {
 		if len(w.changed) == 0 || now.Sub(w.lastChange) < s.watchQuiet*9/10 {
 			continue
 		}
-		alive := p.status() == Starting || p.status() == Running
-		verb := "starting"
-		if alive {
-			verb = "restarting"
-		}
-		fmt.Fprintf(p.logs, "\r\n\x1b[2m── %s  %s: changed %s ──\x1b[0m\r\n", time.Now().Format("15:04:05"), verb, changedSummary(w.changed))
+		fmt.Fprintf(p.logs, "\r\n\x1b[2m── %s  restarting: changed %s ──\x1b[0m\r\n", time.Now().Format("15:04:05"), changedSummary(w.changed))
 		w.changed = nil
 		w.restarting = true
-		starts = append(starts, watchStart{name: j.name, p: p, alive: alive, seq: p.startSeq})
+		starts = append(starts, watchStart{name: j.name, p: p, r: p.live(), seq: p.startSeq})
 	}
 	if changedView {
 		s.changedLocked()
@@ -258,10 +251,11 @@ func (s *Supervisor) checkWatches(now time.Time) bool {
 	return watched
 }
 
-// watchRestart starts or restarts a server for changed files, the way an
-// explicit restart or start does (dependencies, port checks, the stop
-// sequence, a fresh round of automatic restarts). A start or stop someone
-// else asks for meanwhile wins: the server is not started after it.
+// watchRestart restarts a server's live run for changed files, the way an
+// explicit restart does (the stop sequence, port checks, a fresh round of
+// automatic restarts). Only the run the changes were seen for: a start or
+// stop someone else asks for meanwhile wins, and a run that ended
+// meanwhile is not started again.
 func (s *Supervisor) watchRestart(st watchStart) {
 	defer func() {
 		s.mu.Lock()
@@ -271,41 +265,25 @@ func (s *Supervisor) watchRestart(st watchStart) {
 		s.mu.Unlock()
 	}()
 	s.mu.Lock()
-	closing := s.closing
+	refused := s.startsRefusedLocked()
 	s.mu.Unlock()
-	if closing {
+	if refused {
 		return
 	}
 	p := st.p
-	if st.alive {
-		// Only the run the changes were seen for: a start or stop since
-		// then wins. The start again is reserved before the stop, as a
-		// start asked for while a server stops, so the server stays wanted
-		// throughout and nothing waiting for it sees it stopped; wait
-		// launches it once the group has exited, unless a stop comes first.
-		s.mu.Lock()
-		if s.procs[st.name] != p || p.startSeq != st.seq || p.live() == nil || p.stopping() != nil || p.next() != nil || s.groupStoppingLocked(p) || s.closing || !p.cfg.Enabled || p.removed {
-			s.mu.Unlock()
-			return
-		}
-		p.retries = 0
-		effs := s.transitionLocked(p, evRestartRun{req: startRequest{trigger: triggerWatch}})
-		s.mu.Unlock()
-		s.runEffects(effs)
-		return
-	}
-	// Reserved under the lock that checks nothing else started or stopped
-	// it since, so a stop in between wins.
+	// The start again is reserved before the stop, as a start asked for
+	// while a server stops, so the server stays wanted throughout and
+	// nothing waiting for it sees it stopped; wait launches it once the
+	// group has exited, unless a stop comes first.
 	s.mu.Lock()
-	if s.procs[st.name] != p || p.startSeq != st.seq || p.alive() || p.live() != nil || s.closing || !p.cfg.Enabled || p.removed {
+	if s.procs[st.name] != p || p.startSeq != st.seq || st.r == nil || p.live() != st.r || processEndedLocked(p) || p.stopping() != nil || p.next() != nil || s.groupStoppingLocked(p) || s.startsRefusedLocked() || !p.cfg.Enabled || p.removed {
 		s.mu.Unlock()
 		return
 	}
-	deps, token := s.reserveStartLocked(p, triggerWatch)
+	p.retries = 0
+	effs := s.transitionLocked(p, evRestartRun{req: startRequest{trigger: triggerWatch}})
 	s.mu.Unlock()
-	if err := s.launch(p, deps, StartOptions{trigger: triggerWatch}, token); err != nil {
-		log.Printf("watch: %s: %v", st.name, err)
-	}
+	_ = s.runEffects(effs) // a group left after SIGKILL is in the note (evGroupSurvived)
 }
 
 // scanWatched records the files below dir that w matches, at most limit

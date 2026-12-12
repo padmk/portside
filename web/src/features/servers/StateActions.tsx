@@ -4,7 +4,7 @@ import type { ServerView } from '../../api/types'
 import { useT } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { showTerminal } from '../../state/ui'
-import { restartServer, startServer, stopServer, useActionBusy } from './actions'
+import { canStopAndStart, restartServer, startServer, stopAndStart, stopServer, useActionBusy } from './actions'
 import { useProtectedReason } from './holder'
 
 interface Props {
@@ -26,8 +26,8 @@ export function viewLogs(name: string) {
 export function StateActions({ server: v, inDetail }: Props) {
   const t = useT()
   const { busy, stopping } = useActionBusy(v.name)
-  // A server whose port another process holds while it waits for a retry offers what an external
-  // holder gets (Take over, and Stop for the retry), whatever status the retry follows.
+  // A crashed server whose port another process holds while it waits for its automatic restart offers
+  // what an external holder gets (Stop it and start, and Stop for the pending restart), not Restart.
   const status = v.heldWhileRetrying ? 'external' : v.display
   const reason = useProtectedReason(v.external?.pid, v.port)
 
@@ -115,9 +115,8 @@ export function StateActions({ server: v, inDetail }: Props) {
     case 'external': {
       let main: ReactNode
       if (!v.external) main = primary(() => void startServer(v.name), <Play size={16} fill="currentColor" aria-hidden="true" />, t('action.start'))
-      else if (reason === null) main = primary(() => void startServer(v.name, true), <Unplug size={17} aria-hidden="true" />, t('card.takeOver'))
       else if (reason) main = <span className="actions-note">{t('card.protected')}</span>
-      else main = primary(() => {}, <Unplug size={17} aria-hidden="true" />, t('card.takeOver'), true)
+      else main = primary(() => stopAndStart(v), <Unplug size={17} aria-hidden="true" />, t('free.stopAndStart'), busy || reason !== null || !canStopAndStart(v))
       return (
         <div className="actions">
           {main}

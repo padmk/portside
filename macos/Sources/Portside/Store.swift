@@ -478,15 +478,23 @@ final class Store {
         return nil
     }
 
-    func perform(_ action: String, _ name: String, takeover: Bool = false) {
+    func perform(_ action: String, _ name: String) {
         guard let api = requireAPI() else { return }
         Task {
             do {
-                try await api.post("api/servers/\(name)/\(action)", body: takeover ? ["takeover": true] : nil)
+                try await api.post("api/servers/\(name)/\(action)")
             } catch {
                 lastError = error.localizedDescription
             }
         }
+    }
+
+    /// Has the daemon free the port of `v` that `holder` holds and then
+    /// start `v`. It throws the daemon's answer when it is neither free nor
+    /// busy, and a missing daemon.
+    func freePort(_ v: Server, holder: PortHolder, force: Bool) async throws -> APIClient.FreeResult {
+        guard let api else { throw DaemonError.failed(DaemonModel.notRunningMessage) }
+        return try await api.freePort(holder, port: holder.port ?? v.port, force: force, thenStart: v.name)
     }
 
     /// Runs an action on a group's members, which the daemon picks, or on

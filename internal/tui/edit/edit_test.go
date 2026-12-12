@@ -40,7 +40,7 @@ func TestSpecFieldsRoundTrip(t *testing.T) {
 		Env:     map[string]string{"API_TOKEN": "s3cret", "NODE_ENV": "development", "URL": "http://x/?a=b=c"},
 		Restart: "always", Health: "/healthz", ReadyLog: "ready in  ", ReadyAfter: "5s", Icon: "icon.png", Open: "/admin",
 		Stop: "30s", Enabled: ptr(false), LAN: true, Schedule: "0 9 * * mon-fri", Watch: []string{"src/**/*.ts", "package.json"},
-		Wrap: "nix develop -c", OnCrash: ptr(""), OnUnready: ptr("notify-send down"), UnreadyAfter: "2m", RetryAfter: "5m",
+		Wrap: "nix develop -c", OnCrash: ptr(""), OnUnready: ptr("notify-send down"), UnreadyAfter: "2m",
 		Umask: "0007", MemoryLimit: "2GB", Comment: "the shop's front end",
 	}
 	for _, sp := range []config.Spec{full, {}, {Name: "task", Cmd: "make migrate", Oneshot: true, Port: ptr(0), Enabled: ptr(true)}} {
@@ -77,7 +77,7 @@ func TestSpecFromReadsTheEditedValues(t *testing.T) {
 func TestSettingsFieldsRoundTrip(t *testing.T) {
 	v := config.Settings{Root: "~/dev", Port: 7900, Path: []string{"~/bin", "/opt/bin"}, Env: map[string]string{"A": "1"},
 		Restore: false, Notify: true, StopTimeout: "20s", Shell: "zsh", DockerStart: "colima start", OnCrash: "say crash",
-		OnUnready: "x", OnRecover: "y", UnreadyAfter: "3m", RetryAfter: "5m", MemoryLimit: "1GB", LoginEnv: false, Umask: "0022"}
+		OnUnready: "x", OnRecover: "y", UnreadyAfter: "3m", MemoryLimit: "1GB", LoginEnv: false, Umask: "0022"}
 	for _, s := range []config.Settings{v, {Restore: true, Notify: true, LoginEnv: true}} {
 		v := settingsView{Values: s, Defaults: config.DefaultSettings("/x/c.toml")}
 		got, err := settingsFrom(form.New("t", settingsFields(v)), v)

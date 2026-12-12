@@ -7,6 +7,7 @@ import type {
   BulkTarget,
   ContainerDetails,
   DiscoverResponse,
+  KillRequest,
   ListenerView,
   OpenTarget,
   PairingCode,
@@ -23,10 +24,13 @@ import type {
 export class ApiError extends Error {
   status: number
   code?: string
-  constructor(message: string, status: number, code?: string) {
+  /** The error reply's body as parsed, for the fields a code comes with. */
+  detail?: unknown
+  constructor(message: string, status: number, code?: string, detail?: unknown) {
     super(message)
     this.status = status
     this.code = code
+    this.detail = detail
   }
 }
 
@@ -82,7 +86,7 @@ async function send(method: string, path: string, body: unknown, scoped: boolean
   if (stale()) throw new StaleResponseError()
   if (!res.ok) {
     const e = (parse(text) ?? {}) as { error?: string; code?: string }
-    throw new ApiError(e.error || res.statusText || `request failed (${res.status})`, res.status, e.code)
+    throw new ApiError(e.error || res.statusText || `request failed (${res.status})`, res.status, e.code, e)
   }
   return { text, gen }
 }
@@ -129,9 +133,9 @@ const container = (name: string) => `/containers/${enc(name)}`
 export const api = {
   eventsPath: () => `${base}/events`,
 
-  start: (name: string, takeover = false) => on<ServerView>('POST', `${server(name)}/start`, { takeover }),
+  start: (name: string) => on<ServerView>('POST', `${server(name)}/start`, {}),
   stop: (name: string) => on<ServerView>('POST', `${server(name)}/stop`, {}),
-  restart: (name: string, takeover = false) => on<ServerView>('POST', `${server(name)}/restart`, { takeover }),
+  restart: (name: string) => on<ServerView>('POST', `${server(name)}/restart`, {}),
   bulk: (action: BulkAction, target: BulkTarget) =>
     on<{ results: BulkResult[] }>('POST', '/bulk', { action, ...target }),
   clearLogs: (name: string) => on<{ ok: boolean }>('DELETE', `${server(name)}/logs`),
@@ -156,7 +160,8 @@ export const api = {
   session: () => request<{ authenticated: boolean }>('GET', `${LOCAL}/session`),
 
   listeners: () => on<{ listeners: ListenerView[] }>('GET', '/listeners'),
-  killListener: (pid: number, port: number) => on<{ ok: boolean }>('POST', `/listeners/kill`, { pid, port }),
+  /** Frees a port; a 409 with code `busy` carries the process still holding it as `holder`. */
+  killListener: (req: KillRequest) => on<{ code: 'free'; server?: ServerView }>('POST', `/listeners/kill`, req),
   discover: (root?: string) =>
     on<DiscoverResponse>('GET', `/discover${root ? `?root=${enc(root)}` : ''}`).then((r) => ({
       ...r,

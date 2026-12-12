@@ -12,6 +12,9 @@ struct AppActions {
     let installCLI: () -> Void
     let connectAgents: () -> Void
     let about: () -> Void
+    /// Asks before stopping the process holding a server's port, then
+    /// starts the server.
+    let stopAndStart: (Server) -> Void
 }
 
 @MainActor
@@ -58,7 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self?.popover.performClose(nil)
                 NSApp.activate()
                 NSApp.orderFrontStandardAboutPanel(nil)
-            })
+            },
+            stopAndStart: { [weak self] v in self?.stopAndStart(v) })
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
@@ -211,6 +215,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task { @MainActor in
             if await store.disconnectRemote() { openDashboard(route: route) }
+        }
+    }
+
+    /// Asks before the daemon stops the process holding the port of `v`
+    /// and starts `v`; when the process outlasts SIGTERM, offers Force Kill
+    /// for the process holding the port then.
+    private func stopAndStart(_ v: Server) {
+        guard let first = v.external, first.known else { return }
+        popover.performClose(nil)
+        NSApp.activate()
+        let ask = NSAlert()
+        let port = first.port ?? v.port
+        let cmd = first.command ?? "?"
+        ask.messageText = L.t("Stop the process on port \(port) and start \(v.name)?", "Zatrzymać proces na porcie \(port) i uruchomić \(v.name)?")
+        ask.informativeText = L.t("\(cmd) (pid \(first.pid ?? 0)) is sent SIGTERM; once the port is free, \(v.name) starts. Unsaved work in that process is lost.",
+                                  "Proces \(cmd) (pid \(first.pid ?? 0)) otrzyma sygnał SIGTERM; gdy port się zwolni, serwer \(v.name) zostanie uruchomiony. Niezapisana praca w tym procesie zostanie utracona.")
+        ask.addButton(withTitle: L.t("Stop It and Start", "Zatrzymaj go i uruchom"))
+        ask.addButton(withTitle: L.t("Cancel", "Anuluj"))
+        guard ask.runModal() == .alertFirstButtonReturn else { return }
+        Task { @MainActor in
+            var holder = first
+            var force = false
+            while true {
+                let still: PortHolder
+                do {
+                    guard case .busy(let h) = try await store.freePort(v, holder: holder, force: force) else { return }
+                    still = h
+                } catch {
+                    // The panel is closed by now: the answer gets its own alert.
+                    let failed = NSAlert()
+                    failed.messageText = L.t("\(v.name) did not start", "Serwer \(v.name) nie został uruchomiony")
+                    failed.informativeText = error.localizedDescription
+                    NSApp.activate()
+                    failed.runModal()
+                    return
+                }
+                let alert = NSAlert()
+                alert.messageText = L.t("Port \(still.port ?? port) is still busy", "Port \(still.port ?? port) jest nadal zajęty")
+                alert.informativeText = L.t("\(still.command ?? "?") (pid \(still.pid ?? 0)) did not end after SIGTERM. Force Kill sends SIGKILL; unsaved work in it is lost.",
+                                            "Proces \(still.command ?? "?") (pid \(still.pid ?? 0)) nie zakończył się po sygnale SIGTERM. „Wymuś zakończenie” wysyła SIGKILL; niezapisana praca w nim zostanie utracona.")
+                alert.addButton(withTitle: L.t("Force Kill", "Wymuś zakończenie"))
+                alert.addButton(withTitle: L.t("Cancel", "Anuluj"))
+                NSApp.activate()
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                holder = still
+                force = true
+            }
         }
     }
 

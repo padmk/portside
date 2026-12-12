@@ -3,6 +3,7 @@ package supervisor
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -110,7 +111,10 @@ func (s *Supervisor) watchReady(_ string, p *proc, gen int) {
 		}
 		if readyLog != "" {
 			ready = false
-			if reason == "" {
+			switch {
+			case readyLogExpired(started, time.Now()):
+				reason = readyLogTimeoutNote(readyLog)
+			case reason == "":
 				reason = "waiting for a line matching " + readyLog
 			}
 		}
@@ -212,8 +216,28 @@ const ReadyTimeout = 90 * time.Second
 // done in a run that ended at or after since (see taskStateLocked). A
 // server or task that ended or could not start fails with a *waitFailure.
 func (s *Supervisor) WaitReady(ctx context.Context, name string, since time.Time, timeout time.Duration) error {
-	return s.waitReady(ctx, func() *proc { return s.procs[name] }, name, since, timeout)
+	return s.waitReady(ctx, func() *proc { return s.procs[name] }, name, since, timeout, readyWait{})
 }
+
+// readyWait is how a start waits for a prerequisite. patient keeps
+// waiting through any state until the deadline (an automatic restart
+// waits for a prerequisite to come back rather than failing at once), and
+// still, checked under s.mu, ends the wait with errStartWithdrawn once it
+// reports false (the start waiting was stopped or replaced). once checks
+// once and returns errNotReady instead of waiting.
+type readyWait struct {
+	patient bool
+	still   func() bool
+	once    bool
+}
+
+// errNotReady is a check made once (readyWait.once) that found the server
+// not ready yet.
+var errNotReady = errors.New("not ready yet")
+
+// errStartWithdrawn ends a wait for a prerequisite whose start was stopped
+// or replaced: what replaced it stands.
+var errStartWithdrawn = errors.New("the start was withdrawn")
 
 // configuredAs returns a lookup of p while it is in the config, under
 // whatever name it has.
@@ -226,13 +250,28 @@ func (s *Supervisor) configuredAs(p *proc) func() *proc {
 	}
 }
 
+// readyLastSeenLocked reports whether p was ready when last seen, for a
+// start that needs it since: a task whose run since then succeeded, or a
+// server running whose listener was not lost at its latest check
+// (missingSince). It is what waitReady finds without its live probe of a
+// server's port, which updates missingSince: the readiness a start checks
+// under the lock that launches its process, right after its wait.
+func readyLastSeenLocked(p *proc, since time.Time) bool {
+	if p.cfg.Oneshot {
+		return taskStateLocked(p, since) == taskDone
+	}
+	return p.status() == Running && p.missingSince.IsZero()
+}
+
 // waitReady is WaitReady for the server lookup finds under s.mu, known as
-// name until then.
-func (s *Supervisor) waitReady(ctx context.Context, lookup func() *proc, name string, since time.Time, timeout time.Duration) error {
+// name until then, waiting as how says. The deadline is a timer of s.sys.
+func (s *Supervisor) waitReady(ctx context.Context, lookup func() *proc, name string, since time.Time, timeout time.Duration, how readyWait) error {
 	ch := s.Subscribe()
 	defer s.Unsubscribe(ch)
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
+	var deadline <-chan time.Time
+	if !how.once {
+		deadline = s.sys.after(timeout)
+	}
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
 	for {
@@ -252,6 +291,7 @@ func (s *Supervisor) waitReady(ctx context.Context, lookup func() *proc, name st
 		var health string
 		var tail []string
 		var progress taskState
+		withdrawn := how.still != nil && !how.still()
 		if ok {
 			st, note, wanted, port, health, gen = p.status(), p.note, p.wanted(), p.running.Port, p.running.Health, p.gen
 			if st == Crashed || st == Exited {
@@ -263,11 +303,13 @@ func (s *Supervisor) waitReady(ctx context.Context, lookup func() *proc, name st
 		}
 		s.mu.Unlock()
 		switch {
+		case withdrawn:
+			return errStartWithdrawn
 		case !ok:
 			return fmt.Errorf("unknown server %q", name)
 		case task && progress == taskDone:
 			return nil
-		case task && progress == taskFailed:
+		case task && progress == taskFailed && !how.patient:
 			return &waitFailure{name: name, reason: cmp.Or(note, string(st)), tail: tail}
 		case task:
 		case st == Running:
@@ -284,22 +326,32 @@ func (s *Supervisor) waitReady(ctx context.Context, lookup func() *proc, name st
 			if !current {
 				continue
 			}
-			if reason != "" {
-				if strings.HasPrefix(reason, "waiting for port ") {
-					reason = fmt.Sprintf("not listening on :%d", port)
-				}
+			if reason == "" {
+				return nil
+			}
+			if strings.HasPrefix(reason, "waiting for port ") {
+				reason = fmt.Sprintf("not listening on :%d", port)
+			}
+			if !how.patient {
 				return fmt.Errorf("%s: %s", name, reason)
 			}
-			return nil
+			note = reason
+		case how.patient:
 		case st == Stopped && wanted:
 		case st == Crashed, st == Exited, st == Blocked, st == Stopped:
 			return &waitFailure{name: name, reason: cmp.Or(note, string(st)), tail: tail}
 		}
+		if how.once {
+			return errNotReady
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-deadline.C:
+		case <-deadline:
 			switch {
+			case how.patient && st != Starting && st != Running && st != Stopping:
+				// Down: say so, with why when the note tells.
+				note = strings.TrimSuffix(string(st)+": "+note, ": ")
 			case note != "":
 			case task:
 				note = "still running"

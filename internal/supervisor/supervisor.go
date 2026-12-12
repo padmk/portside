@@ -58,18 +58,17 @@ type proc struct {
 	// changes it.
 	ph phase
 	// doneAt is when the task's last run that exited with code 0 ended.
-	doneAt        time.Time
-	listenPorts   []int
-	listenHost    string
-	missingSince  time.Time
-	externalStart string
-	running       config.Server // configuration the live process was started with
-	note          string        // short human explanation of the status
-	startedAt     time.Time
-	readyAt       time.Time
-	logReady      atomic.Bool   // a line of this generation's output matched ready_log
-	readyMatch    *readyMatcher // matches ready_log while waiting for it; nil otherwise
-	exitedAt      time.Time
+	doneAt       time.Time
+	listenPorts  []int
+	listenHost   string
+	missingSince time.Time
+	running      config.Server // configuration the live process was started with
+	note         string        // short human explanation of the status
+	startedAt    time.Time
+	readyAt      time.Time
+	logReady     atomic.Bool   // a line of this generation's output matched ready_log
+	readyMatch   *readyMatcher // matches ready_log while waiting for it; nil otherwise
+	exitedAt     time.Time
 	// settledAt is when the latest run or start attempt ended: an exit, a
 	// failed start or a stop of a server waiting to start. A task's waiters
 	// compare it with when they asked (see taskStateLocked).
@@ -81,8 +80,16 @@ type proc struct {
 	// (see Supervisor.endings).
 	ending   chan struct{}
 	startSeq int // bumped by every start request and Stop; a launch proceeds only with the latest
-	retries  int
-	trigger  string // what began the latest round of runs and automatic restarts (triggerStart and others)
+	// preflights counts the starts between their checks under the lock and
+	// their launch (the port release, the shell environment); an upgrade in
+	// place waits until there are none.
+	preflights atomic.Int32
+	// preflightToken is the token of the start that entered its preflight
+	// last: one a Stop or a newer start replaced launches nothing, so it
+	// holds no upgrade up.
+	preflightToken atomic.Int64
+	retries        int
+	trigger        string // what began the latest round of runs and automatic restarts (triggerStart and others)
 	// streak counts crash reports in a row without the server ready in
 	// between; incident is the event of a problem a hook reported that has
 	// not ended (see readyLocked), and incidentSince when that began.
@@ -150,12 +157,15 @@ type Supervisor struct {
 	state   string
 	changes notify.Signals
 	closing bool
+	// shutdownAccepted is set once a shutdown was accepted, before it
+	// begins (RefuseStarts); see startsRefusedLocked.
+	shutdownAccepted bool
+	// shutdown is the daemon's shutdown once it has begun (closing is set
+	// too), nil before.
+	shutdown *shutdown
 	// handoff is set while the servers are being handed to the binary this
 	// daemon re-executes; closing is set too.
-	handoff bool
-	// paused holds the terminal readers PrepareHandoff paused, which a
-	// failed handoff resumes.
-	paused   []*outputReader
+	handoff  bool
 	notifier func(title, msg string)
 	selfPID  int
 	// release frees a port this daemon holds for another purpose before a
@@ -202,6 +212,11 @@ type Supervisor struct {
 	// handedOver holds the servers adopted from the daemon this one
 	// replaced; Recover leaves them to their own state.
 	handedOver map[string]bool
+	// observers start the output readers, exit waits and readiness checks
+	// of the adopted runs: Recover starts them once it has run, or, when it
+	// was told not to restore (a stop came during the upgrade), Shutdown
+	// does, once nothing can start any more.
+	observers []func()
 	// handoffEnd is signalled when an upgrade in place fails or turns into
 	// a shutdown (see awaitHandoffLocked).
 	handoffEnd *sync.Cond
@@ -262,7 +277,6 @@ func newWithClock(cfg *config.Config, stateDir string, now func() time.Time) *Su
 	s.handoffEnd = sync.NewCond(&s.mu)
 	s.applyLocked(cfg)
 	s.previous = s.load()
-	s.restoreTemporaryLocked(s.previous.Temporary)
 	s.restoreHistoryLocked(s.previous.Servers)
 	for _, p := range s.procs {
 		syncScheduleLocked(p, s.now()) // Recover saves the state
@@ -344,53 +358,93 @@ func (s *Supervisor) changedLocked() {
 
 // Apply swaps in a new configuration. Running servers keep running; if their
 // definition changed they are flagged as stale until restarted. Servers that
-// disappeared from the file are stopped.
-func (s *Supervisor) Apply(cfg *config.Config) {
+// disappeared from the file are stopped, and Apply returns once their
+// process groups are gone, so a rename (the old name removed, the new one
+// added stopped) never has two groups of one server.
+func (s *Supervisor) Apply(cfg *config.Config) { s.ApplyStarting(cfg, "") }
+
+// ApplyStarting is Apply that also starts start, when it names an enabled
+// configured server that is down once cfg applies, as Start does. The start
+// is reserved under the lock that adds the server, so a Stop of it from the
+// moment its name exists wins.
+//
+// Servers cfg drops end before cfg applies: they are marked removed (no
+// start of theirs goes ahead) and stopped, and only then do the names cfg
+// adds exist, so a new name (a rename, or a configured server taking a
+// temporary copy's name) is never started next to the old group.
+func (s *Supervisor) ApplyStarting(cfg *config.Config, start string) {
 	s.mu.Lock()
-	removed := s.applyLocked(cfg)
+	var going []string
+	for name, p := range s.procs {
+		if droppedBy(cfg, name, p) {
+			p.removed = true
+			if p.live() != nil || p.ending != nil || p.request() != nil {
+				going = append(going, name)
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, name := range going {
+		_ = s.Stop(name)
+	}
+
+	s.mu.Lock()
+	removed, ending := s.applyLocked(cfg)
 	s.syncSchedulesLocked()
+	var launch *proc
+	var deps []*proc
+	var token int
+	since := time.Now()
+	if p := s.procs[start]; start != "" && p != nil && p.temp == nil && p.cfg.Enabled && !s.startsRefusedLocked() && p.live() == nil && p.request() == nil {
+		p.retries = 0
+		s.transitionLocked(p, evRequest{req: startRequest{trigger: triggerStart, at: since}})
+		launch, deps, token = p, s.depsLocked(p, StartOptions{trigger: triggerStart}), p.startSeq
+	}
 	s.changedLocked()
 	s.mu.Unlock()
+	// Removed servers that came back to life meanwhile, which the first
+	// round could not end.
 	for _, name := range removed {
 		_ = s.Stop(name)
 	}
+	for _, e := range ending {
+		<-e
+	}
+	if launch != nil {
+		_ = s.launch(launch, deps, StartOptions{trigger: triggerStart, Since: since}, token)
+	}
 }
 
-// ApplyRenamed preserves a live process and its logs when an edit renames it.
-func (s *Supervisor) ApplyRenamed(cfg *config.Config, old, name string) {
+// Dropped returns the servers, temporary copies among them, that applying
+// cfg would remove.
+func (s *Supervisor) Dropped(cfg *config.Config) []string {
 	s.mu.Lock()
-	if old != name {
-		if p := s.procs[old]; p != nil && s.procs[name] == nil {
-			delete(s.procs, old)
-			s.procs[name] = p
-			p.cfg.Name = name
-			p.running.Name = name
-			p.logs.retarget(s.logDir, name)
-			// A stop still ending its group goes with it, so a start of the
-			// new name waits for that group.
-			// A start under way goes on: it holds the server, not its name.
-			if e, ok := s.endings[p.ending]; ok && p.ending != nil {
-				e.name = name
-				s.endings[p.ending] = e
-			}
-		}
-		for _, q := range s.procs {
-			if q.temp != nil && q.temp.Origin == old {
-				q.temp.Origin = name
-			}
+	defer s.mu.Unlock()
+	var out []string
+	for name, p := range s.procs {
+		if droppedBy(cfg, name, p) {
+			out = append(out, name)
 		}
 	}
-	removed := s.applyLocked(cfg)
-	s.syncSchedulesLocked()
-	s.saveLocked()
-	s.changedLocked()
-	s.mu.Unlock()
-	for _, n := range removed {
-		_ = s.Stop(n)
-	}
+	return out
 }
 
-func (s *Supervisor) applyLocked(cfg *config.Config) []string {
+// droppedBy reports whether cfg drops the server p, known as name: it is
+// not among cfg's servers, a temporary copy whose origin cfg drops, or a
+// temporary copy whose name cfg gives to a configured server.
+func droppedBy(cfg *config.Config, name string, p *proc) bool {
+	_, configured := cfg.Server(name)
+	if p.temp == nil {
+		return !configured
+	}
+	_, origin := cfg.Server(p.temp.Origin)
+	return configured || !origin
+}
+
+// applyLocked applies cfg and returns the removed servers that still run,
+// for the caller to stop, and the ends of the groups that removed servers
+// without a live leader are still ending.
+func (s *Supervisor) applyLocked(cfg *config.Config) (removed []string, ending []chan struct{}) {
 	s.cfg = cfg
 	s.env.setOwn(cfg.OwnEnv)
 	keep := map[string]bool{}
@@ -403,12 +457,18 @@ func (s *Supervisor) applyLocked(cfg *config.Config) []string {
 			p.cfg = sv
 			p.removed = false
 			continue
-		} else if ok {
-			// A configured server now has a temporary server's name.
+		} else if ok && p.live() != nil {
+			// A configured server now has the name of a temporary copy
+			// that ApplyStarting could not end; it carries on as that
+			// server.
 			p.temp = nil
 			p.cfg = sv
 			p.removed = false
 			continue
+		} else if ok {
+			// A configured server now has the name of a temporary copy
+			// that has ended: the server starts fresh.
+			p.logs.Close()
 		}
 		s.procs[sv.Name] = &proc{
 			cfg:  sv,
@@ -417,9 +477,10 @@ func (s *Supervisor) applyLocked(cfg *config.Config) []string {
 			rows: defaultRows,
 		}
 	}
-	var removed []string
 	for name, p := range s.procs {
-		if keep[name] || (p.temp != nil && !p.removed && s.updateTemporaryLocked(p)) {
+		// A temporary copy keeps the definition it was created with, for
+		// as long as its origin is configured.
+		if keep[name] || (p.temp != nil && !p.removed && s.originLocked(p)) {
 			continue
 		}
 		if p.live() != nil {
@@ -435,13 +496,15 @@ func (s *Supervisor) applyLocked(cfg *config.Config) []string {
 		if p.request() != nil {
 			s.transitionLocked(p, evStop{})
 		}
+		if p.ending != nil {
+			ending = append(ending, p.ending)
+		}
 		p.logs.Close()
 		delete(s.procs, name)
 	}
-	// After temporary copies took their origin's new settings.
 	cancelled := false
 	for _, p := range s.procs {
-		if pd := p.pending(); pd != nil && ((pd.kind == pendingRetry && !p.cfg.RetriesAfterGivingUp()) || (pd.kind == pendingRestart && p.cfg.Restart == config.RestartNo)) {
+		if p.pending() != nil && p.cfg.Restart == config.RestartNo {
 			s.transitionLocked(p, evCancelPending{})
 			cancelled = true
 		}
@@ -451,7 +514,7 @@ func (s *Supervisor) applyLocked(cfg *config.Config) []string {
 	}
 	s.reorderLocked()
 	s.wakeWatchesLocked()
-	return removed
+	return removed, ending
 }
 
 func (p *proc) alive() bool {

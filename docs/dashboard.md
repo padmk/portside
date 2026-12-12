@@ -38,7 +38,7 @@ CPU and memory are shown per server, summed over its whole process tree, with sp
 - **done** for a [task](configuration.md#tasks) whose last run exited with code 0 (a hollow green light). A task is marked **task** and shows `starting` (**Running...**) while it runs. Group headers count servers only, not tasks.
 - `crashed` with the exit code.
 - `blocked` when another process holds the port.
-- `external` for a stopped server whose port a program Portside did not start holds. The dashboard names that program, and you can take the port over in one click.
+- `external` for a stopped server whose port a program Portside did not start holds. The dashboard names that program, and **Stop it and start** stops it and then starts the server, after you confirm ([Killing processes](security.md#killing-processes)); a program that outlasts `SIGTERM` gets **Force kill**.
 
 A server with a [schedule](configuration.md#schedules) carries a chip with its next run, such as **next 09:00** (**scheduled** while it is disabled); its tooltip shows the expression and the last scheduled run. In the detail pane, a server with [`watch`](configuration.md#restart-on-file-changes) is marked **watching**, with its patterns in the tooltip.
 
@@ -58,7 +58,7 @@ Everything in the [config file](configuration.md) can be set from the dashboard;
 
 - **General**: **Startup** (launch at login, see above, and bringing servers back after a restart, `restore`), **Projects** (the projects folder, `root`, and the editor and terminal the dashboard opens) and the language.
 - **Appearance**: light, dark or system mode, the palette, the overview layout and, in the macOS app, the app's icon (also in the menu bar app's menu). Mode, palette, layout and language are kept in this browser.
-- **Servers**: defaults for every server, which a server's own **Advanced** settings override: `stop_timeout`, `retry_after` and `memory_limit`, and the command **Start Docker** runs (`docker_start`).
+- **Servers**: defaults for every server, which a server's own **Advanced** settings override: `stop_timeout` and `memory_limit`, and the command **Start Docker** runs (`docker_start`).
 - **Events**: desktop notifications (`notify`), `unready_after`, and the [hook commands](configuration.md#hook-commands) `on_crash`, `on_unready` and `on_recover`.
 - **Environment**: `shell`, the login shell's environment (`login_env`), `umask`, the `PATH` folders (`path`) and environment variables for every server (`env`).
 - **Coding agents**: [setup](coding-agents.md#setup) on this computer.
@@ -66,7 +66,7 @@ Everything in the [config file](configuration.md) can be set from the dashboard;
 
 The editor, terminal, theme, language and launch at login apply at once. The values from the config file are saved together with **Save** at the bottom, which says when there are unsaved changes; closing Settings or leaving for another window with unsaved changes asks first. An invalid value, such as `unready_after = "soon"`, is refused with the daemon's message and nothing is written. The footer shows the daemon's version.
 
-A server's form (**Add** or **Edit** in its menu) has the common fields, **It's a task (runs once)** for a [task](configuration.md#tasks), which hides the port, `health` and readiness, and **Advanced** with the rest of the [server keys](configuration.md#server-keys): readiness (`ready_log`, `ready_after`), lifecycle and limits (`stop_timeout`, `retry_after`, `memory_limit`, `enabled`), `schedule` and `watch`, the hook commands with `unready_after` (empty inherits the top-level command, **None for this server** writes `""`), the tool environment (`wrap`), `umask` and `lan`, and `open`, `icon` and Compose `projects`. **Advanced** opens by itself when any of these is set.
+A server's form (**Add** or **Edit** in its menu) has the common fields, **It's a task (runs once)** for a [task](configuration.md#tasks), which hides the port, `health` and readiness, and **Advanced** with the rest of the [server keys](configuration.md#server-keys): readiness (`ready_log`, `ready_after`), lifecycle and limits (`stop_timeout`, `memory_limit`, `enabled`), `schedule` and `watch`, the hook commands with `unready_after` (empty inherits the top-level command, **None for this server** writes `""`), the tool environment (`wrap`), `umask` and `lan`, and `open`, `icon` and Compose `projects`. **Advanced** opens by itself when any of these is set.
 
 ## Themes
 

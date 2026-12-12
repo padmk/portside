@@ -6,9 +6,9 @@ import (
 )
 
 // overMemoryLocked checks a usage sample of p's process tree, mem bytes,
-// against its memory_limit. Over it, p is marked stopping with the note
-// the crash will carry, and the returned effects end its group the way
-// Stop does. The latest configuration's limit applies, so a changed limit
+// against its memory_limit. Over it, p is stopped as by Stop, with the note
+// it keeps once stopped (reported like a crash, and not restarted), and
+// the returned effects end its group. The latest configuration's limit applies, so a changed limit
 // takes effect at the next sample without a restart. Nothing is stopped
 // while the server is already stopping, nor while the daemon shuts down
 // or hands its servers to a new binary.

@@ -302,72 +302,6 @@ func TestAutomaticRestartPreflightIsStarting(t *testing.T) {
 	h.gate.open(false)
 }
 
-// A dependency renamed while a server waits for it is still waited for:
-// the start goes on once it is done, under its new name.
-func TestRenamedDependencyIsStillWaitedFor(t *testing.T) {
-	h := newHarness(t)
-	h.name = "db"
-	h.m.task = true
-	h.port = freeModelPort(t)
-	webDir := t.TempDir()
-	webPort := freeModelPort(t)
-	cfgWith := func(db string) *config.Config {
-		h.name = db
-		c := h.config()
-		c.Servers = append(c.Servers, config.Server{Name: "web", Cmd: "fake", Dir: webDir, Port: webPort, Enabled: true, Restart: config.RestartNo, Stop: time.Hour, DependsOn: []string{db}})
-		return c
-	}
-	h.s = h.newSupervisor(cfgWith("db"))
-	t.Cleanup(h.cleanup)
-	h.gate.close(h.daemon)
-	if err := h.s.Start("web", StartOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	h.gate.await(t) // the task's preflight
-	h.s.ApplyRenamed(cfgWith("db2"), "db", "db2")
-	h.gate.open(false)
-	waitFor(t, "the task runs", func() bool { return h.live() != nil })
-	h.quiet(50 * time.Millisecond)
-	h.exitLive(t, 0)
-	waitFor(t, "web launched", func() bool {
-		h.w.mu.Lock()
-		defer h.w.mu.Unlock()
-		return h.w.launches[webDir] == 1
-	})
-}
-
-// A Compose start renamed while it waits in its preflight still counts the
-// port its own containers publish as its own, under the new name.
-func TestRenamedComposeStartKeepsItsPublishedPort(t *testing.T) {
-	h := newHarness(t)
-	h.name = "db"
-	h.port = freeModelPort(t)
-	cfgAs := func(name string) *config.Config {
-		h.name = name
-		c := h.config()
-		c.Servers[0].Cmd = "docker compose up"
-		return c
-	}
-	h.s = h.newSupervisor(cfgAs("db"))
-	t.Cleanup(h.cleanup)
-	h.w.mu.Lock()
-	h.w.busy = map[int]bool{h.port: true}
-	h.w.mu.Unlock()
-	h.s.SetPublishedPorts(func(server string, port int) bool { return server == "db2" && port == h.port })
-	h.gate.close(h.daemon)
-	h.call(func() { _ = h.s.Start("db", StartOptions{}) })
-	h.gate.await(t)
-	h.s.ApplyRenamed(cfgAs("db2"), "db", "db2")
-	h.gate.open(false)
-	h.calls.Wait()
-	if v := viewOf(h.s, "db2"); v.Status == Blocked {
-		t.Fatalf("the renamed start found its own published port taken: %s", v.Note)
-	}
-	if n := h.launches(); n != 1 {
-		t.Fatalf("%d launches, want 1", n)
-	}
-}
-
 // A due automatic restart is announced as it begins, and its port counts
 // as wanted through the preflight.
 func TestDueRestartIsAnnounced(t *testing.T) {
@@ -521,5 +455,107 @@ func TestStopCancelsAWaitingBulkRestart(t *testing.T) {
 	h.quiet(50 * time.Millisecond)
 	if v, n := viewOf(h.s, h.name), h.launchesIn(h.dir); n != 1 || v.Status != Stopped || v.Wanted {
 		t.Errorf("web after the restart: status %s, wanted %v, %d launches; want stopped, 1 launch", v.Status, v.Wanted, n)
+	}
+}
+
+// fire runs the timers due within d of the fake clock, letting each settle.
+func (h *harness) fire(d time.Duration) {
+	until := h.w.clock().Add(d)
+	for tm := h.w.nextTimer(until); tm != nil; tm = h.w.nextTimer(until) {
+		go tm.f()
+		h.quiet(30 * time.Millisecond)
+	}
+}
+
+// A process group that a leader which exited on its own left behind, and
+// that is still present after SIGKILL, stays the server's until it is
+// gone: the server offers Stop and not Start, a Start is refused naming
+// the group, an upgrade in place is refused, and a Stop ends the group
+// again. Once the group is gone, the server starts.
+func TestGroupLeftAfterSIGKILLStaysKnownUntilGone(t *testing.T) {
+	h := fakeHarness(t, config.RestartNo, false)
+	if err := h.s.Start(h.name, StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "running", func() bool { return h.live() != nil })
+	old := h.live()
+	h.w.mu.Lock()
+	old.orphan, old.stuck = true, true // a member that ignores every signal
+	h.w.exitLocked(old, 1, true)
+	_ = old.tty.Close()
+	old.tty = nil
+	h.w.mu.Unlock()
+	want := groupSurvivedError{pgid: old.pid}
+	waitFor(t, "the group reported", func() bool {
+		h.fire(5 * time.Second) // SIGTERM, then SIGKILL 2 s later
+		return viewOf(h.s, h.name).Note == want.Error()
+	})
+	if v := viewOf(h.s, h.name); !v.CanStop() || v.CanStart() || !v.CanRestart() {
+		t.Fatalf("with the group left: %s, canStop %v, canStart %v, canRestart %v", v.Status, v.CanStop(), v.CanStart(), v.CanRestart())
+	}
+	if err := h.s.Start(h.name, StartOptions{}); !errors.As(err, new(groupSurvivedError)) {
+		t.Fatalf("Start next to the group returned %v, want %q", err, want)
+	}
+	if _, err := h.s.PrepareHandoff(); err == nil {
+		h.s.CancelHandoff()
+		t.Fatal("an upgrade in place was allowed while the group is present")
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- h.s.Stop(h.name) }()
+	var err error
+wait:
+	for range 50 {
+		h.fire(time.Hour) // the grace period, SIGTERM's 3 s, then killWait
+		select {
+		case err = <-stopped:
+			break wait
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if !errors.As(err, new(groupSurvivedError)) {
+		t.Fatalf("a Stop of the server with its group left returned %v, want %q", err, want)
+	}
+	h.w.mu.Lock()
+	old.stuck, old.orphan = false, false
+	h.w.closeIfGoneLocked(old)
+	h.w.mu.Unlock()
+	waitFor(t, "the group forgotten", func() bool { v := viewOf(h.s, h.name); return v.CanStart() && v.Note == "" })
+	if err := h.s.Start(h.name, StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "relaunch", func() bool { return h.launches() == 2 })
+}
+
+// The reader of a server's terminal ends once wait closes the terminal at
+// the run's end, also while a process left behind keeps the terminal's
+// other side open and outlives its end (here one that ignores SIGKILL).
+func TestTerminalReaderEndsWhenTheRunClosesIt(t *testing.T) {
+	h := fakeHarness(t, config.RestartNo, false)
+	if err := h.s.Start(h.name, StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "running", func() bool { return h.live() != nil })
+	h.s.mu.Lock()
+	r := h.s.procs[h.name].live()
+	h.s.mu.Unlock()
+	old := h.live()
+	h.w.mu.Lock()
+	old.orphan, old.stuck = true, true // keeps the terminal open
+	h.w.exitLocked(old, 1, true)
+	h.w.mu.Unlock()
+	waitFor(t, "the run's end", func() bool {
+		h.fire(5 * time.Second) // the wait for the last output, the leftovers' end
+		return viewOf(h.s, h.name).Status == Crashed
+	})
+	select {
+	case <-r.copied:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the terminal's reader still reads after the run closed the terminal")
+	}
+	h.w.mu.Lock()
+	open := old.tty != nil
+	h.w.mu.Unlock()
+	if !open {
+		t.Fatal("the terminal's other side closed, so the test proves nothing")
 	}
 }

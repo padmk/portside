@@ -41,11 +41,16 @@ type Listener struct {
 	// Addresses are the local addresses the process listens on at Port, as
 	// lsof or ss write them ("127.0.0.1", "[::1]", "*"), in the order found.
 	Addresses []string `json:"addresses,omitempty"`
+	// Start is the process's start time as the daemon identifies it, set
+	// where a client may ask to stop the process: with the pid it names
+	// that process only, also once the pid passes to another one.
+	Start string `json:"start,omitempty"`
 }
 
-// Same reports whether two listeners describe the same sockets.
+// Same reports whether two listeners describe the same sockets held by the
+// same process.
 func (l Listener) Same(o Listener) bool {
-	return l.Port == o.Port && l.PID == o.PID && l.Command == o.Command && l.Cwd == o.Cwd && slices.Equal(l.Addresses, o.Addresses)
+	return l.Port == o.Port && l.PID == o.PID && l.Command == o.Command && l.Cwd == o.Cwd && slices.Equal(l.Addresses, o.Addresses) && l.Start == o.Start
 }
 
 func run(ctx context.Context, name string, args ...string) ([]byte, error) {

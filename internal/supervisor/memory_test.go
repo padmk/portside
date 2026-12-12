@@ -49,12 +49,17 @@ func sampleUsage(s *Supervisor) { s.check(context.Background(), map[string]int{}
 
 const memoryNote = "used 2.3 GB, over memory_limit 2 GB"
 
-// A sample over memory_limit ends the group the way Stop does (one Ctrl-C
-// for a server that exits on it) and counts as a crash, also with exit
-// code 0: on_crash gets the note and the server stays wanted only as its
-// restart policy decides.
-func TestMemoryLimitStopsAsACrash(t *testing.T) {
+// A sample over memory_limit is an ordinary Stop (one Ctrl-C for a server
+// that exits on it) with a note of the measured usage and the limit: the
+// server ends stopped and not wanted, also with exit code 0, and on_crash
+// and the desktop notification report it.
+func TestMemoryLimitStops(t *testing.T) {
 	s, rss, calls, ints := memoryServer(t, `trap 'echo int >> "$INTS"; exit 0' INT; echo up; while :; do sleep 0.1; done`, config.RestartNo)
+	notes := make(chan string, 4)
+	s.mu.Lock()
+	s.cfg.Notify = true
+	s.notifier = func(title, msg string) { notes <- title + ": " + msg }
+	s.mu.Unlock()
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -66,56 +71,61 @@ func TestMemoryLimitStopsAsACrash(t *testing.T) {
 	}
 	rss.Store(2.3e9)
 	sampleUsage(s)
-	if v := viewOf(s, "web"); v.Status != Stopping || v.Note != memoryNote {
-		t.Fatalf("over the limit: %s %q", v.Status, v.Note)
+	if v := viewOf(s, "web"); v.Status != Stopping || v.Note != memoryNote || v.Wanted {
+		t.Fatalf("over the limit: %+v", v)
 	}
 	sampleUsage(s) // a second sample during the stop sends nothing more
-	waitStatus(t, s, "web", Crashed)
-	if v := viewOf(s, "web"); v.Note != memoryNote || v.Wanted {
+	waitStatus(t, s, "web", Stopped)
+	if v := viewOf(s, "web"); v.Note != memoryNote || v.Wanted || v.RestartPending {
 		t.Fatalf("after the stop: %+v", v)
 	}
 	if got := hookCalls(t, calls, 5*time.Second); len(got) != 1 || got[0] != "web|0|0|"+memoryNote {
 		t.Fatalf("on_crash calls = %q", got)
 	}
+	select {
+	case n := <-notes:
+		if !strings.HasPrefix(n, "web stopped: ") || !strings.Contains(n, memoryNote) {
+			t.Errorf("notification %q", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("no notification")
+	}
 	if data, _ := os.ReadFile(ints); string(data) != "int\n" {
 		t.Fatalf("interrupts = %q, want one", data)
 	}
-	waitLog(t, s, "web", "crashed: "+memoryNote)
+	waitLog(t, s, "web", "stopped: "+memoryNote)
 }
 
-// The restart policy applies to a stop for memory_limit, and a changed
-// limit applies at the next sample.
-func TestMemoryLimitRestartPolicy(t *testing.T) {
+// No restart policy restarts a server memory_limit stopped: it stays
+// stopped until a Start, and a changed limit applies at the next sample.
+func TestMemoryLimitStaysStopped(t *testing.T) {
 	old := restartDelay
 	restartDelay = 10 * time.Millisecond
 	t.Cleanup(func() { restartDelay = old })
-	s, rss, calls, _ := memorySupervisor(t, config.RestartOnFailure)
+	s, rss, calls, _ := memorySupervisor(t, config.RestartAlways)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	waitLog(t, s, "web", upLine)
-	first := viewOf(s, "web").PID
 	rss.Store(2.3e9)
 	sampleUsage(s)
-	waitLog(t, s, "web", "crashed: "+memoryNote)
-	deadline := time.Now().Add(5 * time.Second)
-	for v := viewOf(s, "web"); v.PID == 0 || v.PID == first; v = viewOf(s, "web") {
-		if time.Now().After(deadline) {
-			t.Fatalf("not restarted: %+v", v)
-		}
-		time.Sleep(20 * time.Millisecond)
+	waitLog(t, s, "web", "stopped: "+memoryNote)
+	time.Sleep(500 * time.Millisecond) // many restart delays
+	if v := viewOf(s, "web"); v.Status != Stopped || v.PID != 0 || v.Wanted || v.RestartPending || v.Note != memoryNote {
+		t.Fatalf("after the stop: %+v", v)
 	}
-	if v := viewOf(s, "web"); !v.Wanted {
-		t.Fatalf("restarted but not wanted: %+v", v)
-	}
-	if got := hookCalls(t, calls, time.Second); got != nil {
-		t.Fatalf("on_crash ran although the server restarted: %q", got)
+	if got := hookCalls(t, calls, 5*time.Second); len(got) != 1 {
+		t.Fatalf("on_crash calls = %q", got)
 	}
 	s.mu.Lock()
 	s.procs["web"].cfg.MemoryLimit = config.Size{}
 	s.mu.Unlock()
+	if err := s.Start("web", StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, s, "web", Running)
 	sampleUsage(s)
-	if v := viewOf(s, "web"); v.PID == 0 || v.Status == Stopping {
+	if v := viewOf(s, "web"); v.PID == 0 || v.Status == Stopping || v.Note != "" {
 		t.Fatalf("stopped with the limit removed: %+v", v)
 	}
 }
@@ -146,8 +156,8 @@ func TestStopWinsOverMemoryLimit(t *testing.T) {
 }
 
 // Nothing is stopped for memory while the daemon hands its servers to a
-// new binary, nor for a task when no limit is set; a task over its limit
-// fails like any crash although it exits with code 0.
+// new binary; a task over its limit is stopped, not done, although it
+// exits with code 0.
 func TestMemoryLimitHandoffAndTask(t *testing.T) {
 	s, rss, _, _ := memorySupervisor(t, config.RestartNo)
 	s.procs["web"].cfg.Oneshot = true
@@ -167,8 +177,8 @@ func TestMemoryLimitHandoffAndTask(t *testing.T) {
 	s.closing, s.handoff = false, false
 	s.mu.Unlock()
 	sampleUsage(s)
-	waitStatus(t, s, "web", Crashed)
-	if v := viewOf(s, "web"); v.Note != memoryNote || strings.Contains(v.Note, "done") {
+	waitStatus(t, s, "web", Stopped)
+	if v := viewOf(s, "web"); v.Note != memoryNote || v.Done {
 		t.Fatalf("task over its limit: %+v", v)
 	}
 }

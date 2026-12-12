@@ -21,7 +21,6 @@ export interface Form {
   readyLog: string
   readyAfter: string
   stopTimeout: string
-  retryAfter: string
   memoryLimit: string
   enabled: boolean
   schedule: string
@@ -50,7 +49,7 @@ export const defaultRestart = (oneshot: boolean) => (oneshot ? 'no' : 'on-failur
 
 export const blank: Form = {
   name: '', dir: '', cmd: '', oneshot: false, port: '', group: '', dependsOn: [], restart: defaultRestart(false), health: '', env: [],
-  readyLog: '', readyAfter: '', stopTimeout: '', retryAfter: '', memoryLimit: '', enabled: true, schedule: '', watch: '',
+  readyLog: '', readyAfter: '', stopTimeout: '', memoryLimit: '', enabled: true, schedule: '', watch: '',
   wrap: 'auto', wrapCmd: '', umask: '', lan: false, open: '', icon: '', projects: '', unreadyAfter: '',
 }
 
@@ -70,7 +69,6 @@ export const fromSpec = (s: Spec): Form => ({
   readyLog: s.readyLog ?? '',
   readyAfter: s.readyAfter ?? '',
   stopTimeout: s.stopTimeout ?? '',
-  retryAfter: s.retryAfter ?? '',
   memoryLimit: s.memoryLimit ?? '',
   enabled: s.enabled !== false,
   schedule: s.schedule ?? '',
@@ -90,7 +88,7 @@ export const fromSpec = (s: Spec): Form => ({
 
 /** Whether any field of the Advanced section is set, so it opens with the form. */
 export const hasAdvanced = (f: Form) =>
-  [f.readyLog, f.readyAfter, f.stopTimeout, f.retryAfter, f.memoryLimit, f.schedule, f.watch, f.umask, f.open, f.icon, f.projects, f.unreadyAfter].some((v) => v !== '') ||
+  [f.readyLog, f.readyAfter, f.stopTimeout, f.memoryLimit, f.schedule, f.watch, f.umask, f.open, f.icon, f.projects, f.unreadyAfter].some((v) => v !== '') ||
   !f.enabled || f.lan || f.wrap !== 'auto' || HOOKS.some((h) => f[h] !== undefined)
 
 const text = (v: string) => v.trim() || undefined
@@ -114,7 +112,6 @@ export function toSpec(f: Form, base: Spec | null): Spec {
     readyAfter: task ? undefined : text(f.readyAfter),
     env: envMap(f.env),
     stopTimeout: text(f.stopTimeout),
-    retryAfter: text(f.retryAfter),
     memoryLimit: text(f.memoryLimit),
     enabled: f.enabled,
     schedule: text(f.schedule),

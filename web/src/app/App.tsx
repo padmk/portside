@@ -16,6 +16,7 @@ import { ShortcutsDialog } from '../features/settings/ShortcutsDialog'
 import { DetailPane } from '../features/servers/DetailPane'
 import { DetailRail } from '../features/servers/DetailRail'
 import { EmptyState } from '../features/servers/EmptyState'
+import { FreePortConfirm } from '../features/servers/FreePort'
 import { bulk } from '../features/servers/actions'
 import { useT } from '../i18n'
 import { useLive, type Connection } from '../state/live'
@@ -170,6 +171,7 @@ export function App() {
       {dialog?.kind === 'shortcuts' && <ShortcutsDialog />}
       {dialog?.kind === 'computers' && <ComputersDialog />}
       {dialog?.kind === 'palette' && state && <Palette state={state} />}
+      {dialog?.kind === 'stopAndStart' && <FreePortConfirm key={dialog.name} holder={dialog.holder} thenStart={dialog.name} onClose={closeDialog} />}
       {dialog?.kind === 'stopAll' && (
         <ConfirmDialog
           title={t('confirm.stopAllTitle')}

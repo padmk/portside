@@ -1,3 +1,4 @@
+import type { Listener } from '../api/types'
 import { createStore, useStore } from './store'
 
 export type DetailTab = 'terminal' | 'containers' | 'details'
@@ -13,6 +14,7 @@ export type DialogState =
   | { kind: 'shortcuts' }
   | { kind: 'computers' }
   | { kind: 'stopAll' }
+  | { kind: 'stopAndStart'; name: string; holder: Listener }
   | null
 
 interface Ui {

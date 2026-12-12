@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -87,6 +88,31 @@ func (w *Watch) String() string {
 		return ""
 	}
 	return strings.Join(w.raw, "\x00")
+}
+
+// MarshalJSON writes the patterns as written, so a Server survives JSON
+// (as a temporary copy's frozen definition does in the state file).
+func (w *Watch) MarshalJSON() ([]byte, error) { return json.Marshal(w.raw) }
+
+func (w *Watch) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '{' {
+		// Written by a daemon before MarshalJSON, without the patterns.
+		*w = Watch{}
+		return nil
+	}
+	var raw []string
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	parsed, err := ParseWatch(raw)
+	if err != nil {
+		return err
+	}
+	if parsed == nil {
+		parsed = &Watch{}
+	}
+	*w = *parsed
+	return nil
 }
 
 // Match reports whether the file at rel, a slash-separated path relative

@@ -13,7 +13,7 @@ enum L {
         var base = note
         var suffix = ""
         let suffixes: [(String, ([String]) -> String)] = [
-            (#", restarting in (\S+)$"#, { ", restart za \($0[0])" }),
+            (#", restart (\d+) of (\d+) in (\S+)$"#, { ", restart \($0[0]) z \($0[1]) za \($0[2])" }),
             (#"; gave up after (\d+) restarts$"#, { "; bez kolejnych prób (restarty: \($0[0]))" }),
         ]
         for (pattern, render) in suffixes {
@@ -496,10 +496,11 @@ struct MenuPanel: View {
                 }
                 iconButton("stop.fill", L.t("Stop", "Zatrzymaj")) { store.perform("stop", v.name) }
             } else if v.canStart || v.heldWhileRetrying {
-                if v.external != nil, store.forwardedFrom(v) == nil {
+                if let holder = v.external, store.forwardedFrom(v) == nil {
                     iconButton("arrow.right.circle", L.t("Stop the other process and start", "Zatrzymaj proces zajmujący port i uruchom")) {
-                        store.perform("start", v.name, takeover: true)
+                        actions.stopAndStart(v)
                     }
+                    .disabled(!holder.known)
                 } else {
                     iconButton("play.fill", L.t("Start", "Uruchom")) { store.perform("start", v.name) }
                 }
@@ -534,14 +535,14 @@ struct MenuPanel: View {
                 Button(L.t("Restart", "Uruchom ponownie")) { store.perform("restart", v.name) }
             }
             Button(L.t("Stop", "Zatrzymaj")) { store.perform("stop", v.name) }
-            if v.heldWhileRetrying, store.forwardedFrom(v) == nil {
-                Button(L.t("Stop the Other Process and Start", "Zatrzymaj proces zajmujący port i uruchom")) { store.perform("start", v.name, takeover: true) }
+            if v.heldWhileRetrying, v.external?.known == true, store.forwardedFrom(v) == nil {
+                Button(L.t("Stop the Other Process and Start...", "Zatrzymaj proces zajmujący port i uruchom...")) { actions.stopAndStart(v) }
             }
         } else if v.canStart {
             Button(L.t("Start", "Uruchom")) { store.perform("start", v.name) }
-            // The daemon frees a forwarded port itself; only a foreign holder needs a takeover.
-            if v.external != nil, store.forwardedFrom(v) == nil {
-                Button(L.t("Stop the Other Process and Start", "Zatrzymaj proces zajmujący port i uruchom")) { store.perform("start", v.name, takeover: true) }
+            // The daemon frees a forwarded port itself; only a foreign holder needs stopping.
+            if v.external?.known == true, store.forwardedFrom(v) == nil {
+                Button(L.t("Stop the Other Process and Start...", "Zatrzymaj proces zajmujący port i uruchom...")) { actions.stopAndStart(v) }
             }
         } else {
             Button(L.t("Stopping...", "Zatrzymywanie...")) {}.disabled(true)

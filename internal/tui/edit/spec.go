@@ -145,7 +145,6 @@ func specFields(sp config.Spec, isNew bool) []form.Field {
 		{Advanced: true, Key: "enabled", Label: "Enabled", Kind: form.Toggle, On: sp.Enabled == nil || *sp.Enabled, Section: "Lifecycle and limits", Help: "Off: left out of --all, restore and the schedule."},
 		{Advanced: true, Key: "stop_timeout", Label: "Stop timeout", Value: sp.Stop, Placeholder: "the default", Help: "How long to wait after Ctrl-C, such as 30s."},
 		{Advanced: true, Key: "memory_limit", Label: "Memory limit", Value: sp.MemoryLimit, Placeholder: "the default", Help: "Such as 2GB; 0 turns the inherited limit off."},
-		{Advanced: true, Key: "retry_after", Label: "Retry after", Value: sp.RetryAfter, Placeholder: "the default", Help: "After the restarts gave up, such as 5m; 0s turns retries off."},
 		{Advanced: true, Key: "unready_after", Label: "Not responding after", Value: sp.UnreadyAfter, Placeholder: "the default", Help: "How long it must not answer before on_unready runs."},
 		{Advanced: true, Key: "schedule", Label: "Schedule (cron)", Value: sp.Schedule, Section: "Schedule and file watching", Help: "Local time, such as 30 2 * * * for 02:30 every day."},
 		{Advanced: true, Key: "watch", Label: "Restart on changes to", Kind: form.List, Lines: true, Value: form.JoinItems(sp.Watch, true), Help: "One pattern per line, relative to the directory, such as src/**/*.py."},
@@ -233,7 +232,6 @@ func specFrom(m *form.Model, base config.Spec) (config.Spec, error) {
 	}
 	str("stop_timeout", &sp.Stop, false)
 	str("memory_limit", &sp.MemoryLimit, false)
-	str("retry_after", &sp.RetryAfter, false)
 	str("unready_after", &sp.UnreadyAfter, false)
 	str("schedule", &sp.Schedule, false)
 	list("watch", &sp.Watch)

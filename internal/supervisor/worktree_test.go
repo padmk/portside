@@ -176,6 +176,10 @@ func TestForCheckoutRequiresRegisteredWorktree(t *testing.T) {
 	}
 }
 
+// A worktree copy keeps the definition it was created with: a config
+// change of its origin leaves it alone. It survives an upgrade in place
+// with that definition, and is absent after a cold start of the daemon,
+// until the next ensure for the worktree creates it again.
 func TestTemporaryServersPersistAndGo(t *testing.T) {
 	main, wt := repoWithWorktree(t)
 	cfg := worktreeConfig(main)
@@ -185,22 +189,35 @@ func TestTemporaryServersPersistAndGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := func(s *Supervisor) int { sv, _ := s.Lookup(name); return sv.Port }
-	before := port(s)
+	lookup := func(s *Supervisor) config.Server { sv, _ := s.Lookup(name); return sv }
+	frozen := lookup(s)
 
-	// A new daemon on the same state directory restores it with its port.
-	s2 := New(cfg, state)
-	if !s2.IsTemporary(name) || port(s2) != before {
-		t.Fatalf("not restored: temporary=%v port=%d want %d", s2.IsTemporary(name), port(s2), before)
-	}
-
-	// A config reload keeps it and applies the origin's new command.
+	// A config reload keeps it and its definition.
 	edited := worktreeConfig(main)
 	edited.Servers[1].Cmd = "python3 -m http.server {PORT} --bind 127.0.0.1"
-	s2.Apply(edited)
-	if sv, ok := s2.Lookup(name); !ok || sv.Cmd != edited.Servers[1].Cmd {
-		t.Fatalf("after reload: %+v %v", sv, ok)
+	s.Apply(edited)
+	if sv, ok := s.Lookup(name); !ok || sv.Cmd != frozen.Cmd || sv.Port != frozen.Port || sv.Dir != frozen.Dir {
+		t.Fatalf("after reload: %+v %v, want %+v", sv, ok, frozen)
 	}
+
+	// A daemon that took over in place restores it, still as created.
+	up := New(edited, state)
+	up.Adopt(nil)
+	if sv := lookup(up); !up.IsTemporary(name) || sv.Cmd != frozen.Cmd || sv.Port != frozen.Port || sv.Dir != frozen.Dir {
+		t.Fatalf("after an upgrade: temporary=%v %+v, want %+v", up.IsTemporary(name), sv, frozen)
+	}
+
+	// A cold start does not; the next ensure creates it from the config
+	// of then.
+	cold := New(edited, state)
+	cold.Recover(true)
+	if cold.IsTemporary(name) {
+		t.Fatal("restored after a cold start")
+	}
+	if again, err := cold.ForCheckout("web", wt); err != nil || again != name || lookup(cold).Cmd != edited.Servers[1].Cmd {
+		t.Fatalf("ensure after a cold start: %q, %v, %+v", again, err, lookup(cold))
+	}
+	s2 := up
 
 	// Stopping it on request removes it.
 	if err := s2.Dismiss(name); err != nil {
@@ -209,7 +226,9 @@ func TestTemporaryServersPersistAndGo(t *testing.T) {
 	if _, ok := s2.Lookup(name); ok {
 		t.Error("still present after Dismiss")
 	}
-	if s3 := New(cfg, state); s3.IsTemporary(name) {
+	s3 := New(cfg, state)
+	s3.Adopt(nil)
+	if s3.IsTemporary(name) {
 		t.Error("restored after Dismiss")
 	}
 

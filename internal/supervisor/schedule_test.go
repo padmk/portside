@@ -58,7 +58,7 @@ func scheduleSupervisor(t *testing.T, cfg *config.Config, state string, clock *f
 	t.Helper()
 	s := newWithClock(cfg, state, clock.now)
 	s.env.env, s.env.fetched = os.Environ(), time.Now()
-	t.Cleanup(s.Shutdown)
+	t.Cleanup(func() { s.Shutdown(nil) })
 	return s
 }
 
@@ -144,9 +144,10 @@ func TestScheduledRunSkippedWhileRunning(t *testing.T) {
 	}
 }
 
-// Runs missed during a gap (sleep, or a daemon that was not running)
-// happen once, and the next run is computed from then.
-func TestScheduleCatchesUpOnce(t *testing.T) {
+// Schedules are future-only: firings missed during a gap (sleep, or a
+// daemon that was not running) are skipped, not made up for, and the next
+// run is computed from then.
+func TestScheduleSkipsMissedFirings(t *testing.T) {
 	cfg, runs := scheduleConfig(t)
 	clock := &fakeClock{t: scheduleStart}
 	s := scheduleSupervisor(t, cfg, t.TempDir(), clock)
@@ -155,18 +156,42 @@ func TestScheduleCatchesUpOnce(t *testing.T) {
 	woke := time.Date(2026, 1, 1, 13, 30, 10, 0, time.Local)
 	clock.set(woke)
 	s.checkSchedules()
-	waitStatus(t, s, "job", Exited)
+	waitLog(t, s, "job", "scheduled run missed")
+	time.Sleep(300 * time.Millisecond)
 	s.checkSchedules()
-	if n := runCount(t, runs); n != 1 {
-		t.Fatalf("%d runs after the gap, want 1", n)
+	if n := runCount(t, runs); n != 0 {
+		t.Fatalf("%d runs after the gap, want none", n)
+	}
+	if v := viewOf(s, "job"); v.Status != Stopped || v.LastRun != nil {
+		t.Errorf("view = %+v", v)
 	}
 	if next, _ := scheduleTimes(s, "job"); !next.Equal(time.Date(2026, 1, 1, 13, 31, 0, 0, time.Local)) {
 		t.Errorf("next %s", next)
 	}
 }
 
+// A firing skips a task whose run is still under way.
+func TestScheduledRunSkippedWhileTaskRuns(t *testing.T) {
+	cfg, runs := scheduleConfig(t)
+	cfg.Servers[0].Cmd = `echo run >> "$RUNS"; sleep 60`
+	clock := &fakeClock{t: scheduleStart}
+	s := scheduleSupervisor(t, cfg, t.TempDir(), clock)
+	if err := s.Start("job", StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the task runs", func() bool { return runCount(t, runs) == 1 })
+	clock.set(time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local))
+	s.checkSchedules()
+	waitLog(t, s, "job", "scheduled run skipped: starting")
+	time.Sleep(300 * time.Millisecond)
+	if n := runCount(t, runs); n != 1 {
+		t.Fatalf("%d runs, want 1", n)
+	}
+}
+
 // The next and latest run survive a daemon restart: a run is not repeated,
-// and one due while the daemon was down happens once.
+// one whose time passed while no daemon ran is skipped, however recently,
+// and one due during an upgrade in place still happens.
 func TestScheduleSurvivesRestart(t *testing.T) {
 	cfg, runs := scheduleConfig(t)
 	state := t.TempDir()
@@ -178,7 +203,7 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 	first.checkSchedules()
 	waitStatus(t, first, "job", Exited)
 	next, last := scheduleTimes(first, "job")
-	first.Shutdown()
+	first.Shutdown(nil)
 
 	second := scheduleSupervisor(t, cfg, state, clock)
 	second.Recover(true)
@@ -189,16 +214,30 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 	if n := runCount(t, runs); n != 1 {
 		t.Fatalf("%d runs after the restart, want 1", n)
 	}
-	second.Shutdown()
+	second.Shutdown(nil)
 
-	clock.set(time.Date(2026, 1, 1, 10, 5, 2, 0, time.Local))
+	// A cold start finds the 10:02 run 4 s late: it passed while no daemon
+	// ran, so it is skipped.
+	clock.set(time.Date(2026, 1, 1, 10, 2, 4, 0, time.Local))
 	third := scheduleSupervisor(t, cfg, state, clock)
 	third.Recover(true)
 	third.checkSchedules()
-	waitStatus(t, third, "job", Exited)
-	third.checkSchedules()
+	waitLog(t, third, "job", "scheduled run missed")
+	time.Sleep(300 * time.Millisecond)
+	if n := runCount(t, runs); n != 1 {
+		t.Fatalf("%d runs after a cold start 4 s after a run was due, want 1", n)
+	}
+	third.Shutdown(nil)
+
+	// A daemon that took over in place runs one due during the upgrade.
+	clock.set(time.Date(2026, 1, 1, 10, 3, 20, 0, time.Local))
+	fourth := scheduleSupervisor(t, cfg, state, clock)
+	fourth.Adopt(nil)
+	fourth.Recover(true)
+	fourth.checkSchedules()
+	waitStatus(t, fourth, "job", Exited)
 	if n := runCount(t, runs); n != 2 {
-		t.Fatalf("%d runs after a run was due while the daemon was down, want 2", n)
+		t.Fatalf("%d runs after an upgrade 20 s after a run was due, want 2", n)
 	}
 }
 
@@ -276,34 +315,5 @@ func TestTemporaryCopyIgnoresSchedule(t *testing.T) {
 	}
 	if v := viewOf(s, "job--wt"); v.Schedule != "" || v.NextRun != nil {
 		t.Errorf("temporary view = %+v", v)
-	}
-}
-
-// A scheduled run that was due but had not begun when the daemon ended
-// (it crashed between saving the reservation and starting the run) starts
-// in the next daemon, also with restore = false, and keeps its trigger.
-func TestReservedScheduledRunStartsAfterACrash(t *testing.T) {
-	cfg, runs := scheduleConfig(t)
-	cfg.Restore = false
-	state := t.TempDir()
-	clock := &fakeClock{t: scheduleStart}
-	err := writeState(statePath(state), persisted{Running: []string{"job"}, Servers: map[string]exitState{"job": {
-		Status: Exited, Trigger: triggerSchedule, Schedule: "* * * * *",
-		NextRun: scheduleStart.Add(time.Minute), LastRun: scheduleStart, ScheduleReserved: true,
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := scheduleSupervisor(t, cfg, state, clock)
-	s.Recover(true)
-	waitStatus(t, s, "job", Exited)
-	if n := runCount(t, runs); n != 1 {
-		t.Fatalf("%d runs, want 1", n)
-	}
-	s.mu.Lock()
-	trigger, reserved := s.procs["job"].trigger, (s.procs["job"].request() != nil)
-	s.mu.Unlock()
-	if trigger != triggerSchedule || reserved {
-		t.Errorf("trigger %q, reserved %v", trigger, reserved)
 	}
 }

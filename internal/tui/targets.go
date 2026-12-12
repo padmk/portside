@@ -26,7 +26,7 @@ var targetActions = map[string]bool{
 	"start-group": true, "stop-group": true, "restart-group": true,
 	"attach": true, "open": true, "copy-url": true, "shell": true,
 	"editor": true, "terminal": true, "toggle-enabled": true,
-	"clear-logs": true, "delete": true, "edit": true, "takeover": true,
+	"clear-logs": true, "delete": true, "edit": true, "stop-and-start": true,
 }
 
 // groupVerbs maps an action on a group header to the group's verb.
@@ -160,8 +160,8 @@ func (m *model) off(id string, t ui.Selection) string {
 		if v.Temporary {
 			return "a temporary copy, not in the config"
 		}
-	case "takeover":
-		return ports.TakeoverOff(&m.env, v.Name)
+	case "stop-and-start":
+		return ports.StopAndStartOff(&m.env, v.Name)
 	}
 	return ""
 }
@@ -227,8 +227,8 @@ func (m *model) act(id string, t ui.Selection) tea.Cmd {
 		return act.ConfirmDelete(&m.env, v)
 	case "edit":
 		return m.edit.EditServer(&m.env, v.Name)
-	case "takeover":
-		return m.takeover(v.Name)
+	case "stop-and-start":
+		return m.stopAndStart(v.Name)
 	}
 	return nil
 }

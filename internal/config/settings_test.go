@@ -42,7 +42,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 		Root: "/srv", Port: 7990, Path: []string{"~/bin", "/opt/x"}, Env: map[string]string{"KEEP": "b", "NEW": "c"},
 		Restore: true, Notify: false, StopTimeout: "30s", Shell: "zsh", DockerStart: "colima start",
 		OnCrash: "~/bin/report", OnUnready: "~/bin/report unready", OnRecover: "~/bin/ok",
-		UnreadyAfter: "2m", RetryAfter: "5m", MemoryLimit: "2GB", LoginEnv: false, Umask: "0007",
+		UnreadyAfter: "2m", MemoryLimit: "2GB", LoginEnv: false, Umask: "0007",
 	}
 	if err := UpdateSettingsIfUnchanged(path, want, rev); err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if cfg.Shell != "zsh" || cfg.StopTimeout != 30*time.Second || cfg.Notify || !cfg.OwnEnv || cfg.Env["NEW"] != "c" || len(cfg.PathPrepend) != 2 {
 		t.Errorf("loaded config = %+v", cfg)
 	}
-	if web, _ := cfg.Server("web"); web.OnCrash != "~/bin/report" || web.Umask != "0007" || web.MemoryLimit.String() != "2 GB" || web.RetryAfter != 5*time.Minute {
+	if web, _ := cfg.Server("web"); web.OnCrash != "~/bin/report" || web.Umask != "0007" || web.MemoryLimit.String() != "2 GB" {
 		t.Errorf("web inherits %+v", web)
 	}
 }
@@ -126,7 +126,6 @@ func TestSettingsInvalidRefused(t *testing.T) {
 	for _, edit := range []func(*Settings){
 		func(s *Settings) { s.UnreadyAfter = "soon" },
 		func(s *Settings) { s.UnreadyAfter = "0s" },
-		func(s *Settings) { s.RetryAfter = "-1m" },
 		func(s *Settings) { s.StopTimeout = "10" },
 		func(s *Settings) { s.MemoryLimit = "2" },
 		func(s *Settings) { s.Umask = "999" },

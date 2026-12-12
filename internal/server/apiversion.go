@@ -14,11 +14,14 @@ import (
 //
 // 1: every view carries its rules, the state carries `groupActions`, and
 // a bulk request's `groups` take the members GroupTargets picks.
-const APIVersion = 1
+// 2: starts and restarts take no `takeover`; POST /api/listeners/kill
+// frees a port for the listener a client saw (`port`, `pid`, `start`),
+// with `force` and `thenStart`, and listeners carry their `start`.
+const APIVersion = 2
 
 // MinAPI is the oldest API version the command-line tool and the terminal
 // UI of this build read and drive.
-const MinAPI = 1
+const MinAPI = 2
 
 // OlderAPIError is a daemon whose API is older than MinAPI.
 type OlderAPIError struct {

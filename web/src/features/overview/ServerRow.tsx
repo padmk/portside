@@ -5,7 +5,7 @@ import { useLive } from '../../state/live'
 import { selectServer } from '../../state/route'
 import { Lamp } from '../../ui/Lamp'
 import { Sparkline } from '../../ui/charts'
-import { restartServer, startServer, stopServer, useActionBusy } from '../servers/actions'
+import { canStopAndStart, restartServer, startServer, stopAndStart, stopServer, useActionBusy } from '../servers/actions'
 import { bareUrl, formatBytes, formatCpu, formatUptime } from '../servers/format'
 import { useProtectedReason } from '../servers/holder'
 import { isDegraded, useServerNote } from '../servers/note'
@@ -26,7 +26,7 @@ export function ServerRow({ server: v, now, cursor }: Props) {
   const { busy, stopping } = useActionBusy(v.name)
   const status = v.display
   const alive = v.hasProcess
-  // A stopping server keeps its buttons, enabled for what it offers; one whose port is held while it waits for a retry is taken over.
+  // A stopping server keeps its buttons, enabled for what it offers; one whose port another process holds while it waits for its automatic restart offers Stop it and start instead.
   const controls = (v.canStop || v.status === 'stopping') && !v.heldWhileRetrying
   const reachable = v.isUp
   const reason = useProtectedReason(v.external?.pid, v.port)
@@ -97,9 +97,9 @@ export function ServerRow({ server: v, now, cursor }: Props) {
           </>
         ) : v.external ? (
           <>
-            <button type="button" className="btn btn--primary btn--sm" disabled={busy || reason !== null} onClick={() => startServer(v.name, true)} title={reason ? t('banner.protected', { reason }) : undefined}>
+            <button type="button" className="btn btn--primary btn--sm" disabled={busy || reason !== null || !canStopAndStart(v)} onClick={() => stopAndStart(v)} title={reason ? t('banner.protected', { reason }) : undefined}>
               <Unplug size={15} aria-hidden="true" />
-              {t('card.takeOver')}
+              {t('free.stopAndStart')}
             </button>
             {v.heldWhileRetrying && (
               <button type="button" className="icon-btn icon-btn--boxed" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={stopping} onClick={() => stopServer(v.name)}>

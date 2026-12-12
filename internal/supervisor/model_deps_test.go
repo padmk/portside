@@ -77,18 +77,17 @@ func TestModelDependencies(t *testing.T) {
 				d.settle(t)
 			},
 			"Upgrade": func(t *rapid.T) {
-				if !d.upgrade(t) {
-					t.Fatal("PrepareHandoff refused with no stop under way")
+				if !d.upgrade() {
+					if d.m.web != webPreflight {
+						t.Fatalf("PrepareHandoff refused with the server %s", d.m.web)
+					}
+					d.settle(t)
+					return
+				}
+				if d.m.web == webPreflight {
+					t.Fatal("PrepareHandoff went ahead while the server's start was in its preflight")
 				}
 				d.m.upgrade()
-				d.settle(t)
-			},
-			// A rename of the task, also while the server waits for it:
-			// the server's start still waits for the task's run.
-			"RenameTask": func(t *rapid.T) {
-				old := d.task
-				d.task = map[string]string{depsTask: depsTask + "-renamed", depsTask + "-renamed": depsTask}[old]
-				d.s.ApplyRenamed(d.config(), old, d.task)
 				d.settle(t)
 			},
 		}))
@@ -154,13 +153,11 @@ func (m *depsModel) taskExit(code int) {
 }
 
 // upgrade: the task's run and a running server are adopted, and a start
-// under way goes on in the new daemon, which holds no preflight; the task
-// run that served it serves it still.
+// waiting for the task goes on in the new daemon, which holds no
+// preflight; the task run that served it serves it still. A start in its
+// preflight defers the upgrade.
 func (m *depsModel) upgrade() {
 	m.held = false
-	if m.web == webPreflight {
-		m.webUp()
-	}
 }
 
 type depsHarness struct {
@@ -169,7 +166,7 @@ type depsHarness struct {
 	m               depsModel
 	root, stateDir  string
 	taskDir, webDir string
-	task            string // the task's name, which a rename changes
+	task            string // the task's name
 	port, daemon    int
 	gate            *preflightGate
 	calls           *sync.WaitGroup
@@ -205,12 +202,7 @@ func (d *depsHarness) config() *config.Config {
 }
 
 func (d *depsHarness) newSupervisor(cfg *config.Config) *Supervisor {
-	s := newWithClock(cfg, d.stateDir, d.w.clock)
-	s.sys = &fakeSystem{w: d.w, daemon: d.daemon}
-	s.env.env, s.env.fetched = os.Environ(), time.Now()
-	s.notifier = nil
-	s.SetPortRelease(d.gate.hook(d.daemon))
-	return s
+	return newModelSupervisor(d.w, d.daemon, cfg, d.stateDir, d.gate.hook(d.daemon))
 }
 
 func (d *depsHarness) liveIn(dir string) *fakeProc {
@@ -281,21 +273,10 @@ func (d *depsHarness) settle(t modelTB) {
 	}
 }
 
-func (d *depsHarness) upgrade(t modelTB) bool {
-	hs, err := d.s.PrepareHandoff()
-	if err != nil {
+func (d *depsHarness) upgrade() bool {
+	hs, ok := handOver(d.s)
+	if !ok {
 		return false
-	}
-	for i := range hs {
-		fd, err := KeepOnExec(hs[i].pty, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dup, err := syscallDup(fd)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hs[i].PTY = dup
 	}
 	d.gate.open(true)
 	d.daemon = d.w.handoff()
@@ -342,36 +323,37 @@ func quiet(s *Supervisor, d time.Duration) {
 }
 
 // An upgrade in place goes on with the start request the previous daemon
-// was serving: a task whose run already served it does not run again, both
-// when it succeeded and its dependent still waits in preflight, and when it
-// failed and so did the dependent's start.
+// was serving: a task whose run serves it does not run again, both when
+// the run is handed over and succeeds in the new daemon, and when it
+// failed before the upgrade and so did the dependent's start.
 func TestUpgradeDoesNotRunAServedTaskAgain(t *testing.T) {
 	for _, code := range []int{0, 1} {
 		t.Run(fmt.Sprintf("code %d", code), func(t *testing.T) {
 			d := newDepsHarness(t)
 			defer d.cleanup()
-			if code == 0 {
-				d.gate.close(d.daemon)
-			}
 			if err := d.s.Start(depsServer, StartOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, "the task's run", func() bool { return d.liveIn(d.taskDir) != nil })
 			p := d.liveIn(d.taskDir)
-			d.w.mu.Lock()
-			d.w.exitLocked(p, code, true)
-			d.w.mu.Unlock()
-			if code == 0 {
-				d.gate.await(t)
-			} else {
+			exit := func() {
+				d.w.mu.Lock()
+				d.w.exitLocked(p, code, true)
+				d.w.mu.Unlock()
+			}
+			if code == 1 {
+				exit()
 				waitFor(t, "the failed start", func() bool {
 					d.s.mu.Lock()
 					defer d.s.mu.Unlock()
 					return d.s.procs[depsServer].status() == Crashed
 				})
 			}
-			if !d.upgrade(t) {
+			if !d.upgrade() {
 				t.Fatal("PrepareHandoff refused")
+			}
+			if code == 0 {
+				exit() // the run the new daemon took over
 			}
 			wantWeb := map[int]int{0: 1, 1: 0}[code]
 			waitFor(t, "the server's start in the new daemon", func() bool {
@@ -390,6 +372,48 @@ func TestUpgradeDoesNotRunAServedTaskAgain(t *testing.T) {
 	}
 }
 
+// A start in its preflight defers an upgrade in place, naming the server,
+// so no start is cut short or carried over half done; once it has
+// launched, the upgrade goes ahead and keeps the process.
+func TestUpgradeWaitsForAStartInItsPreflight(t *testing.T) {
+	d := newDepsHarness(t)
+	defer d.cleanup()
+	d.gate.close(d.daemon)
+	if err := d.s.Start(depsServer, StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the task's run", func() bool { return d.liveIn(d.taskDir) != nil })
+	task := d.liveIn(d.taskDir)
+	d.w.mu.Lock()
+	d.w.exitLocked(task, 0, true)
+	d.w.mu.Unlock()
+	d.gate.await(t)
+	if _, err := d.s.PrepareHandoff(); err == nil || !strings.Contains(err.Error(), depsServer+" is starting") {
+		t.Fatalf("PrepareHandoff during the preflight: %v, want it deferred naming %s", err, depsServer)
+	}
+	d.gate.open(false)
+	waitFor(t, "the server's process", func() bool { return d.liveIn(d.webDir) != nil })
+	pid := d.liveIn(d.webDir).pid
+	waitFor(t, "the end of the preflight", func() bool {
+		d.s.mu.Lock()
+		defer d.s.mu.Unlock()
+		return d.s.procs[depsServer].preflights.Load() == 0
+	})
+	if !d.upgrade() {
+		t.Fatal("PrepareHandoff refused after the launch")
+	}
+	quiet(d.s, 100*time.Millisecond)
+	if p := d.liveIn(d.webDir); p == nil || p.pid != pid {
+		t.Fatalf("the server's process after the upgrade: %+v, want pid %d", p, pid)
+	}
+	d.w.mu.Lock()
+	launches := d.w.launches[d.webDir]
+	d.w.mu.Unlock()
+	if launches != 1 {
+		t.Fatalf("the server started %d times, want once", launches)
+	}
+}
+
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -404,12 +428,11 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 // A bulk start that finds the server's run ended, before the run is
 // recorded or drained, keeps its request time: the dependency task the
 // same bulk start ran serves it, so the task does not run again when the
-// server starts. With held, the ended run's terminal stays open, the
-// daemon upgrades in place before the run is drained, and the new daemon
-// starts the server for that request.
+// server starts. With upgrade, the daemon upgrades in place before the
+// run is recorded, and the new daemon starts the server for that request.
 func TestBulkStartAfterTheRunKeepsItsRequestTime(t *testing.T) {
-	for _, held := range []bool{false, true} {
-		t.Run(map[bool]string{false: "same daemon", true: "across an upgrade"}[held], func(t *testing.T) {
+	for _, upgrade := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same daemon", true: "across an upgrade"}[upgrade], func(t *testing.T) {
 			d := newDepsHarness(t)
 			defer d.cleanup()
 			runs := func() (int, int) {
@@ -426,13 +449,12 @@ func TestBulkStartAfterTheRunKeepsItsRequestTime(t *testing.T) {
 					}
 				}
 			}
-			exitLive := func(dir string, code int, orphan, release bool) {
+			exitLive := func(dir string, code int, release bool) {
 				p := d.liveIn(dir)
 				if p == nil {
 					t.Fatalf("nothing runs in %s", dir)
 				}
 				d.w.mu.Lock()
-				p.orphan = orphan
 				d.w.exitLocked(p, code, release)
 				d.w.mu.Unlock()
 			}
@@ -440,13 +462,12 @@ func TestBulkStartAfterTheRunKeepsItsRequestTime(t *testing.T) {
 				t.Fatal(err)
 			}
 			eventually("the task's first run", func() bool { task, _ := runs(); return task == 1 && d.liveIn(d.taskDir) != nil })
-			exitLive(d.taskDir, 0, false, true)
+			exitLive(d.taskDir, 0, true)
 			eventually("the server's first run", func() bool { _, web := runs(); return web == 1 && d.liveIn(d.webDir) != nil })
 
-			// The server's run ends; its terminal stays open (held) or its
-			// zombie is not reaped yet.
+			// The server's run ends; its zombie is not reaped yet.
 			ended := d.liveIn(d.webDir)
-			exitLive(d.webDir, 0, held, held)
+			exitLive(d.webDir, 0, false)
 			since := time.Now()
 			for _, name := range []string{depsTask, depsServer} {
 				if err := d.s.Start(name, StartOptions{Since: since}); err != nil {
@@ -454,26 +475,283 @@ func TestBulkStartAfterTheRunKeepsItsRequestTime(t *testing.T) {
 				}
 			}
 			eventually("the bulk start's task run", func() bool { task, _ := runs(); return task == 2 && d.liveIn(d.taskDir) != nil })
-			exitLive(d.taskDir, 0, false, true)
+			exitLive(d.taskDir, 0, true)
 			eventually("the task done for the bulk start", func() bool {
 				d.s.mu.Lock()
 				defer d.s.mu.Unlock()
 				return d.s.procs[depsTask].succeeded()
 			})
-			if held {
-				if !d.upgrade(t) {
-					t.Fatal("PrepareHandoff refused")
-				}
-			} else {
-				d.w.mu.Lock()
-				d.w.reapableLocked(ended)
-				d.w.mu.Unlock()
+			if upgrade && !d.upgrade() {
+				t.Fatal("PrepareHandoff refused")
 			}
+			d.w.mu.Lock()
+			d.w.reapableLocked(ended)
+			d.w.mu.Unlock()
 			eventually("the server's start for the bulk start", func() bool { _, web := runs(); return web == 2 && d.liveIn(d.webDir) != nil })
 			quiet(d.s, 100*time.Millisecond)
 			if task, _ := runs(); task != 2 {
 				t.Fatalf("the task ran %d times, want 2: the bulk start's run serves the server", task)
 			}
 		})
+	}
+}
+
+// An explicit Start of a server whose automatic restart waits for a
+// prerequisite the user stopped replaces that wait: it starts the
+// prerequisite, as any explicit start does, and then the server.
+func TestExplicitStartReplacesAnAutomaticRestartsWait(t *testing.T) {
+	var daemons []*Supervisor
+	w, cfg, stateDir := fakeServers(t, &daemons,
+		config.Server{Name: "db"},
+		config.Server{Name: "app", DependsOn: []string{"db"}, Restart: config.RestartOnFailure},
+	)
+	s := newModelSupervisor(w, 0, cfg, stateDir, nil)
+	daemons = append(daemons, s)
+	if err := s.Start("app", StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "db and app running", func() bool { return viewOf(s, "db").Status == Running && viewOf(s, "app").Status == Running })
+	if err := s.Stop("db"); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	pid := s.procs["app"].livePID()
+	s.mu.Unlock()
+	w.mu.Lock()
+	w.exitLocked(w.procs[pid], 1, true)
+	w.mu.Unlock()
+	waitFor(t, "app's restart pending", func() bool { return viewOf(s, "app").RestartPending })
+	fireDue(w, s, time.Minute)
+	waitFor(t, "app waiting for db", func() bool {
+		v := viewOf(s, "app")
+		return v.Status == Starting && strings.Contains(v.Note, "waiting for db")
+	})
+	if err := s.Start("app", StartOptions{Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "db and app started again", func() bool {
+		return launchesIn(w, s, "db") == 2 && launchesIn(w, s, "app") == 2
+	})
+}
+
+// A server with two direct prerequisites starts only while both are
+// ready: one that stops while the start waits for the other, or during
+// the server's own preflight, fails the start as a stopped prerequisite
+// does, and the server never launches.
+func TestStartChecksEveryPrerequisiteRightBeforeTheLaunch(t *testing.T) {
+	for _, during := range []string{"the wait for the other", "the preflight"} {
+		t.Run(during, func(t *testing.T) {
+			var daemons []*Supervisor
+			w, cfg, stateDir := fakeServers(t, &daemons,
+				config.Server{Name: "db"},
+				config.Server{Name: "cache"},
+				config.Server{Name: "app", DependsOn: []string{"db", "cache"}, Port: freeModelPort(t)},
+			)
+			preflight, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			s := newModelSupervisor(w, 0, cfg, stateDir, func(int) { once.Do(func() { close(preflight) }); <-release })
+			daemons = append(daemons, s)
+			defer func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
+			if err := s.Start("db", StartOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "db running", func() bool { return viewOf(s, "db").Status == Running })
+			if during == "the wait for the other" {
+				s.mu.Lock()
+				s.procs["cache"].cfg.ReadyAfter = time.Hour // cache does not become ready by itself
+				s.mu.Unlock()
+				close(release)
+			}
+			if err := s.Start("app", StartOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if during == "the preflight" {
+				<-preflight
+			} else {
+				waitFor(t, "cache started", func() bool { return viewOf(s, "cache").PID != 0 })
+			}
+			if err := s.Stop("db"); err != nil {
+				t.Fatal(err)
+			}
+			if during == "the preflight" {
+				close(release)
+			} else {
+				s.mu.Lock()
+				s.procs["cache"].running.ReadyAfter = 0
+				s.mu.Unlock()
+			}
+			waitFor(t, "app's start to fail", func() bool { return viewOf(s, "app").Status == Crashed })
+			if v, n := viewOf(s, "app"), launchesIn(w, s, "app"); n != 0 || !strings.Contains(v.Note, "dependency db") {
+				t.Fatalf("app after db stopped during %s: %d launches, note %q", during, n, v.Note)
+			}
+		})
+	}
+}
+
+// The reservation of a dependency checks, under the lock that reserves
+// it, that the start needing it is still under way: once a Stop of the
+// dependent (or the daemon's end) came first, the dependency is not
+// started.
+func TestDependencyIsNotReservedForAWithdrawnStart(t *testing.T) {
+	var daemons []*Supervisor
+	w, cfg, stateDir := fakeServers(t, &daemons,
+		config.Server{Name: "db"},
+		config.Server{Name: "app", DependsOn: []string{"db"}},
+	)
+	s := newModelSupervisor(w, 0, cfg, stateDir, nil)
+	daemons = append(daemons, s)
+	s.mu.Lock()
+	app, db := s.procs["app"], s.procs["db"]
+	s.transitionLocked(app, evRequest{req: startRequest{trigger: triggerStart}})
+	token := app.startSeq
+	s.mu.Unlock()
+	if err := s.Stop("app"); err != nil {
+		t.Fatal(err)
+	}
+	if dep := s.reserveDependency(app, token, db, time.Now()); !dep.withdrawn {
+		t.Fatalf("reserved %+v for a stopped start", dep)
+	}
+	if v := viewOf(s, "db"); v.Wanted || v.Status != Stopped {
+		t.Fatalf("db after a reservation for a stopped start: %s, wanted %v", v.Status, v.Wanted)
+	}
+}
+
+// A start that a Stop replaced while it was in its preflight holds no
+// upgrade in place up, also once a newer start of the server waits for
+// its task: the replaced one launches nothing.
+func TestReplacedStartInItsPreflightDoesNotHoldAnUpgradeUp(t *testing.T) {
+	d := newDepsHarness(t)
+	defer d.cleanup()
+	d.gate.close(d.daemon)
+	if err := d.s.Start(depsServer, StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the task's run", func() bool { return d.liveIn(d.taskDir) != nil })
+	d.w.mu.Lock()
+	d.w.exitLocked(d.w.liveLocked(d.taskDir), 0, true)
+	d.w.mu.Unlock()
+	d.gate.await(t) // the server's start is in its preflight
+	if err := d.s.Stop(depsServer); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.s.Start(depsServer, StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the task's second run", func() bool {
+		d.w.mu.Lock()
+		defer d.w.mu.Unlock()
+		return d.w.launches[d.taskDir] == 2
+	})
+	if _, err := d.s.PrepareHandoff(); err != nil {
+		t.Fatalf("PrepareHandoff with only a replaced start in its preflight: %v", err)
+	}
+	d.s.CancelHandoff()
+	d.gate.open(false)
+}
+
+// A start reads its prerequisites' definitions under the lock a config
+// reload changes them under, also while it checks or waits for one (the
+// race detector reports a read outside it).
+func TestPrerequisiteChecksDuringAConfigReload(t *testing.T) {
+	var daemons []*Supervisor
+	w, cfg, stateDir := fakeServers(t, &daemons,
+		config.Server{Name: "db"},
+		config.Server{Name: "app", DependsOn: []string{"db"}},
+	)
+	s := newModelSupervisor(w, 0, cfg, stateDir, nil)
+	daemons = append(daemons, s)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				s.Apply(&config.Config{Shell: "sh", Restore: true, Servers: slices.Clone(cfg.Servers)})
+			}
+		}
+	})
+	defer func() {
+		close(done)
+		wg.Wait()
+	}()
+	// db started for app: app's start waits for it and fails as db stops;
+	// db running: app's start checks it.
+	for _, dbRunning := range []bool{false, true} {
+		if dbRunning {
+			if err := s.Start("db", StartOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "db running", func() bool { return viewOf(s, "db").Status == Running })
+		}
+		for range 20 {
+			_ = s.Start("app", StartOptions{Since: time.Now()})
+			time.Sleep(2 * time.Millisecond)
+			if !dbRunning {
+				_ = s.Stop("db")
+			}
+			_ = s.Stop("app")
+		}
+	}
+}
+
+// A prerequisite that still runs but whose listener the supervisor saw go
+// during the dependent's preflight is not ready at the launch: the start
+// checks it again instead of launching next to it.
+func TestStartIsNotLaunchedNextToAPrerequisiteThatLostItsListener(t *testing.T) {
+	var daemons []*Supervisor
+	dbPort, appPort := freeModelPort(t), freeModelPort(t)
+	w, cfg, stateDir := fakeServers(t, &daemons,
+		config.Server{Name: "db", Port: dbPort},
+		config.Server{Name: "app", DependsOn: []string{"db"}, Port: appPort},
+	)
+	w.ports[cfg.Servers[0].Dir] = dbPort
+	w.ports[cfg.Servers[1].Dir] = appPort
+	preflight, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	s := newModelSupervisor(w, 0, cfg, stateDir, func(port int) {
+		if port == appPort {
+			once.Do(func() { close(preflight) })
+			<-release
+		}
+	})
+	daemons = append(daemons, s)
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	if err := s.Start("db", StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "db running", func() bool { return viewOf(s, "db").Status == Running })
+	if err := s.Start("app", StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	<-preflight
+	s.mu.Lock()
+	pid := s.procs["db"].livePID()
+	s.mu.Unlock()
+	w.mu.Lock()
+	w.unlistenLocked(w.procs[pid])
+	w.mu.Unlock()
+	waitFor(t, "db's lost listener seen", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !s.procs["db"].missingSince.IsZero()
+	})
+	close(release)
+	waitFor(t, "app's start to fail", func() bool { return viewOf(s, "app").Status == Crashed })
+	if v, n := viewOf(s, "app"), launchesIn(w, s, "app"); n != 0 || !strings.Contains(v.Note, "dependency db") {
+		t.Fatalf("app after db lost its listener: %d launches, note %q", n, v.Note)
 	}
 }

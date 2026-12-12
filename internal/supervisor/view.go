@@ -53,9 +53,6 @@ type View struct {
 	ExitedAt       *time.Time `json:"exitedAt,omitempty"`
 	ExitCode       *int       `json:"exitCode,omitempty"`
 	RestartPending bool       `json:"restartPending"`
-	// Retrying marks a pending restart that retry_after scheduled after the
-	// automatic restarts gave up, so the crash is still reported.
-	Retrying bool `json:"retrying,omitempty"`
 	// StartFollows marks a stopping server that starts again once its
 	// process exits: the stop is a Restart's, or a start was asked for
 	// meanwhile. A Stop cancels that start.
@@ -101,6 +98,10 @@ type View struct {
 	LAN            bool           `json:"lan,omitempty"`
 	Kind           string         `json:"kind,omitempty"`
 
+	// groupLeft marks a server whose process group is still present after
+	// SIGKILL with no end of it under way: a Stop ends it again and no start
+	// launches next to it (see ending.survived).
+	groupLeft bool
 	// sent are the rules the daemon sent with a decoded view, which its
 	// methods answer with; nil for a view of this daemon's own.
 	sent *viewRules
@@ -198,13 +199,17 @@ func (v View) IsUp() bool {
 	return v.HasProcess() && v.Status != Stopping
 }
 
-// CanStart reports whether a start has something to do: no process runs
-// and no start is under way. A start of a starting server, with or without
-// its process, joins the start under way; a stopping server is not offered
-// a start while it stops.
+// CanStart reports whether a start has something to do: no process runs,
+// no start is under way and no process group of the server outlived
+// SIGKILL. A start of a starting server, with or without its process,
+// joins the start under way; a stopping server is not offered a start
+// while it stops.
 func (v View) CanStart() bool {
 	if v.sent != nil {
 		return v.sent.CanStart
+	}
+	if v.groupLeft {
+		return false
 	}
 	switch v.Status {
 	case Running, Starting, Stopping:
@@ -215,12 +220,16 @@ func (v View) CanStart() bool {
 }
 
 // CanStop reports whether a stop has something to do: a process runs that
-// is not already stopping, a start is under way, or a start is to follow,
-// which the stop cancels: an automatic restart is due, or a stopping
-// server starts again once it exits (StartFollows).
+// is not already stopping, a start is under way, a start is to follow,
+// which the stop cancels (an automatic restart is due, or a stopping
+// server starts again once it exits: StartFollows), or a process group
+// of the server outlived SIGKILL, which the stop ends again.
 func (v View) CanStop() bool {
 	if v.sent != nil {
 		return v.sent.CanStop
+	}
+	if v.groupLeft {
+		return true
 	}
 	switch v.Status {
 	case Running, Starting:
@@ -243,7 +252,7 @@ func (v View) CanRestart() bool {
 }
 
 // HeldWhileRetrying reports whether another process holds the port of a
-// server waiting for its automatic restart or retry: taking the port over
+// server waiting for its automatic restart: taking the port over
 // is what starts it, since a plain start fails while the port is in use.
 func (v View) HeldWhileRetrying() bool {
 	if v.sent != nil {
@@ -326,6 +335,18 @@ func (s *Supervisor) GroupTargets(groups []string, verb string) ([]string, error
 		}
 	}
 	return out, nil
+}
+
+// GroupMembers returns every server in groups ("" for the servers without
+// one), whatever its state, for the stops of a group action.
+func (s *Supervisor) GroupMembers(groups []string) []string {
+	var out []string
+	for _, v := range s.Snapshot(0) {
+		if slices.Contains(groups, v.Group) {
+			out = append(out, v.Name)
+		}
+	}
+	return out
 }
 
 // groupsOf returns the groups the views are in, in order of appearance.
@@ -431,8 +452,8 @@ func (s *Supervisor) Snapshot(daemonPort int) []View {
 			PID:            p.livePID(),
 			Listening:      p.listening,
 			RestartPending: p.pending() != nil,
-			Retrying:       p.pending() != nil && p.pending().kind == pendingRetry,
 			StartFollows:   p.startFollows(),
+			groupLeft:      s.survivorLocked(name) != nil,
 			ListenPorts:    append([]int(nil), p.listenPorts...),
 			External:       p.external,
 			Stale:          p.stale(s.cfg, base, volatile),

@@ -1,14 +1,15 @@
 // Package ports is the terminal UI's ports pane (design/tui.md "Ports"):
 // the processes listening on TCP ports as the daemon reports them
-// (GET /api/listeners), what each is in the daemon's terms, and killing
-// one or taking its port over for the server it blocks.
+// (GET /api/listeners), what each is in the daemon's terms, and freeing a
+// port through the daemon's kill action, also for the server it blocks.
 package ports
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/padmk/portside/internal/client"
+	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -142,11 +144,11 @@ func Off(env *ui.Env, id string, l Listener) string {
 		if l.Protected != "" {
 			return "protected: " + l.Protected
 		}
-	case "takeover":
+	case "stop-and-start":
 		if RoleOf(l) != RoleBlocks {
 			return "no configured server waits for this port"
 		}
-		return TakeoverOff(env, l.Server)
+		return StopAndStartOff(env, l.Server)
 	case "open", "copy-url":
 		if URL(env, l) == "" {
 			return env.Session.NoAddress(l.Port)
@@ -163,19 +165,18 @@ func Off(env *ui.Env, id string, l Listener) string {
 	return ""
 }
 
-// TakeoverOff is why a server cannot start taking over its port: only a
-// server whose port the daemon reports held by another process can, shown
-// as waiting for it or blocked by a start that found it taken, as the
-// dashboard's port banner offers it.
-func TakeoverOff(env *ui.Env, name string) string {
+// StopAndStartOff is why a server cannot start after stopping the process
+// on its port: only a server whose port the daemon reports held by a known
+// process can, shown as waiting for it or blocked by a start that found it
+// taken, as the dashboard's port banner offers it.
+func StopAndStartOff(env *ui.Env, name string) string {
 	v, ok := findServer(env, name)
 	switch {
 	case !ok:
 		return "no server named " + name
 	case v.External == nil || v.HasProcess():
 		return "its port is not held by another process"
-	case v.External.PID == 0:
-		// Nothing to confirm: the daemon would stop whatever it finds.
+	case v.External.PID == 0 || v.External.Start == "":
 		return fmt.Sprintf("port %d is taken, but the process holding it is not known", v.External.Port)
 	}
 	return ""
@@ -190,86 +191,89 @@ func ConfirmKill(l Listener, yes tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
 		return ui.ConfirmMsg{
 			Title:   fmt.Sprintf("Kill the process on port %d?", l.Port),
-			Body:    fmt.Sprintf("%s (pid %d) will be terminated. Unsaved work in that process is lost.", l.Command, l.PID),
+			Body:    fmt.Sprintf("%s (pid %d) is sent SIGTERM. Unsaved work in that process is lost.", l.Command, l.PID),
 			Confirm: "Kill",
 			Yes:     yes,
 		}
 	}
 }
 
-// Kill asks the daemon to kill the process on a port as operation op; the
-// daemon checks again that it listens there and may be killed.
-func Kill(c *client.Client, op int, l Listener) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		err := c.Do(ctx, http.MethodPost, "/api/listeners/kill", map[string]int{"pid": l.PID, "port": l.Port}, nil)
-		return ui.OpDoneMsg{ID: op, Label: fmt.Sprintf("kill %s on port %d", l.Command, l.Port), Items: []ui.Selection{Item(l)}, Err: err}
-	}
-}
-
-// ConfirmTakeover asks before a takeover stops holder, the process on the
-// port server is configured for, naming it, its PID, the port and what
-// happens; yes runs it. Cancel is the dialog's default.
-func ConfirmTakeover(server string, holder Listener, yes tea.Cmd) tea.Cmd {
+// ConfirmStopAndStart asks before the daemon stops holder, the process on
+// the port server is configured for, and then starts server, naming the
+// process, its PID and the port; yes runs it. Cancel is the dialog's
+// default.
+func ConfirmStopAndStart(server string, holder ports.Listener, yes tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
 		return ui.ConfirmMsg{
-			Title: fmt.Sprintf("Take over port %d for %s?", holder.Port, server),
-			Body: fmt.Sprintf("%s (pid %d) holds port %d, which %s is configured for. It is sent SIGTERM, and SIGKILL if it has not ended after 5 seconds; then %s starts on the port. Unsaved work in that process is lost.",
+			Title: fmt.Sprintf("Stop the process on port %d and start %s?", holder.Port, server),
+			Body: fmt.Sprintf("%s (pid %d) holds port %d, which %s is configured for. It is sent SIGTERM; once the port is free, %s starts. Unsaved work in that process is lost.",
 				holder.Command, holder.PID, holder.Port, server, server),
-			Confirm: "Take over",
+			Confirm: "Stop it and start",
 			Yes:     yes,
 		}
 	}
 }
 
-// Takeover starts a server telling the daemon to take over its port from
-// holder, the process the user confirmed, as operation op. It first reads
-// the port's owner again and stops if another process holds it now; the
-// daemon checks once more (takeoverPid) right before it signals.
-func Takeover(c *client.Client, op int, name string, holder Listener) tea.Cmd {
+// ConfirmForceKill asks before the daemon sends SIGKILL to holder, which
+// outlasted SIGTERM; yes runs it.
+func ConfirmForceKill(holder ports.Listener, yes tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
+		return ui.ConfirmMsg{
+			Title:   fmt.Sprintf("Port %d is still busy", holder.Port),
+			Body:    fmt.Sprintf("%s (pid %d) did not end after SIGTERM. Force kill sends SIGKILL, which it cannot handle; unsaved work in it is lost.", holder.Command, holder.PID),
+			Confirm: "Force kill",
+			Yes:     yes,
+		}
+	}
+}
+
+// FreeMsg is a kill action the user confirmed: free the port holder holds,
+// with SIGKILL when Force, then start ThenStart unless it is "".
+type FreeMsg struct {
+	Holder    ports.Listener
+	Force     bool
+	ThenStart string
+}
+
+// FreeDoneMsg is the end of a kill action: Done for the operation, and
+// Busy, the process on the port, when it outlasted SIGTERM.
+type FreeDoneMsg struct {
+	Done ui.OpDoneMsg
+	Busy *ports.Listener
+	Free FreeMsg
+}
+
+// Free asks the daemon to free the port of msg.Holder as operation op on
+// items. The daemon checks right before it signals that the same process
+// (pid and start time) still holds the port, and never escalates by itself.
+func Free(c *client.Client, op int, items []ui.Selection, msg FreeMsg) tea.Cmd {
+	return func() tea.Msg {
+		// The daemon waits up to 5 seconds for the port, then starts.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		done := ui.OpDoneMsg{ID: op, Label: "take over the port for " + name, Items: []ui.Selection{ui.ServerItem(name)}}
-		var body struct {
-			Listeners []Listener `json:"listeners"`
+		h := msg.Holder
+		label := fmt.Sprintf("stop %s on port %d", h.Command, h.Port)
+		if msg.Force {
+			label = fmt.Sprintf("force kill %s on port %d", h.Command, h.Port)
 		}
-		if err := c.Do(ctx, http.MethodGet, "/api/listeners", nil, &body); err != nil {
-			done.Err = fmt.Errorf("could not check who holds port %d, so nothing was stopped: %w", holder.Port, err)
-			return done
+		if msg.ThenStart != "" {
+			label += " and start " + msg.ThenStart
 		}
-		if other := changedHolder(body.Listeners, holder); other != nil {
-			done.Err = fmt.Errorf("port %d is now held by %s (pid %d), not the process you confirmed; nothing was stopped", other.Port, other.Command, other.PID)
-			return done
+		body := server.KillRequest{Port: h.Port, PID: h.PID, Start: h.Start, Force: msg.Force, ThenStart: msg.ThenStart}
+		err := c.Do(ctx, http.MethodPost, "/api/listeners/kill", body, nil)
+		done := FreeDoneMsg{Done: ui.OpDoneMsg{ID: op, Label: label, Items: items, Err: err}, Free: msg}
+		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == string(server.KillBusy) {
+			var reply server.KillReply
+			if json.Unmarshal(apiErr.Body, &reply) == nil && reply.Holder != nil && reply.Holder.Start != "" {
+				done.Busy = reply.Holder
+			}
 		}
-		done.Err = c.Do(ctx, http.MethodPost, "/api/servers/"+url.PathEscape(name)+"/start", map[string]any{"takeover": true, "takeoverPid": holder.PID}, nil)
 		return done
 	}
 }
 
-// changedHolder is a process listening on holder's port when holder no
-// longer does, nil while it still holds the port or the port is free.
-// Several processes can listen on one socket (a prefork server and its
-// workers), so the port changed hands only when holder is not among them.
-func changedHolder(listeners []Listener, holder Listener) *Listener {
-	var other *Listener
-	for _, l := range listeners {
-		if l.Port != holder.Port {
-			continue
-		}
-		if l.PID == holder.PID {
-			return nil
-		}
-		if other == nil {
-			other = &l
-		}
-	}
-	return other
-}
-
 // PaletteActions are the port actions the palette lists for each port;
-// a takeover is the blocked server's entry.
+// stop-and-start is the blocked server's entry.
 var PaletteActions = []string{"kill", "open", "copy-url"}
 
 // Label names action id on a port for the palette and the menu: "Kill

@@ -32,7 +32,7 @@ func watchSupervisor(t *testing.T, cmd string) (*Supervisor, string, string) {
 	s := New(cfg, t.TempDir())
 	s.env.env, s.env.fetched = os.Environ(), time.Now()
 	s.watchQuiet = time.Second
-	t.Cleanup(s.Shutdown)
+	t.Cleanup(func() { s.Shutdown(nil) })
 	return s, dir, runs
 }
 
@@ -130,30 +130,37 @@ func TestWatchRestartsOnceAfterQuiet(t *testing.T) {
 	waitRuns(t, runs, 2)
 }
 
-// A server that crashed starts again once the file is fixed, with a fresh
-// round of automatic restarts.
-func TestWatchStartsCrashedServer(t *testing.T) {
-	s, dir, runs := watchSupervisor(t, "")
-	writeFile(t, filepath.Join(dir, "src", "app.py"), "bad")
-	if err := s.Start("web", StartOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	waitStatus(t, s, "web", Crashed)
-	s.mu.Lock()
-	s.procs["web"].retries = 3
-	s.mu.Unlock()
-	t0 := time.Now()
-	s.checkWatches(t0)
-	writeFile(t, filepath.Join(dir, "src", "app.py"), "fixed")
-	s.checkWatches(t0.Add(time.Second))
-	s.checkWatches(t0.Add(2 * time.Second))
-	waitRuns(t, runs, 2)
-	waitStatus(t, s, "web", Running)
-	if log := logText(s); !strings.Contains(log, "starting: changed src/app.py ──") {
-		t.Errorf("log: %q", log)
-	}
-	if v := viewOf(s, "web"); v.Restarts != 0 || triggerOf(s) != triggerWatch || len(v.Watch) != 1 || v.Watch[0] != "src/**/*.py" {
-		t.Errorf("view %+v, trigger %q", v, triggerOf(s))
+// Changes restart only a live run: a server that crashed or exited on its
+// own is not started by them, and is not even scanned.
+func TestWatchDoesNotStartADownServer(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		status       Status
+	}{
+		{"crashed", `echo run >> "$RUNS"; exit 1`, Crashed},
+		{"exited", `echo run >> "$RUNS"; exit 0`, Exited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, dir, runs := watchSupervisor(t, tc.script)
+			if err := s.Start("web", StartOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			waitStatus(t, s, "web", tc.status)
+			t0 := time.Now()
+			s.checkWatches(t0)
+			writeFile(t, filepath.Join(dir, "src", "app.py"), "fixed")
+			for i := 1; i < 4; i++ {
+				s.checkWatches(t0.Add(time.Duration(i) * time.Second))
+			}
+			time.Sleep(300 * time.Millisecond)
+			waitRuns(t, runs, 1)
+			s.mu.Lock()
+			st, files := s.procs["web"].status(), s.procs["web"].watch.files
+			s.mu.Unlock()
+			if st != tc.status || files != nil {
+				t.Errorf("status %s, scanned %v", st, files)
+			}
+		})
 	}
 }
 

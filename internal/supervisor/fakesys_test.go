@@ -1,9 +1,13 @@
 package supervisor
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sync"
 	"syscall"
@@ -11,6 +15,8 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/padmk/portside/internal/config"
 )
 
 // modelTB is what the model harnesses need of a test: a *testing.T or a
@@ -26,8 +32,10 @@ type modelTB interface {
 // own group with a real terminal, whose process side the world holds open
 // while a member of the group lives; they exit only when the test or a
 // signal says so, and their pids lie above every system's pid range, so a
-// signal that reached the real kernel would find no such group. Its timers
-// fire only when the test advances the clock.
+// signal that reached the real kernel would find no such group. A process
+// of a server the test gave a port listens on that real loopback port while
+// its leader lives, so readiness probes find it as they would the server.
+// Its timers fire only when the test advances the clock.
 type fakeWorld struct {
 	mu       sync.Mutex
 	now      time.Time
@@ -48,6 +56,32 @@ type fakeWorld struct {
 	onLookup func(p *fakeProc)
 	// busy are ports a test says something listens on.
 	busy map[int]bool
+	// ports are the ports the processes started in a directory listen on,
+	// except the next one while the directory is deaf (a run that never
+	// gets ready); unlistened is when a process of the directory last
+	// stopped listening.
+	ports      map[string]int
+	deaf       map[string]bool
+	unlistened map[string]time.Time
+	// onSpawn, when set, checks a process about to start in dir, under mu,
+	// before the world has it; what it returns is a violation.
+	onSpawn func(dir string) string
+	// onExitWait, when set, runs as a supervisor begins to wait for the
+	// leader pid's exit; onSameStart as it checks pid's identity. Both run
+	// without mu, so they may block or look at a supervisor.
+	onExitWait  func(pid int)
+	onSameStart func(pid int)
+	// over refuses every start: the run is being cleaned up.
+	over bool
+	// events numbers what happens in the world in order: leader exits
+	// here, and whatever else a test counts with it (nextLocked).
+	events int
+}
+
+// nextLocked returns the number of the next event.
+func (w *fakeWorld) nextLocked() int {
+	w.events++
+	return w.events
 }
 
 type fakeProc struct {
@@ -60,7 +94,10 @@ type fakeProc struct {
 	leader, orphan bool
 	// slow leaders take their time after SIGINT: they exit once released.
 	slow, interrupted bool
-	code              int
+	// stuck leaders ignore every signal, SIGKILL too, as a process stuck
+	// in the kernel does; they exit once released.
+	stuck bool
+	code  int
 	// exited is closed when the leader exits; reapable once the kernel
 	// lets wait reap it (a zombie until then), reaped once it has.
 	exited          chan struct{}
@@ -68,6 +105,11 @@ type fakeProc struct {
 	reaped          bool
 	owner           int
 	exitedAt, start time.Time
+	exitEvent       int // the world's event number of the leader's exit
+	// ln listens on port while the leader lives, unless the test made it
+	// stop; nil while the process listens nowhere.
+	ln   net.Listener
+	port int
 }
 
 type fakeTimer struct {
@@ -83,6 +125,7 @@ func newFakeWorld() *fakeWorld {
 		lastPID:  1 << 24, // above Linux's pid_max (1<<22) and macOS's 99999
 		procs:    map[int]*fakeProc{},
 		launches: map[string]int{},
+		ports:    map[string]int{}, deaf: map[string]bool{}, unlistened: map[string]time.Time{},
 	}
 }
 
@@ -107,13 +150,55 @@ func (w *fakeWorld) liveLocked(dir string) *fakeProc {
 	return nil
 }
 
+// liveGroupLocked returns a process of the server in dir whose group still
+// has a member (its leader, or one holding its terminal), or nil.
+func (w *fakeWorld) liveGroupLocked(dir string) *fakeProc {
+	for _, p := range w.procs {
+		if p.dir == dir && (p.leader || p.orphan) {
+			return p
+		}
+	}
+	return nil
+}
+
+// listenLocked makes p listen on port on loopback, accepting and closing
+// every connection, as a server that is up does.
+func (w *fakeWorld) listenLocked(p *fakeProc, port int) {
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		w.violate("pid %d could not listen on port %d: %v", p.pid, port, err)
+		return
+	}
+	p.ln, p.port = ln, port
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+}
+
+// unlistenLocked closes p's listener, if it has one.
+func (w *fakeWorld) unlistenLocked(p *fakeProc) {
+	if p.ln == nil {
+		return
+	}
+	_ = p.ln.Close()
+	p.ln = nil
+	w.unlistened[p.dir] = time.Now()
+}
+
 // exitLocked ends p's leader with code. With release, the zombie is
 // reapable at once; otherwise the test lets wait reap it later.
 func (w *fakeWorld) exitLocked(p *fakeProc, code int, release bool) {
 	if !p.leader {
 		return
 	}
-	p.leader, p.code, p.exitedAt = false, code, w.now
+	p.leader, p.code, p.exitedAt, p.exitEvent = false, code, w.now, w.nextLocked()
+	w.unlistenLocked(p)
 	close(p.exited)
 	if release {
 		close(p.reapable)
@@ -182,16 +267,30 @@ type fakeSystem struct {
 }
 
 func (f *fakeSystem) startInTerminal(cmd *exec.Cmd, size *pty.Winsize) (*os.File, process, error) {
+	w := f.w
+	w.mu.Lock()
+	over := w.over
+	w.mu.Unlock()
+	if over {
+		return nil, nil, errors.New("the model run is over")
+	}
 	master, tty, err := pty.Open()
 	if err != nil {
 		return nil, nil, err
 	}
 	_ = pty.Setsize(master, size)
-	w := f.w
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if p := w.liveLocked(cmd.Dir); p != nil {
 		w.violate("a second process started in %s while pid %d still runs", cmd.Dir, p.pid)
+	}
+	if f.daemon != w.daemon {
+		w.violate("daemon %d, which an upgrade in place replaced, started a process in %s", f.daemon, cmd.Dir)
+	}
+	if w.onSpawn != nil {
+		if v := w.onSpawn(cmd.Dir); v != "" {
+			w.violate("%s", v)
+		}
 	}
 	w.lastPID++
 	p := &fakeProc{
@@ -200,6 +299,11 @@ func (f *fakeSystem) startInTerminal(cmd *exec.Cmd, size *pty.Winsize) (*os.File
 	}
 	w.procs[p.pid] = p
 	w.launches[cmd.Dir]++
+	if port := w.ports[cmd.Dir]; port > 0 && w.deaf[cmd.Dir] {
+		delete(w.deaf, cmd.Dir)
+	} else if port > 0 {
+		w.listenLocked(p, port)
+	}
 	return master, &fakeHandle{w: w, p: p, daemon: f.daemon}, nil
 }
 
@@ -224,16 +328,27 @@ func (f *fakeSystem) processStart(pid int) string {
 }
 
 func (f *fakeSystem) sameStart(pid int, saved string) bool {
+	f.w.mu.Lock()
+	hook := f.w.onSameStart
+	f.w.mu.Unlock()
+	if hook != nil {
+		hook(pid)
+	}
 	return saved != "" && f.processStart(pid) == saved
 }
 
 func (f *fakeSystem) groupMembers(int) []time.Time { return nil }
 
-// portInUse: the fake processes listen nowhere, and the real ports of the
-// machine are not the model's concern; a test marks a port busy.
+// portInUse: a fake process listening on port, or a port a test marks
+// busy; the other real ports of the machine are not the model's concern.
 func (f *fakeSystem) portInUse(port int) bool {
 	f.w.mu.Lock()
 	defer f.w.mu.Unlock()
+	for _, p := range f.w.procs {
+		if p.ln != nil && p.port == port {
+			return true
+		}
+	}
 	return f.w.busy[port]
 }
 
@@ -244,6 +359,9 @@ func (f *fakeSystem) signalGroup(pgid int, sig syscall.Signal) error {
 	p := w.procs[pgid]
 	if p == nil || (!p.leader && !p.orphan && p.reaped) {
 		return syscall.ESRCH
+	}
+	if p.stuck {
+		return nil
 	}
 	switch sig {
 	case syscall.SIGINT:
@@ -294,6 +412,12 @@ func (h *fakeHandle) pid() int { return h.p.pid }
 // exitWait returns once the leader exited, while this daemon still owns
 // it; reap waits until the kernel lets it reap the zombie (reapable).
 func (h *fakeHandle) exitWait() {
+	h.w.mu.Lock()
+	hook := h.w.onExitWait
+	h.w.mu.Unlock()
+	if hook != nil {
+		hook(h.p.pid)
+	}
 	<-h.p.exited
 	h.w.mu.Lock()
 	mine := h.p.owner == h.daemon
@@ -337,7 +461,56 @@ func (h *fakeHandle) zombie() (bool, error) {
 	}
 }
 
-func syscallDup(fd int) (int, error) { return syscall.Dup(fd) }
+// handOver prepares s's handoff for an upgrade in place; false when s
+// refused it. exec keeps the terminals open in the new image; here the
+// next daemon gets its own descriptor for each. A terminal that cannot be
+// kept (its run ended and closed it meanwhile) fails the upgrade and
+// resumes s, as the daemon's re-exec does.
+func handOver(s *Supervisor) ([]Handoff, bool) {
+	hs, err := s.PrepareHandoff()
+	if err != nil {
+		return nil, false
+	}
+	for i := range hs {
+		if _, err := KeepOnExec(hs[i].pty, true); err != nil {
+			s.CancelHandoff()
+			return nil, false
+		}
+		dup, err := dupFile(hs[i].pty)
+		if err != nil {
+			s.CancelHandoff()
+			return nil, false
+		}
+		hs[i].PTY = dup
+	}
+	return hs, true
+}
+
+// dupFile duplicates f's descriptor while f cannot be closed, so a close
+// meanwhile fails the call instead of duplicating a reused number.
+func dupFile(f *os.File) (int, error) {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	dup, dupErr := -1, error(nil)
+	if err := rc.Control(func(fd uintptr) { dup, dupErr = syscall.Dup(int(fd)) }); err != nil {
+		return 0, err
+	}
+	return dup, dupErr
+}
+
+// newModelSupervisor is a supervisor of a model run: daemon of w, with
+// cfg, the login environment already read, no desktop notifications and
+// release as its port release.
+func newModelSupervisor(w *fakeWorld, daemon int, cfg *config.Config, stateDir string, release func(int)) *Supervisor {
+	s := newWithClock(cfg, stateDir, w.clock)
+	s.sys = &fakeSystem{w: w, daemon: daemon}
+	s.env.env, s.env.fetched = os.Environ(), time.Now()
+	s.notifier = nil
+	s.SetPortRelease(release)
+	return s
+}
 
 // setPhase puts p in ph for a test that builds a state by hand, and puts
 // it back down when the test ends, before the supervisor's own cleanup.
@@ -361,4 +534,52 @@ func retireDaemon(s *Supervisor) {
 		}
 		p.logs.Close()
 	}
+}
+
+// fakeServers is a fake world for servers, which listen nowhere and are
+// ready a moment after they start, with the config and the state
+// directory the daemons of a test share. The daemons the test adds to
+// daemons are retired at its end.
+func fakeServers(t *testing.T, daemons *[]*Supervisor, servers ...config.Server) (*fakeWorld, *config.Config, string) {
+	t.Helper()
+	w := newFakeWorld()
+	root := t.TempDir()
+	for i := range servers {
+		servers[i].Dir = filepath.Join(root, servers[i].Name)
+		if err := os.Mkdir(servers[i].Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		servers[i].Cmd, servers[i].Enabled, servers[i].ReadyAfter = "fake", true, 20*time.Millisecond
+		servers[i].Restart = cmp.Or(servers[i].Restart, config.RestartNo)
+	}
+	t.Cleanup(func() {
+		w.mu.Lock()
+		w.over = true
+		for _, p := range w.procs {
+			p.orphan, p.stuck = false, false
+			w.exitLocked(p, 137, true)
+			w.reapableLocked(p)
+			w.closeIfGoneLocked(p)
+		}
+		w.mu.Unlock()
+		for _, s := range *daemons {
+			retireDaemon(s)
+		}
+	})
+	return w, &config.Config{Shell: "sh", Restore: true, Servers: servers}, filepath.Join(root, "state")
+}
+
+// fireDue runs the timers of w's current daemon due within d.
+func fireDue(w *fakeWorld, s *Supervisor, d time.Duration) {
+	until := w.clock().Add(d)
+	for tm := w.nextTimer(until); tm != nil; tm = w.nextTimer(until) {
+		go tm.f()
+		quiet(s, 30*time.Millisecond)
+	}
+}
+
+func launchesIn(w *fakeWorld, s *Supervisor, name string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.launches[s.procs[name].cfg.Dir]
 }

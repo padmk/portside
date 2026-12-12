@@ -72,7 +72,7 @@ func TestReadyAfterDelaysRunning(t *testing.T) {
 
 func TestReadyLogSeesALineInAFlood(t *testing.T) {
 	p := &proc{logs: NewMemoryLog()}
-	p.logs.WatchLines(newReadyMatcher(p, regexp.MustCompile(`^Worker ready$`), nil).watch)
+	p.logs.WatchLines(newReadyMatcher(p, regexp.MustCompile(`^Worker ready$`), nil, time.Time{}).watch)
 	for i := range 20000 {
 		fmt.Fprintf(p.logs, "\x1b[2mline %d\x1b[0m\r\n", i)
 		if i == 12345 {
@@ -108,6 +108,7 @@ func adopt(t *testing.T, s *Supervisor, script string, h Handoff) {
 	if got := s.Adopt([]Handoff{h}); len(got) != 1 {
 		t.Fatalf("adopted %v", got)
 	}
+	s.Recover(true)
 }
 
 func TestAdoptedServerKeepsWaitingForItsReadyLine(t *testing.T) {
@@ -155,7 +156,7 @@ func TestAdoptedServerKeepsItsLostReadiness(t *testing.T) {
 
 func TestReadyLogWaitsForTheWholeLine(t *testing.T) {
 	p := &proc{logs: NewMemoryLog()}
-	p.logs.WatchLines(newReadyMatcher(p, regexp.MustCompile(`^Worker ready$`), nil).watch)
+	p.logs.WatchLines(newReadyMatcher(p, regexp.MustCompile(`^Worker ready$`), nil, time.Time{}).watch)
 	fmt.Fprint(p.logs, "Worker ready")
 	fmt.Fprint(p.logs, " not yet\r\n")
 	if p.logReady.Load() {

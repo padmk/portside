@@ -81,7 +81,6 @@ export function ManualForm({ state, edit, formId }: Props) {
     const none = t('settings.none')
     return {
       stopTimeout: v?.stopTimeout || d?.stopTimeout || '',
-      retryAfter: v?.retryAfter || t('settings.never'),
       memoryLimit: v?.memoryLimit || none,
       unreadyAfter: v?.unreadyAfter || d?.unreadyAfter || '',
       umask: v?.umask || t('settings.daemonValue'),

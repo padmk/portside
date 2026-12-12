@@ -140,11 +140,7 @@ func restartValue(v supervisor.View) string {
 		parts = append(parts, fmt.Sprintf("restarted %d times", v.Restarts))
 	}
 	if v.RestartPending {
-		if v.Retrying {
-			parts = append(parts, "retry pending")
-		} else {
-			parts = append(parts, "restart pending")
-		}
+		parts = append(parts, "restart pending")
 	}
 	return strings.Join(parts, ", ")
 }

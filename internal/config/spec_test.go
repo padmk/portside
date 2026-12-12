@@ -15,7 +15,7 @@ func fullSpec() Spec {
 		Restart: RestartAlways, Health: "/healthz", ReadyLog: `ready in \d+`, ReadyAfter: "2s",
 		Icon: "icon.png", Open: "/admin", Stop: "30s", Enabled: &off, LAN: true,
 		Schedule: "0 9 * * mon-fri", Watch: []string{"src/**/*.py", "pyproject.toml"}, Wrap: "nix develop -c",
-		OnCrash: &crash, OnUnready: &none, OnRecover: &crash, UnreadyAfter: "2m", RetryAfter: "5m",
+		OnCrash: &crash, OnUnready: &none, OnRecover: &crash, UnreadyAfter: "2m",
 		Umask: "0077", MemoryLimit: "0",
 	}
 }

@@ -289,10 +289,7 @@ func (u *usageWatch) close() {
 // ── actions ──────────────────────────────────────────────────────────────
 
 type actionBody struct {
-	Takeover bool `json:"takeover"`
-	// TakeoverPID limits the takeover to the process a client confirmed.
-	TakeoverPID int    `json:"takeoverPid,omitempty"`
-	Timeout     string `json:"timeout,omitempty"`
+	Timeout string `json:"timeout,omitempty"`
 }
 
 func (s *Server) action(kind string) http.HandlerFunc {
@@ -312,12 +309,12 @@ func (s *Server) action(kind string) http.HandlerFunc {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
-		opt := supervisor.StartOptions{Takeover: body.Takeover, TakeoverPID: body.TakeoverPID, Since: time.Now()}
+		opt := supervisor.StartOptions{Since: time.Now()}
 		switch kind {
 		case "start":
 			err = s.sup.Start(name, opt)
 		case "stop":
-			err = s.sup.Dismiss(name)
+			err = s.stopServer(name) //nolint:contextcheck // a stop and the hooks it runs outlive the request
 		case "restart":
 			err = s.sup.Restart(name, opt)
 		}
@@ -350,8 +347,7 @@ func (s *Server) view(name string) *supervisor.View {
 }
 
 type ensureBody struct {
-	Timeout  string `json:"timeout"`
-	Takeover bool   `json:"takeover"`
+	Timeout string `json:"timeout"`
 	// Dir is the caller's checkout; another checkout of the same repository
 	// gets a temporary copy of the server.
 	Dir string `json:"dir,omitempty"`
@@ -396,7 +392,7 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		since = time.Now()
-		if err := s.sup.Start(name, supervisor.StartOptions{Takeover: body.Takeover, Since: since}); err != nil {
+		if err := s.sup.Start(name, supervisor.StartOptions{Since: since}); err != nil { //nolint:contextcheck // a start and the hooks it runs outlive the request
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
@@ -414,12 +410,11 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 // together with the members of Groups the action applies to
 // (Supervisor.GroupTargets).
 type bulkBody struct {
-	Action   string   `json:"action"`
-	Names    []string `json:"names"`   // each a server or a group
-	Servers  []string `json:"servers"` // exact server names
-	Groups   []string `json:"groups"`  // group names, "" for the servers without one
-	All      bool     `json:"all"`
-	Takeover bool     `json:"takeover"`
+	Action  string   `json:"action"`
+	Names   []string `json:"names"`   // each a server or a group
+	Servers []string `json:"servers"` // exact server names
+	Groups  []string `json:"groups"`  // group names, "" for the servers without one
+	All     bool     `json:"all"`
 }
 
 type bulkResult struct {
@@ -465,7 +460,7 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 		res[i].Name = n
 	}
 	// One request time for all, so servers depending on one task share its run.
-	opt := supervisor.StartOptions{Takeover: body.Takeover, Since: time.Now()}
+	opt := supervisor.StartOptions{Since: time.Now()}
 	parallel := func(fn func(string) error) {
 		var wg sync.WaitGroup
 		for i, n := range names {
@@ -483,7 +478,11 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 	case "start":
 		parallel(func(n string) error { return s.sup.Start(n, opt) })
 	case "stop":
-		parallel(s.sup.Dismiss)
+		// Every member of the groups, also one the Stop has nothing else
+		// to do for (a blocked server whose port is being freed); the
+		// targets themselves through stopServer.
+		s.cancelKills(s.sup.GroupMembers(body.Groups)...)
+		parallel(s.stopServer)
 	case "restart":
 		for i, err := range s.sup.RestartTogether(names, opt) { //nolint:contextcheck // the stops, starts and the hooks they run outlive the request, as with Stop and Start
 			if err != nil {
@@ -596,7 +595,15 @@ func (s *Server) listeners(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var out []ListenerView
-	for _, l := range ports.List(r.Context()) {
+	list := ports.List(r.Context())
+	pids := make([]int, len(list))
+	for i, l := range list {
+		pids[i] = l.PID
+	}
+	// The start times name each process to the kill action (portkill.go).
+	starts := supervisor.ProcessStarts(r.Context(), pids)
+	for _, l := range list {
+		l.Start = starts[l.PID]
 		v := ListenerView{Listener: l, CwdDisplay: paths.ShortenHome(l.Cwd), Server: byPort[l.Port]}
 		if supervisor.IsContainerRuntime(l.Command) {
 			v.Container = published[l.Port]
@@ -619,35 +626,6 @@ func (s *Server) listeners(w http.ResponseWriter, r *http.Request) {
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"listeners": out})
-}
-
-func (s *Server) killListener(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		PID  int `json:"pid"`
-		Port int `json:"port"`
-	}
-	if err := readJSON(r, &body); err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
-	}
-	// Only processes currently listening may be killed through the API.
-	var target *ports.Listener
-	for _, l := range ports.List(r.Context()) {
-		if l.PID == body.PID && (body.Port == 0 || l.Port == body.Port) {
-			l := l
-			target = &l
-			break
-		}
-	}
-	if target == nil {
-		fail(w, http.StatusNotFound, fmt.Errorf("no listening process with pid %d", body.PID))
-		return
-	}
-	if err := s.sup.KillListener(*target); err != nil {
-		fail(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // DiscoverResult is a suggestion with a free port reserved for it.
@@ -678,14 +656,12 @@ func (s *Server) freePort(w http.ResponseWriter, r *http.Request) {
 }
 
 // upgrade replaces the daemon's binary in place with the one at the
-// optional {"exe": path}, keeping servers running; {"allowDowngrade": true}
-// lets it run an older release. On success the process
+// optional {"exe": path}, keeping servers running. On success the process
 // becomes the new daemon and this connection drops without a reply; a reply
 // means the old daemon still runs, and says why.
 func (s *Server) upgrade(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Exe            string `json:"exe"`
-		AllowDowngrade bool   `json:"allowDowngrade"`
+		Exe string `json:"exe"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
@@ -695,7 +671,14 @@ func (s *Server) upgrade(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotImplemented, errors.New("this daemon cannot upgrade in place"))
 		return
 	}
-	if err := s.opt.Upgrade(body.Exe, body.AllowDowngrade); err != nil {
+	// A kill action under way defers the upgrade; none begins during it.
+	release, err := s.kills.holdForUpgrade()
+	if err != nil {
+		fail(w, http.StatusConflict, err)
+		return
+	}
+	defer release()
+	if err := s.opt.Upgrade(body.Exe); err != nil {
 		fail(w, http.StatusConflict, err)
 		return
 	}
@@ -709,6 +692,10 @@ func (s *Server) shutdown(w http.ResponseWriter, r *http.Request) {
 		Restart bool `json:"restart"`
 	}
 	_ = readJSON(r, &body)
+	// Accepted from here on: no kill action signals after it, and no
+	// server starts, whichever route asked for it.
+	s.EndKills()
+	s.sup.RefuseStarts()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	if s.opt.Shutdown != nil {
 		go func() {

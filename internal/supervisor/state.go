@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,15 +45,14 @@ type exitState struct {
 	Streak        int       `json:"streak,omitempty"`
 	Incident      string    `json:"incident,omitempty"`
 	IncidentSince time.Time `json:"incidentSince,omitzero"`
-	// RetryAt is when a pending retry after retry_after starts the server.
-	RetryAt time.Time `json:"retryAt,omitzero"`
 	// RestartAt is when a pending automatic restart after a crash starts
-	// the server, and Retries the restarts of its round so far.
+	// the server (for one already waiting for its prerequisites, at once),
+	// and Retries the restarts of its round so far.
 	RestartAt time.Time `json:"restartAt,omitzero"`
 	Retries   int       `json:"retries,omitempty"`
-	// ScheduleReserved marks a scheduled run that was due but had not
-	// begun; the next daemon starts it.
-	ScheduleReserved bool `json:"scheduleReserved,omitempty"`
+	// RetryAt is when a v0.12.2 daemon's retry after the removed
+	// retry_after was due; only legacyRetries reads it.
+	RetryAt time.Time `json:"retryAt,omitzero"`
 	// The schedule's next run, the expression it was computed for, and
 	// the latest scheduled run.
 	Schedule string    `json:"schedule,omitempty"`
@@ -76,7 +76,7 @@ func statePath(stateDir string) string { return filepath.Join(stateDir, "state.j
 
 func (s *Supervisor) saveLocked() {
 	if s.closing {
-		return // the wanted set was saved before shutdown began
+		return // a shutdown writes its final state once; a handoff saved before it began
 	}
 	s.savedLocked(writeState(s.state, s.stateLocked()))
 }
@@ -125,21 +125,24 @@ func (s *Supervisor) stateLocked() persisted {
 			Status: p.status(), Note: p.note, Code: p.exitCode, HasExit: p.hasExit, At: p.exitedAt,
 			Trigger: p.trigger, Streak: p.streak, Incident: p.incident, IncidentSince: p.incidentSince,
 			Schedule: p.scheduleExpr, NextRun: p.nextRun, LastRun: p.lastRun,
-			ScheduleReserved: p.request() != nil && p.request().trigger == triggerSchedule,
-			SettledAt:        p.settledAt, DoneAt: p.doneAt,
+			SettledAt: p.settledAt, DoneAt: p.doneAt,
 		}
 		if req := p.request(); req != nil {
 			e := st.Servers[name]
-			e.RequestedAt = req.at
+			if req.trigger == "" {
+				// An automatic restart waiting for its prerequisites is
+				// saved as a pending one due at once: the next daemon goes
+				// on with it, with its round's budget, and starts no
+				// prerequisite for it.
+				e.RestartAt, e.Retries = s.now(), p.retries
+			} else {
+				e.RequestedAt = req.at
+			}
 			st.Servers[name] = e
 		}
 		if pd := p.pending(); pd != nil {
 			e := st.Servers[name]
-			if pd.kind == pendingRetry {
-				e.RetryAt = pd.at
-			} else {
-				e.RestartAt, e.Retries = pd.at, p.retries
-			}
+			e.RestartAt, e.Retries = pd.at, p.retries
 			st.Servers[name] = e
 		}
 		if p.wanted() {
@@ -172,15 +175,42 @@ func (s *Supervisor) load() persisted {
 	if err == nil {
 		_ = json.Unmarshal(data, &st)
 	}
+	legacyRetries(&st)
 	return st
+}
+
+// legacyRetries reads what a v0.12.2 daemon saved for a server whose
+// restarts had given up and that waited for its retry after retry_after
+// (RetryAt), a setting this daemon no longer has: the server stays down
+// as its restarts left it, so it is not among those to start, and its note
+// loses the announced retry.
+func legacyRetries(st *persisted) {
+	for name, e := range st.Servers {
+		if e.RetryAt.IsZero() {
+			continue
+		}
+		st.Running = slices.DeleteFunc(st.Running, func(n string) bool { return n == name })
+		e.RetryAt = time.Time{}
+		e.Note, _, _ = strings.Cut(e.Note, restartingNote)
+		st.Servers[name] = e
+	}
 }
 
 // Recover ends process groups orphaned by a daemon that died without
 // cleaning up, then starts the servers that were running before (if the
 // config asks for it and restore is set). Servers taken over by Adopt are
-// left running. Call once, before serving requests.
+// left running, and observed from its end when restore is set, which also
+// stops those no longer configured; without it (a stop came during the
+// upgrade) the caller shuts down next, which observes and stops them.
+// Call once, before serving requests.
 func (s *Supervisor) Recover(restore bool) {
+	// Without restore (a stop came during the upgrade), Shutdown observes
+	// the adopted runs, once nothing starts.
+	observeAdopted := restore
 	s.mu.Lock()
+	if !s.upgraded {
+		s.skipMissedLocked()
+	}
 	st := s.previous
 	s.previous = persisted{}
 	removed := s.adoptedRemoved
@@ -253,7 +283,7 @@ func (s *Supervisor) Recover(restore bool) {
 		}
 	}
 	s.mu.Lock()
-	// A pending automatic restart or retry goes on with the time it had
+	// A pending automatic restart goes on with the time it had
 	// left and the restarts its round used, after an upgrade in place, or
 	// after a crash when restore brings servers back.
 	if restore && (s.upgraded || s.cfg.Restore) {
@@ -266,9 +296,7 @@ func (s *Supervisor) Recover(restore bool) {
 			case !last.RestartAt.IsZero() && p.cfg.Restart != config.RestartNo:
 				p.retries = last.Retries
 				s.scheduleRestartLocked(p, s.now(), last.RestartAt)
-			case !last.RetryAt.IsZero() && p.cfg.RetriesAfterGivingUp():
-				s.scheduleRetryLocked(p, s.now(), last.RetryAt)
-			case !last.RestartAt.IsZero() || !last.RetryAt.IsZero():
+			case !last.RestartAt.IsZero():
 				// The config no longer restarts it: it stays down.
 				started[name] = true
 				continue
@@ -277,28 +305,6 @@ func (s *Supervisor) Recover(restore bool) {
 			}
 			started[name] = true
 			s.changedLocked()
-		}
-	}
-	// A scheduled run that was due but had not begun starts now, whatever
-	// restore says, as a run missed while the daemon was down would.
-	type reserved struct {
-		p     *proc
-		deps  []*proc
-		token int
-	}
-	var scheduled []reserved
-	if restore {
-		for name, last := range st.Servers {
-			p := s.procs[name]
-			// Only for the schedule it was reserved under: a changed one
-			// counts from now.
-			if !last.ScheduleReserved || p == nil || p.live() != nil || started[name] || gone[name] || s.handedOver[name] || !p.cfg.Enabled || p.removed || !scheduledLocked(p) || last.Schedule != p.cfg.Schedule.String() {
-				continue
-			}
-			started[name] = true
-			// Reserved until the run begins, also across another crash.
-			deps, token := s.reserveStartLocked(p, triggerSchedule)
-			scheduled = append(scheduled, reserved{p, deps, token})
 		}
 	}
 	// An upgrade in place keeps every wanted server, such as one that was
@@ -324,7 +330,7 @@ func (s *Supervisor) Recover(restore bool) {
 			}
 			s.mu.Lock()
 			p, ok := s.procs[name]
-			// A restart or retry already pending keeps its time, and an
+			// A restart already pending keeps its time, and an
 			// adopted server runs.
 			enabled := ok && p.cfg.Enabled && !p.removed && p.pending() == nil && p.live() == nil
 			trigger := triggerRestore
@@ -344,12 +350,21 @@ func (s *Supervisor) Recover(restore bool) {
 			}
 		}
 	}
-	for _, r := range scheduled {
-		_ = s.launch(r.p, r.deps, StartOptions{trigger: triggerSchedule}, r.token)
-	}
 	s.mu.Lock()
 	s.saveLocked()
+	// The adopted runs are observed from now on, so a start asked for after
+	// one that has ended runs only now.
+	observe := func() {}
+	if observeAdopted {
+		observe = s.observeAdoptedLocked()
+	}
 	s.mu.Unlock()
+	observe()
+	if !observeAdopted {
+		// Shutdown stops them once it has started the observers that see
+		// their exits.
+		return
+	}
 	for _, name := range removed {
 		go func() { _ = s.Stop(name) }()
 	}
@@ -362,7 +377,7 @@ func (s *Supervisor) Recover(restore bool) {
 func (s *Supervisor) startAfterHandoff(name string, req startRequest) {
 	s.mu.Lock()
 	p := s.procs[name]
-	if p == nil || p.live() != nil || p.request() != nil || s.closing {
+	if p == nil || p.live() != nil || p.request() != nil || s.startsRefusedLocked() {
 		s.mu.Unlock()
 		return
 	}
@@ -372,7 +387,7 @@ func (s *Supervisor) startAfterHandoff(name string, req startRequest) {
 	req.trigger = cmp.Or(req.trigger, triggerStart)
 	p.retries = 0
 	s.transitionLocked(p, evRequest{req: req})
-	deps, token := s.depsLocked(p), p.startSeq
+	deps, token := s.depsLocked(p, StartOptions{trigger: req.trigger}), p.startSeq
 	s.mu.Unlock()
 	_ = s.launch(p, deps, StartOptions{trigger: req.trigger, Since: req.at}, token)
 }

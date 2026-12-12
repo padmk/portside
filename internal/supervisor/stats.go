@@ -2,7 +2,6 @@ package supervisor
 
 import (
 	"context"
-	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -229,17 +228,18 @@ func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, us
 			if p.live() != nil {
 				port = p.running.Port
 			}
-			pid := 0
+			pid, start := 0, ""
 			if p.external != nil {
-				pid = p.external.PID
+				pid, start = p.external.PID, p.external.Start
 			}
-			checks = append(checks, check{name, port, p.live() != nil, pid, p.externalStart})
+			checks = append(checks, check{name, port, p.live() != nil, pid, start})
 			forwarded[name] = s.forwardedFromLocked(p) != ""
 		}
 	}
 	s.mu.Unlock()
 	for _, effs := range overLimit {
-		go s.runEffects(effs) //nolint:contextcheck // what a transition starts (hooks, launches) lives as long as the daemon, not this sample
+		// A group left after SIGKILL is in the note (evGroupSurvived).
+		go func() { _ = s.runEffects(effs) }() //nolint:contextcheck // what a transition starts (hooks, launches) lives as long as the daemon, not this sample
 	}
 
 	if len(detections) > 0 {
@@ -269,9 +269,8 @@ func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, us
 				}
 			}
 		}
-		identity := ""
-		if owner != nil {
-			identity = processStart(owner.PID)
+		if owner != nil && owner.PID != 0 {
+			owner.Start = processStart(owner.PID) //nolint:contextcheck // ps runs under its own deadline (psWait)
 		}
 		s.mu.Lock()
 		p, ok := s.procs[c.name]
@@ -282,26 +281,17 @@ func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, us
 			} else if !listening {
 				if p.external != nil {
 					p.external = nil
-					// A blocked server with a retry pending stays blocked, so
-					// the retry (which now finds the port free) can still be
-					// stopped.
-					if p.status() == Blocked && p.pending() != nil {
-						_, at, _ := strings.Cut(p.note, restartingNote)
-						p.note = fmt.Sprintf("port %d is free now", c.port) + restartingNote + at
-					}
 					changed = true
 				}
-				if p.status() == Blocked && p.pending() == nil {
-					// Also once a retry that kept it blocked is cancelled.
+				if p.status() == Blocked {
 					s.transitionLocked(p, evSettle{status: Stopped}) //nolint:contextcheck // what a transition starts (hooks, launches) lives as long as the daemon, not this sample
 					p.note = ""
 					changed = true
 				}
 				delete(knownExternal, c.name)
 			} else if owner != nil {
-				changed = changed || p.external == nil || !p.external.Same(*owner) || p.externalStart != identity
+				changed = changed || p.external == nil || !p.external.Same(*owner)
 				p.external = owner
-				p.externalStart = identity
 				knownExternal[c.name] = c.port
 			}
 		}

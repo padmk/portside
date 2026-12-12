@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -33,7 +35,29 @@ import (
 // the new binary, so only an exec'd daemon reads the file.
 var handoffEnv = app.Env("HANDOFF")
 
+// handoffFormat is the format of the handoff file this daemon writes. A
+// v0.12.2 daemon wrote format 1 and said nothing; from 2 on the file names
+// its format.
+const handoffFormat = 2
+
+// readsHandoff are the formats this binary takes servers over from.
+var readsHandoff = []int{1, handoffFormat}
+
+// HandoffFormats is what `version --handoff` prints after the version: the
+// handoff formats this binary reads, which a daemon checks before it
+// re-executes the binary. A binary that prints no such line reads none.
+func HandoffFormats() string {
+	out := handoffFormatsPrefix
+	for _, f := range readsHandoff {
+		out += " " + strconv.Itoa(f)
+	}
+	return out
+}
+
+const handoffFormatsPrefix = "handoff"
+
 type handoff struct {
+	Format    int                  `json:"format,omitempty"` // 0 for format 1
 	Nonce     string               `json:"nonce"`
 	PID       int                  `json:"pid"`
 	Version   string               `json:"version"` // the version handing off
@@ -72,6 +96,11 @@ func takeHandoff(stateDir string) *handoff {
 	// Every exec gets a new nonce, so a match means this exec.
 	if h.Nonce != nonce || h.PID != os.Getpid() {
 		log.Printf("handoff: the file does not belong to this process; starting afresh")
+		return nil
+	}
+	// The daemon that wrote it checked that this binary reads its format.
+	if format := max(h.Format, 1); !slices.Contains(readsHandoff, format) {
+		log.Printf("handoff: format %d is not one this binary reads; starting afresh", format)
 		return nil
 	}
 	return &h
@@ -162,8 +191,10 @@ func takeOverListeners(ho *handoff, cfg *config.Config) (lns []net.Listener, inh
 	return lns, len(lns) == n, nil
 }
 
-// checkBinary runs `<exe> version` and returns the version it reports, so a
-// binary that cannot run on this machine is refused before the exec.
+// checkBinary runs `<exe> version --handoff` and returns the version it
+// reports, so a binary that cannot run on this machine, or cannot take
+// over this daemon's servers because it does not read its handoff format
+// (development builds too), is refused before anything is handed over.
 func checkBinary(exe string) (string, error) {
 	if !filepath.IsAbs(exe) {
 		return "", fmt.Errorf("%s is not an absolute path", exe)
@@ -177,26 +208,43 @@ func checkBinary(exe string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "version")
+	cmd := exec.CommandContext(ctx, exe, "version", "--handoff")
 	cmd.Env = withoutEnv(os.Environ(), handoffEnv)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("%s does not run: %w", exe, err)
 	}
-	fields := strings.Fields(string(out))
+	return parseBinaryVersion(exe, string(out))
+}
+
+// parseBinaryVersion reads what `<exe> version --handoff` printed: the
+// version on the first line, then the handoff formats exe reads, which
+// must include the one this daemon writes. A binary from before the
+// formats ignores the flag and prints only the version.
+func parseBinaryVersion(exe, out string) (string, error) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	fields := strings.Fields(lines[0])
 	if len(fields) < 2 || fields[0] != app.ID {
 		return "", fmt.Errorf("%s is not %s", exe, app.Name)
 	}
-	return fields[1], nil
+	version := fields[1]
+	var formats []string
+	if len(lines) > 1 {
+		formats = strings.Fields(lines[1])
+	}
+	if len(formats) == 0 || formats[0] != handoffFormatsPrefix || !slices.Contains(formats[1:], strconv.Itoa(handoffFormat)) {
+		return "", fmt.Errorf("%s (version %s) cannot take over this daemon's servers in place; nothing was changed", exe, version)
+	}
+	return version, nil
 }
 
-// refuseDowngrade fails for a binary of a release older than this daemon,
-// unless allow is set; a development build on either side passes.
-func refuseDowngrade(exe, version string, allow bool) error {
-	if allow || !app.Older(version) {
+// refuseDowngrade fails for a binary of a release older than this daemon;
+// a development build on either side passes.
+func refuseDowngrade(exe, version string) error {
+	if !app.Older(version) {
 		return nil
 	}
-	return fmt.Errorf("%s is version %s, older than this daemon (%s); `%s daemon restart --allow-downgrade` runs it anyway", exe, version, app.Version, app.ID)
+	return fmt.Errorf("%s is version %s, older than this daemon (%s); downgrades in place are not supported", exe, version, app.Version)
 }
 
 // selfExecutable is the daemon's own binary path. On Linux a replaced

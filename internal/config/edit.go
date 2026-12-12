@@ -47,7 +47,6 @@ type Spec struct {
 	OnUnready    *string `json:"onUnready,omitempty"`
 	OnRecover    *string `json:"onRecover,omitempty"`
 	UnreadyAfter string  `json:"unreadyAfter,omitempty"`
-	RetryAfter   string  `json:"retryAfter,omitempty"`
 	Umask        string  `json:"umask,omitempty"`
 	MemoryLimit  string  `json:"memoryLimit,omitempty"`
 	// Comment is written as # lines above the table header.
@@ -112,7 +111,7 @@ func key(k string) string {
 var specOrder = []string{
 	"dir", "cmd", "oneshot", "port", "group", "depends_on", "projects", "restart", "health",
 	"ready_log", "ready_after", "icon", "open", "stop_timeout", "enabled", "lan", "schedule",
-	"watch", "wrap", "on_crash", "on_unready", "on_recover", "unready_after", "retry_after",
+	"watch", "wrap", "on_crash", "on_unready", "on_recover", "unready_after",
 	"umask", "memory_limit", "env",
 }
 
@@ -172,7 +171,6 @@ func specLiterals(s Spec) map[string]string {
 	hook("on_unready", s.OnUnready)
 	hook("on_recover", s.OnRecover)
 	str("unready_after", s.UnreadyAfter)
-	str("retry_after", s.RetryAfter)
 	str("umask", s.Umask)
 	str("memory_limit", s.MemoryLimit)
 	if len(s.Env) > 0 {
@@ -245,8 +243,8 @@ func writtenSpec(name string, r rawServer, restart string) Spec {
 		ReadyLog: r.ReadyLog, ReadyAfter: durationText(r.ReadyAfter), Icon: r.Icon, Open: r.Open,
 		Stop: durationText(r.StopTimeout), Enabled: r.Enabled, LAN: r.LAN, Schedule: r.Schedule,
 		Watch: r.Watch, Wrap: r.Wrap, OnCrash: r.OnCrash, OnUnready: r.OnUnready, OnRecover: r.OnRecover,
-		UnreadyAfter: durationText(r.UnreadyAft), RetryAfter: durationText(r.RetryAfter),
-		Umask: deref(r.Umask), MemoryLimit: deref(r.MemoryLimit),
+		UnreadyAfter: durationText(r.UnreadyAft),
+		Umask:        deref(r.Umask), MemoryLimit: deref(r.MemoryLimit),
 	}
 }
 

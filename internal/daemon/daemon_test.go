@@ -106,22 +106,20 @@ func TestUpgradeRefusesOlderRelease(t *testing.T) {
 	app.Version = "0.4.4"
 	for _, c := range []struct {
 		version string
-		allow   bool
 		refused bool
 	}{
-		{"0.3.1", false, true},
-		{"0.3.1", true, false},
-		{"0.4.4", false, false},
-		{"0.5.0", false, false},
-		{"dev", false, false},
+		{"0.3.1", true},
+		{"0.4.4", false},
+		{"0.5.0", false},
+		{"dev", false},
 	} {
-		err := refuseDowngrade("/bin/x", c.version, c.allow)
+		err := refuseDowngrade("/bin/x", c.version)
 		if (err != nil) != c.refused {
-			t.Errorf("binary %s, allow %v: %v, want refused %v", c.version, c.allow, err, c.refused)
+			t.Errorf("binary %s: %v, want refused %v", c.version, err, c.refused)
 		}
 	}
 	app.Version = "dev"
-	if err := refuseDowngrade("/bin/x", "0.1.0", false); err != nil {
+	if err := refuseDowngrade("/bin/x", "0.1.0"); err != nil {
 		t.Errorf("a development daemon refused a release: %v", err)
 	}
 }

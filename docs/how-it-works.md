@@ -6,11 +6,11 @@
 
 ## Servers, output and state
 
-Each server runs as `<shell> -c <cmd>` (`bash` unless the config sets [`shell`](configuration.md#editor-terminal-shell-and-docker)) in its own pseudo-terminal and process group, inside the project's tool environment when it has one ([Version managers](configuration.md#version-managers)). A stop sends `SIGINT` (what `Ctrl-C` sends) to the whole process group, so `docker compose` shuts its containers down, then `SIGTERM`, then `SIGKILL`. Children left in the group after the main process exits on its own are ended too (`SIGTERM`, then `SIGKILL` after 2 seconds), and the server starts again, also by an automatic restart, only once they are gone.
+Each server runs as `<shell> -c <cmd>` (`bash` unless the config sets [`shell`](configuration.md#editor-terminal-shell-and-docker)) in its own pseudo-terminal and process group, inside the project's tool environment when it has one ([Version managers](configuration.md#version-managers)). A stop sends `SIGINT` (what `Ctrl-C` sends) to the whole process group, so `docker compose` shuts its containers down, then `SIGTERM`, then `SIGKILL`. Children left in the group after the main process exits on its own are ended too (`SIGTERM`, then `SIGKILL` after 2 seconds), and the server starts again, also by an automatic restart, only once they are gone. Every wait after `SIGKILL` has a deadline: a group still there then is reported with its id (the stop's error and the server's note) instead of holding the stop, and a start waiting for it fails with that note instead of starting next to it.
 
 Output goes to a 1 MiB in-memory scrollback and to `~/.local/state/portside/logs/<name>.log`, rotated at 10 MiB. When the daemon restarts or upgrades, it reloads the last 256 KiB of the current and rotated files into scrollback, followed by a `daemon restarted` separator unless the output already ends with one. Restored output has no line timestamps.
 
-`~/.local/state/portside/state.json` holds which servers you want running, the process groups in flight and the last exit codes, times and notes. A server is wanted while it runs, while its start is under way and while an automatic restart or a `retry_after` retry is due; one whose start failed (a taken port, a missing folder, a failed dependency) is not, so neither a restart of the daemon nor an upgrade in place starts it again and reports the same failure twice. A daemon that stops removes the groups once its servers have exited. `last-good-config.json` beside it is a validated copy of the config, used when the file stops loading.
+`~/.local/state/portside/state.json` holds which servers you want running, the process groups in flight, the last exit codes, times and notes, and the [temporary worktree copies](coding-agents.md#worktrees), which only an upgrade in place brings back. A server is wanted while it runs, while its start is under way and while an automatic restart is due; one whose start failed (a taken port, a missing folder, a failed dependency) is not, so neither a restart of the daemon nor an upgrade in place starts it again and reports the same failure twice. A daemon that stops refuses starts and restarts from the moment it begins, while a stop of a server is still accepted as the servers end and keeps that server from starting with the next daemon; the stop answers once the daemon has saved that, or with an error when it could not. Once the servers have exited, the daemon refuses other commands and writes the file once, without the groups. `last-good-config.json` beside it is a validated copy of the config, used when the file stops loading.
 
 The config and server logs can hold environment values and credentials, so:
 
@@ -62,18 +62,23 @@ Reading listening addresses adds about 2 `lsof` calls a minute while servers run
 `portside daemon restart` upgrades a running daemon in place:
 
 1. The command asks the daemon to run the command's own binary.
-2. The daemon checks that binary (`<binary> version`), writes `handoff.json` to the state directory with each server's process, start time, terminal and state, and re-executes the binary in the same process.
-3. The new daemon takes each server over and resumes its output; anything it cannot take over is ended and restored as after a crash. A server that exited during the switch counts as crashed: its restart policy restarts it, or its `on_crash` command runs and it stays down, whatever `restore` says. It removes `handoff.json`.
+2. The daemon checks that binary (`<binary> version --handoff`: it must run and read this daemon's handoff format; development builds too), writes `handoff.json` to the state directory with each server's process, start time, terminal and state, and re-executes the binary in the same process.
+3. The new daemon checks every server's process and terminal, then takes them all over in one step before it reads any output or exit, and acts on an exit only once it has restored the state (none at all when a `daemon stop` came during the switch); a server it cannot take over is ended and restored as after a crash. A server that exited during the switch counts as crashed: its restart policy restarts it, or its `on_crash` command runs and it stays down, whatever `restore` says. It removes `handoff.json`.
 
 Servers stay children of the daemon and their terminals stay open, the listening sockets carry over (requests made meanwhile wait instead of failing), and launchd or systemd see no exit. Output a server writes during the switch waits in its terminal for the new daemon.
 
 The daemon refuses the upgrade, and keeps running the old binary, while:
 
-- a server is stopping, until every process it started has exited;
-- a Compose job runs;
-- the terminal of a server still waiting for its `ready_log` line cannot be paused, since that line could otherwise slip between the two daemons.
+- a server is starting (freeing its port, reading its environment) or stopping, until every process it started has exited, or the processes a server's exited process left behind are being ended;
+- a process group of a server is still present after `SIGKILL`;
+- a server waits for its `ready_log` line, which could otherwise slip between the two daemons; that wait lasts at most 2 minutes ([configuration](configuration.md));
+- a Compose job runs, or a port is being freed for a server.
 
-It also stays on the old binary when the new one does not run. A binary of an older release than the running daemon is refused, by the command and by the daemon, unless you pass `--allow-downgrade`; the command and the daemon log then say `downgraded`. Development builds on either side are not compared.
+The refusal names the server and what it is doing, so you can try again once that is over. A server waiting for its dependencies does not hold the upgrade up: the new daemon starts it, and an automatic restart waiting for its prerequisites goes on as one, with its round's restarts and without starting them.
+
+It also stays on the old binary, with nothing changed, when the new one does not run or cannot take the servers over (a release before the current handoff format, for example). Downgrades are not supported: a binary of an older release than the running daemon is refused, by the command and by the daemon. Development builds on either side are not compared by version.
+
+Automatic restarts keep their place: a pending one keeps its time, and a running server keeps the restarts its round has used.
 
 The command waits up to 30 seconds for the daemon to answer with the new version; if none answers, it starts a fresh daemon, which restores servers as after a crash.
 
@@ -87,7 +92,9 @@ The app upgrades a daemon older than its bundled binary on its own when it start
 - It tries once per daemon version while it runs and shows nothing when it works; a daemon it could not upgrade keeps the **Restart** banner, with the reason.
 - Only releases compare (the binary decides and reports `outdated` in `daemon info`): a development build or an equal version is left alone, and a newer daemon gets a note to update the app.
 
-`portside daemon stop`, `portside service uninstall`, **Stop Daemon and Servers** in the app and **Stop daemon** in the dashboard stop every server, also when the stop arrives during an upgrade. Sharing and the connection to another computer resume as after any start.
+`portside daemon stop`, `portside service uninstall`, **Stop Daemon and Servers** in the app and **Stop daemon** in the dashboard stop every server, also when the stop arrives during an upgrade: the new binary checks for the stop when it takes over and again just before it serves, and stops instead of serving. Sharing and the connection to another computer resume as after any start.
+
+A `portside daemon restart` (also with `--in-place`) during which a deliberate stop arrives ends with an error and starts no daemon, so the stop wins.
 
 ## The macOS app
 
@@ -100,6 +107,8 @@ While the dashboard shows another computer, the panel says so with **Disconnect*
 ## Stopping on purpose
 
 A deliberate stop (`portside daemon stop`, **Stop Daemon and Servers** in the app, **Stop daemon** in the dashboard, `portside service uninstall`) leaves `~/.local/state/portside/stopped`. While it exists the app shows the daemon as stopped instead of starting it again. Any explicit start removes it: the app's **Start**, `portside daemon start` or any command that needs the daemon.
+
+`portside daemon stop` and `service uninstall` report the daemon stopped only once no daemon holds the state directory's lock (`daemon.lock`). During an upgrade in place the new binary holds that lock before it answers, so the command waits for it and asks it to stop as well. It waits as long as the longest `stop_timeout` of your servers plus a minute (SIGTERM and SIGKILL follow within seconds of `stop_timeout`), then fails with the lock's path; the daemon keeps stopping meanwhile.
 
 ## Login service
 

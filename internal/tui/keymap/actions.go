@@ -51,7 +51,7 @@ func Default() *Registry {
 		{"stop-group", "", "Stop group"},
 		{"restart-group", "", "Restart group"},
 		{"toggle-enabled", "", "Enable or disable"},
-		{"takeover", "", "Start and take over the port"},
+		{"stop-and-start", "", "Stop the process on its port and start"},
 		{"clear-logs", "c", "Clear the daemon's scrollback"},
 		{"delete", "d", "Remove from config"},
 	} {

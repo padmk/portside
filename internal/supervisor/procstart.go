@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"strconv"
@@ -10,11 +11,17 @@ import (
 
 // processStart identifies a process by its start time, as ps prints it in
 // the C locale so that the text does not depend on the daemon's locale. It
-// returns "" when the process does not exist.
+// returns "" when the process does not exist or ps does not answer within
+// psWait.
 func processStart(pid int) string { return psStart(pid, cLocaleEnv()) }
 
+// psWait bounds a ps call that reads one process's start time.
+const psWait = 5 * time.Second
+
 func psStart(pid int, env []string) string {
-	cmd := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
+	ctx, cancel := context.WithTimeout(context.Background(), psWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
 	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
@@ -46,4 +53,34 @@ func sameStart(pid int, saved string) bool {
 		return false
 	}
 	return psStart(pid, os.Environ()) == saved
+}
+
+// ProcessStarts is ProcessStart for several processes with one ps call;
+// a process that does not exist is left out.
+func ProcessStarts(ctx context.Context, pids []int) map[int]string {
+	out := map[int]string{}
+	if len(pids) == 0 {
+		return out
+	}
+	list := make([]string, len(pids))
+	for i, pid := range pids {
+		list[i] = strconv.Itoa(pid)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ps", "-o", "pid=,lstart=", "-p", strings.Join(list, ","))
+	cmd.Env = cLocaleEnv()
+	// ps exits with 1 when one of the processes has gone; the others are
+	// still printed.
+	text, _ := cmd.Output()
+	for line := range strings.Lines(string(text)) {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		if pid, err := strconv.Atoi(f[0]); err == nil {
+			out[pid] = strings.Join(f[1:], " ")
+		}
+	}
+	return out
 }

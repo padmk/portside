@@ -179,6 +179,7 @@ type Monitor struct {
 	killedAt  map[string]time.Time
 	killed    map[string]bool    // containers signalled to stop since they last started
 	jobs      map[string]*Job    // by container name
+	jobsHeld  bool               // no job begins: an upgrade in place is under way (HoldJobs)
 	composeOK map[string]bool    // CLIs whose compose subcommand works
 	tailnet   ports.TailnetAddrs // this machine's Tailscale addresses (SetTailnet)
 	changes   notify.Signals

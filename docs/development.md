@@ -52,7 +52,7 @@ When a change would make an older client misread the state or make a request mea
 
 ## Model tests
 
-`TestModelLifecycle` (`internal/supervisor/model_test.go`) drives one server or task through random sequences of starts (also ones held in their preflight), stops, exits, reaps, the passing of time, upgrades in place, renames and config reloads with [rapid](https://pkg.go.dev/pgregory.net/rapid), and compares the supervisor after each step with a reference model of what the documentation promises. It runs on a fake process table and clock (`fakesys_test.go`) that replaces the supervisor's `system` (`internal/supervisor/system.go`): processes exit, are reaped and let go of their terminal only when a step says so, restart timers fire only when the clock advances, and a start can be held at its port release. The default run makes 20 sequences per model; deeper runs:
+`TestModelLifecycle` (`internal/supervisor/model_test.go`) drives one server or task through random sequences of starts (also ones held in their preflight), stops, exits, reaps, the passing of time, upgrades in place and config reloads with [rapid](https://pkg.go.dev/pgregory.net/rapid), and compares the supervisor after each step with a reference model of what the documentation promises. It runs on a fake process table and clock (`fakesys_test.go`) that replaces the supervisor's `system` (`internal/supervisor/system.go`): processes exit, are reaped and let go of their terminal only when a step says so, restart timers fire only when the clock advances, and a start can be held at its port release. The default run makes 20 sequences per model; deeper runs:
 
 ```sh
 go test ./internal/supervisor -run TestModelLifecycle -rapid.checks=2000 -rapid.steps=60

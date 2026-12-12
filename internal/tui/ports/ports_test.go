@@ -46,8 +46,8 @@ func TestRolesAndOffReasons(t *testing.T) {
 		if got := Off(env, "kill", c.l); got != c.kill {
 			t.Errorf("kill on %d: %q, want %q", c.l.Port, got, c.kill)
 		}
-		if got := Off(env, "takeover", c.l); got != c.take {
-			t.Errorf("takeover on %d: %q, want %q", c.l.Port, got, c.take)
+		if got := Off(env, "stop-and-start", c.l); got != c.take {
+			t.Errorf("stop-and-start on %d: %q, want %q", c.l.Port, got, c.take)
 		}
 	}
 	if !KillStops(managed) || KillStops(other) {
@@ -186,28 +186,20 @@ func TestRemoteAuxiliaryPortHasNoProxyFallback(t *testing.T) {
 	}
 }
 
-// A takeover goes ahead while the confirmed process still listens on the
-// port, also among the workers of a prefork server sharing its socket,
-// and only on a holder the daemon could name.
-func TestTakeoverChecksTheConfirmedHolder(t *testing.T) {
-	holder := listener(3002, 20, "gunicorn")
-	workers := []Listener{listener(3002, 20, "gunicorn"), listener(3002, 21, "gunicorn"), listener(4000, 9, "x")}
-	if got := changedHolder(workers, holder); got != nil {
-		t.Errorf("the confirmed master among its workers: changed to %+v", got)
-	}
-	if got := changedHolder([]Listener{listener(3002, 21, "gunicorn"), listener(3002, 20, "gunicorn")}, holder); got != nil {
-		t.Errorf("the confirmed process listed after a worker: changed to %+v", got)
-	}
-	if got := changedHolder([]Listener{listener(3002, 55, "node")}, holder); got == nil || got.PID != 55 {
-		t.Errorf("another process on the port: %+v", got)
-	}
-	if got := changedHolder(nil, holder); got != nil {
-		t.Errorf("a free port: %+v", got)
-	}
+// Stop it and start is offered only for a holder the daemon could name,
+// with the start time the kill action checks.
+func TestStopAndStartNeedsAKnownHolder(t *testing.T) {
 	env := &ui.Env{State: &server.State{Servers: []supervisor.View{
 		{Name: "api", Status: supervisor.Blocked, Port: 3002, External: &ports.Listener{Port: 3002}},
+		{Name: "web", Status: supervisor.Blocked, Port: 3003, External: &ports.Listener{Port: 3003, PID: 20}},
+		{Name: "blog", Status: supervisor.Blocked, Port: 3004, External: &ports.Listener{Port: 3004, PID: 21, Start: "Thu Nov 26 10:00:00 2026"}},
 	}}}
-	if why := TakeoverOff(env, "api"); !strings.Contains(why, "not known") {
-		t.Errorf("takeover with an unknown holder: %q", why)
+	for _, name := range []string{"api", "web"} {
+		if why := StopAndStartOff(env, name); !strings.Contains(why, "not known") {
+			t.Errorf("stop-and-start %s with an unknown holder: %q", name, why)
+		}
+	}
+	if why := StopAndStartOff(env, "blog"); why != "" {
+		t.Errorf("stop-and-start with a known holder: %q", why)
 	}
 }

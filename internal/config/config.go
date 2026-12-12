@@ -156,10 +156,6 @@ type Server struct {
 	OnUnready    string
 	OnRecover    string
 	UnreadyAfter time.Duration
-	// RetryAfter, when positive, starts a server that its restart policy
-	// gave up on (or that could not start) again after that long, with a
-	// fresh round of restarts. Only with on-failure or always.
-	RetryAfter time.Duration
 	// Umask, when set, is the file mode creation mask the command runs
 	// with, as octal digits such as "0007"; "" keeps the daemon's.
 	Umask string
@@ -179,12 +175,6 @@ type Server struct {
 	Watch *Watch
 	// spec is the entry as written in the file, which SpecOf returns for edits.
 	spec Spec
-}
-
-// RetriesAfterGivingUp reports whether s is started again after its
-// automatic restarts gave up or its start failed.
-func (s Server) RetriesAfterGivingUp() bool {
-	return s.RetryAfter > 0 && s.Restart != RestartNo
 }
 
 // DefaultUnreadyAfter is how long a running server must go without
@@ -329,7 +319,6 @@ type rawServer struct {
 	OnUnready   *string           `toml:"on_unready"`
 	OnRecover   *string           `toml:"on_recover"`
 	UnreadyAft  *Duration         `toml:"unready_after"`
-	RetryAfter  *Duration         `toml:"retry_after"`
 	Umask       *string           `toml:"umask"`
 	Oneshot     bool              `toml:"oneshot"`
 	Schedule    string            `toml:"schedule"`
@@ -354,11 +343,19 @@ type rawConfig struct {
 	OnUnready   string               `toml:"on_unready"`
 	OnRecover   string               `toml:"on_recover"`
 	UnreadyAft  *Duration            `toml:"unready_after"`
-	RetryAfter  *Duration            `toml:"retry_after"`
 	Umask       string               `toml:"umask"`
 	LoginEnv    *bool                `toml:"login_env"`
 	MemoryLimit *string              `toml:"memory_limit"`
 	Servers     map[string]rawServer `toml:"servers"`
+}
+
+// retiredKey returns the warning for k when it is a key that older versions
+// read and this one ignores, "" for any other key.
+func retiredKey(k toml.Key) string {
+	if k.String() != "retry_after" && (len(k) != 3 || k[0] != "servers" || k[2] != "retry_after") {
+		return ""
+	}
+	return k.String() + ` has no effect and is ignored: automatic restarts follow restart = "on-failure" or "always"`
 }
 
 // ErrNotFound is returned when the configuration file does not exist.
@@ -458,10 +455,6 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	retryAfter, err := nonNegative("retry_after", raw.RetryAfter, 0)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
 	umask, err := checkUmask(raw.Umask)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -475,6 +468,10 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 		for _, k := range undecoded {
 			if len(k) >= 3 && k[0] == "servers" && k[2] == "env" {
 				continue // env maps are free-form
+			}
+			if retired := retiredKey(k); retired != "" {
+				cfg.Warnings = append(cfg.Warnings, retired)
+				continue
 			}
 			keys = append(keys, k.String())
 		}
@@ -525,9 +522,6 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 			Oneshot:   r.Oneshot,
 		}
 		if s.UnreadyAfter, err = positive("unready_after", r.UnreadyAft, unreadyAfter); err != nil {
-			return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
-		}
-		if s.RetryAfter, err = nonNegative("retry_after", r.RetryAfter, retryAfter); err != nil {
 			return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
 		}
 		if s.MemoryLimit, err = memoryLimit(r.MemoryLimit, memLimit); err != nil {
@@ -594,9 +588,6 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 		}
 		if err := checkOneshot(r, s); err != nil {
 			return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
-		}
-		if s.Restart == RestartNo && r.RetryAfter != nil && s.RetryAfter > 0 {
-			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: retry_after has no effect with restart = %q", name, RestartNo))
 		}
 		s.spec = writtenSpec(name, r, s.Restart)
 		if r.Port != nil {

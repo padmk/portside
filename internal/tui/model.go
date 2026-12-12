@@ -14,6 +14,7 @@ import (
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/live"
 	"github.com/padmk/portside/internal/tui/overlay"
+	"github.com/padmk/portside/internal/tui/ports"
 	"github.com/padmk/portside/internal/tui/remote"
 	"github.com/padmk/portside/internal/tui/theme"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -234,8 +235,10 @@ func (m *model) handle(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.after(m.mouse(msg))
 	case ui.ActMsg:
 		return m, m.after(m.actMsg(msg))
-	case takeoverMsg:
-		return m, m.after(m.takeoverConfirmed(msg))
+	case ports.FreeMsg:
+		return m, m.after(m.free(msg))
+	case ports.FreeDoneMsg:
+		return m, m.freeDone(msg)
 	case ui.HidePaneMsg:
 		if msg.Scope == keymap.ScopePorts && m.showPorts {
 			return m, m.hidePorts()

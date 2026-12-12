@@ -40,7 +40,7 @@ func (s *Supervisor) wait(p *proc, r *run, gen int) {
 		// server (an automatic restart among them) and a Stop wait for
 		// them. During a Stop, terminate owns the whole group and its grace
 		// period.
-		orphans = s.beginEndingLocked(p, true)
+		orphans = s.beginEndingLocked(p, r.pid, true)
 	}
 	s.mu.Unlock()
 	code := r.process.reap()
@@ -50,9 +50,24 @@ func (s *Supervisor) wait(p *proc, r *run, gen int) {
 		orphans = nil
 	}
 	if orphans != nil {
+		s.mu.Lock()
+		if e, ok := s.endings[orphans]; ok {
+			e.reaped = true // the members are ended now; an upgrade waits for that
+			s.endings[orphans] = e
+		}
+		s.mu.Unlock()
 		go func() {
 			defer s.endEnding(orphans)
-			reapGroup(s.sys, pgid)
+			if reapGroup(s.sys, pgid) {
+				return
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			// Checked again under the lock: a group that ended since is
+			// no longer one to report, nor one a Stop's end took over.
+			if _, ok := s.endings[orphans]; ok && s.sys.signalGroup(pgid, 0) == nil {
+				s.transitionLocked(p, evGroupSurvived{pgid: pgid})
+			}
 		}()
 	}
 	// Let the reader drain the last output (often the crash message). An
@@ -99,7 +114,7 @@ func (s *Supervisor) wait(p *proc, r *run, gen int) {
 		return
 	}
 	s.mu.Unlock()
-	s.runEffects(effs)
+	_ = s.runEffects(effs) // launches only, which report their own failures
 }
 
 // requestedExitLocked reports whether p's process was asked to exit: by a

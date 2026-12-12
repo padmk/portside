@@ -56,6 +56,11 @@ func cmdStatus(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
+	return printStatus(e, st, *asJSON)
+}
+
+// printStatus lists the servers of st, or prints them as JSON.
+func printStatus(e *env, st *server.State, asJSON bool) error {
 	// The list shows what the daemon decides for each server, which a
 	// daemon too old for this build does not send.
 	if err := server.CheckAPI(st.Daemon); err != nil {
@@ -64,7 +69,7 @@ func cmdStatus(e *env, args []string) error {
 		}
 		return err
 	}
-	if *asJSON {
+	if asJSON {
 		return printJSON(e, st.Servers)
 	}
 	if e.conn != nil {
@@ -175,7 +180,6 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	all := fs.Bool("all", false, "")
 	wait := fs.Bool("wait", false, "")
-	takeover := fs.Bool("takeover", false, "")
 	names, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -188,14 +192,14 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 		return err
 	}
 	var res bulkResp
-	if err := c.Do(e.ctx, http.MethodPost, "/api/bulk", map[string]any{"action": action, "names": names, "all": *all, "takeover": *takeover}, &res); err != nil {
+	if err := c.Do(e.ctx, http.MethodPost, "/api/bulk", map[string]any{"action": action, "names": names, "all": *all}, &res); err != nil {
 		return err
 	}
 	failed := false
 	for _, r := range res.Results {
 		if r.Error != "" {
 			failed = true
-			fmt.Fprintf(e.errOut, "%s %s: %s\n", e.paint(red, "✗"), r.Name, r.Error)
+			fmt.Fprintf(e.errOut, "%s %s: %s\n", e.paint(red, "✗"), r.Name, withPortHint(r.Error))
 		}
 	}
 	if failed && !(allowWait && *wait) {
@@ -205,9 +209,20 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 		return waitAndReport(e, c, names, *all)
 	}
 	// The action ran: a daemon too old to list the servers for gets a note
-	// instead of the list, not a failure.
+	// instead of the list, not a failure. The list comes from the daemon
+	// that ran it: a stop during the daemon's shutdown answers as the
+	// daemon exits, and starting another daemon to list would restore its
+	// servers.
+	st, err := e.stateFrom(c)
+	var apiErr *client.APIError
+	if err != nil && e.conn == nil && !errors.As(err, &apiErr) {
+		fmt.Fprintln(e.errOut, "note: the daemon no longer answers; it is stopping or has stopped")
+		return nil
+	} else if err != nil {
+		return err
+	}
 	var older *server.OlderAPIError
-	if err := cmdStatus(e, nil); errors.As(err, &older) {
+	if err := printStatus(e, st, false); errors.As(err, &older) {
 		fmt.Fprintf(e.errOut, "note: %v\n", err)
 	} else if err != nil {
 		return err
@@ -242,7 +257,7 @@ func waitAndReport(e *env, c *client.Client, names []string, all bool) error {
 		err := c.Do(e.ctx, http.MethodPost, "/api/servers/"+url.PathEscape(s.Name)+"/ensure", body, &v)
 		if err != nil {
 			failed = true
-			fmt.Fprintf(e.errOut, "%s %s: %v\n", e.paint(red, "✗"), s.Name, err)
+			fmt.Fprintf(e.errOut, "%s %s: %v\n", e.paint(red, "✗"), s.Name, waitError(err))
 			continue
 		}
 		e.localize(&v)
@@ -258,6 +273,37 @@ func waitAndReport(e *env, c *client.Client, names []string, all bool) error {
 	return nil
 }
 
+// portHint is how to free a port another process holds, which a start
+// never does itself.
+var portHint = "; free the port with Stop it and start in the dashboard or `" + app.ID + " tui`, or end that process yourself"
+
+// withPortHint adds portHint to a start's error about a busy port.
+func withPortHint(msg string) string {
+	if strings.Contains(msg, supervisor.ErrPortBusy.Error()) {
+		return msg + portHint
+	}
+	return msg
+}
+
+// waitError is err from an ensure, with portHint when its start found the
+// port busy or the server is blocked on a port another process holds.
+func waitError(err error) error {
+	if strings.Contains(err.Error(), supervisor.ErrPortBusy.Error()) {
+		return fmt.Errorf("%w%s", err, portHint)
+	}
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) {
+		return err
+	}
+	var body struct {
+		Server *supervisor.View `json:"server"`
+	}
+	if json.Unmarshal(apiErr.Body, &body) == nil && body.Server != nil && body.Server.Status == supervisor.Blocked && body.Server.External != nil {
+		return fmt.Errorf("%w%s", err, portHint)
+	}
+	return err
+}
+
 func cmdUp(e *env, args []string) error      { return bulk(e, "start", args, true) }
 func cmdDown(e *env, args []string) error    { return bulk(e, "stop", args, false) }
 func cmdRestart(e *env, args []string) error { return bulk(e, "restart", args, true) }
@@ -266,7 +312,6 @@ func cmdEnsure(e *env, args []string) error {
 	fs := flag.NewFlagSet("ensure", flag.ContinueOnError)
 	timeout := fs.String("timeout", supervisor.ReadyTimeout.String(), "")
 	asJSON := fs.Bool("json", false, "")
-	takeover := fs.Bool("takeover", false, "")
 	dir := fs.String("dir", "", "")
 	names, err := parse(fs, args)
 	if err != nil {
@@ -279,7 +324,7 @@ func cmdEnsure(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	body := map[string]any{"timeout": *timeout, "takeover": *takeover}
+	body := map[string]any{"timeout": *timeout}
 	if *dir != "" {
 		// A relative directory means one on this computer.
 		if e.conn == nil {
@@ -297,7 +342,7 @@ func cmdEnsure(e *env, args []string) error {
 			_, _ = e.out.Write(apiErr.Body)
 			return silentError{1}
 		}
-		return err
+		return waitError(err)
 	}
 	e.localize(&v)
 	if *asJSON {

@@ -501,7 +501,7 @@ func TestStampedLinesFeedWriteLines(t *testing.T) {
 func TestClearLogsUnknownServer(t *testing.T) {
 	cfg := &config.Config{Servers: []config.Server{{Name: "web"}}}
 	sup := supervisor.New(cfg, t.TempDir())
-	defer sup.Shutdown()
+	defer sup.Shutdown(nil)
 	srv := &Server{sup: sup}
 	for _, name := range []string{"missing", "web"} {
 		req := httptest.NewRequest("DELETE", "/api/servers/"+name+"/logs", nil)

@@ -6,7 +6,6 @@ import { HOOKS, type Form, type Hook } from './serverForm'
 /** What a server gets for a field it leaves empty: the top-level setting, or its default. */
 export interface Inherited {
   stopTimeout: string
-  retryAfter: string
   memoryLimit: string
   unreadyAfter: string
   umask: string
@@ -25,8 +24,8 @@ interface Props {
 
 const HOOK_LABEL: Record<Hook, Key> = { onCrash: 'settings.onCrash', onUnready: 'settings.onUnready', onRecover: 'settings.onRecover' }
 
-type TextKey = 'readyLog' | 'readyAfter' | 'stopTimeout' | 'retryAfter' | 'memoryLimit' | 'schedule' | 'umask' | 'open' | 'icon' | 'projects' | 'unreadyAfter'
-const INHERITED = ['stopTimeout', 'retryAfter', 'memoryLimit', 'unreadyAfter', 'umask'] as const
+type TextKey = 'readyLog' | 'readyAfter' | 'stopTimeout' | 'memoryLimit' | 'schedule' | 'umask' | 'open' | 'icon' | 'projects' | 'unreadyAfter'
+const INHERITED = ['stopTimeout', 'memoryLimit', 'unreadyAfter', 'umask'] as const
 const isInherited = (k: TextKey): k is (typeof INHERITED)[number] => (INHERITED as readonly string[]).includes(k)
 
 /** The server keys most entries leave alone, grouped in a disclosure below the common fields. */
@@ -49,7 +48,6 @@ export function AdvancedFields({ form, set, inherited, open, onToggle }: Props) 
 
         <Group legend={t('form.lifecycle')}>
           {field('stopTimeout', 'settings.stopTimeout', 'settings.stopTimeoutHint')}
-          {field('retryAfter', 'settings.retryAfter', 'form.retryAfterHint')}
           {field('memoryLimit', 'settings.memoryLimit', 'form.memoryLimitHint')}
           <div className="field">
             <label className="check">

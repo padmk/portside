@@ -23,7 +23,7 @@ interface Live {
  * The oldest daemon API (`api` in its health and state) the dashboard reads and drives. An older
  * daemon's state is never shown: its servers lack what the dashboard reads.
  */
-const MIN_API = 1
+const MIN_API = 2
 
 /** The version of a daemon too old for the dashboard, or null when it is not. */
 const olderThanNeeded = (s: Partial<State>): string | null =>

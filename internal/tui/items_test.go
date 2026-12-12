@@ -87,11 +87,11 @@ func TestContainerActionsRunOnTheCursorAndAskBeforeDown(t *testing.T) {
 	}
 }
 
-func TestPortTakeoverIsAServerAction(t *testing.T) {
+func TestStopAndStartIsAServerAction(t *testing.T) {
 	m := testModel(t)
-	why := m.off("takeover", ui.ServerItem("blog"))
+	why := m.off("stop-and-start", ui.ServerItem("blog"))
 	if why != "its port is not held by another process" {
-		t.Errorf("takeover on a stopped server: %q", why)
+		t.Errorf("stop-and-start on a stopped server: %q", why)
 	}
 }
 
@@ -176,7 +176,7 @@ func TestKillOnAManagedPortAsksToStopTheServer(t *testing.T) {
 	m := testModel(t)
 	l := ports.Listener{Server: "api", Managed: true}
 	l.Port, l.PID, l.Command = 3102, 42, "python3"
-	cmd := m.listenerAct("kill", ports.Item(l), l, false)
+	cmd := m.listenerAct("kill", ports.Item(l), l)
 	if len(m.ops)+len(m.stops) != 0 {
 		t.Fatalf("kill on a managed port stopped at once: %v", m.ops)
 	}
@@ -184,11 +184,13 @@ func TestKillOnAManagedPortAsksToStopTheServer(t *testing.T) {
 	if !ok || c.Title != "Stop server api" || !strings.Contains(c.Body, "Stop server api on port 3102?") || c.Confirm != "Stop" {
 		t.Fatalf("kill on a managed port asks %+v", c)
 	}
-	again, ok := c.Yes().(ui.ActMsg)
-	if !ok || !again.Confirmed || again.ID != "kill" {
+	// The yes stops the server the dialog named, whatever the port's row
+	// shows by then.
+	again, ok := c.Yes().(ui.RunMsg)
+	if !ok || again.Action != "stop" || again.Item != ui.ServerItem("api") {
 		t.Fatalf("the confirmation runs %+v", again)
 	}
-	m.listenerAct(again.ID, again.Item, l, true)
+	m.Update(again)
 	if _, ok := m.stops[ui.ServerItem("api")]; !ok {
 		t.Errorf("the confirmed kill does not stop api: %v", m.stops)
 	}
@@ -359,24 +361,26 @@ func TestMenuKeepsItsPaneWhenTheContainersPaneGoes(t *testing.T) {
 	press(m, "enter")
 }
 
-// A takeover stops another process, so it asks first, naming the process,
-// its PID, the port and what happens, with Cancel as the default; once
-// confirmed it runs only while that process still holds the port.
-func TestTakeoverAsksAndChecksTheHolderAgain(t *testing.T) {
+// Stop it and start ends another process, so it asks first, naming the
+// process, its PID, the port and what happens, with Cancel as the default;
+// once confirmed it asks the daemon to stop the process the dialog named
+// (pid and start time), which the daemon checks again, also when another
+// process took the port meanwhile.
+func TestStopAndStartAsksAndNamesTheHolder(t *testing.T) {
 	m := testModel(t)
-	hold := func(pid int, command string) {
+	hold := func(pid int, command, start string) {
 		st := *m.env.State
 		st.Servers = slices.Clone(st.Servers)
 		for i := range st.Servers {
 			if st.Servers[i].Name == "blog" {
-				st.Servers[i].External = &procports.Listener{Port: 3000, PID: pid, Command: command}
+				st.Servers[i].External = &procports.Listener{Port: 3000, PID: pid, Command: command, Start: start}
 			}
 		}
 		m.Update(ui.StateMsg{State: &st})
 	}
-	hold(4242, "python3")
+	hold(4242, "python3", "Thu Nov 26 10:00:00 2026")
 	// A start that found the port taken leaves the server blocked, with
-	// the holder known: it can take the port over as well.
+	// the holder known.
 	blocked := *m.env.State
 	blocked.Servers = slices.Clone(blocked.Servers)
 	for i := range blocked.Servers {
@@ -385,16 +389,16 @@ func TestTakeoverAsksAndChecksTheHolderAgain(t *testing.T) {
 		}
 	}
 	m.Update(ui.StateMsg{State: &blocked})
-	if why := m.off("takeover", ui.ServerItem("blog")); why != "" {
-		t.Errorf("takeover on a blocked server: %q", why)
+	if why := m.off("stop-and-start", ui.ServerItem("blog")); why != "" {
+		t.Errorf("stop-and-start on a blocked server: %q", why)
 	}
 	ask := func() {
-		_, cmd := m.Update(ui.ActMsg{ID: "takeover", Item: ui.ServerItem("blog")})
+		_, cmd := m.Update(ui.ActMsg{ID: "stop-and-start", Item: ui.ServerItem("blog")})
 		drive(m, cmd)
 	}
 	ask()
 	if m.confirm == nil {
-		t.Fatal("takeover started without asking")
+		t.Fatal("stop-and-start ran without asking")
 	}
 	for _, want := range []string{"python3 (pid 4242)", "port 3000", "SIGTERM", "blog starts"} {
 		if !strings.Contains(m.confirm.Title+" "+m.confirm.Body, want) {
@@ -407,13 +411,13 @@ func TestTakeoverAsksAndChecksTheHolderAgain(t *testing.T) {
 		t.Fatalf("enter on the default: dialog %v, operations %v", m.confirm != nil, m.ops)
 	}
 
-	// Another process took the port while the dialog was open.
+	// Another process took the port while the dialog was open: the request
+	// still names the confirmed one, which the daemon no longer finds.
 	ask()
 	yes := m.confirm.Yes
-	hold(5555, "node")
-	m.confirm = nil
-	drive(m, yes)
-	if len(m.ops) != 0 || m.notice == nil || !strings.Contains(m.notice.Text, "node (pid 5555)") {
-		t.Errorf("a changed holder: operations %v, notice %+v", m.ops, m.notice)
+	hold(5555, "node", "Thu Nov 26 11:00:00 2026")
+	msg, ok := yes().(ports.FreeMsg)
+	if !ok || msg.Holder.PID != 4242 || msg.Holder.Start != "Thu Nov 26 10:00:00 2026" || msg.ThenStart != "blog" || msg.Force {
+		t.Errorf("the confirmed request: %+v", msg)
 	}
 }

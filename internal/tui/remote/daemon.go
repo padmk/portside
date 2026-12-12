@@ -82,7 +82,7 @@ func RestartOff(env *ui.Env) string {
 		return why
 	}
 	if v := env.State.Daemon.Version; app.Newer(v) {
-		return fmt.Sprintf("the daemon runs %s, newer than this command (%s); `%s daemon restart --allow-downgrade` replaces it anyway", versionLabel(v), versionLabel(app.Version), app.ID)
+		return fmt.Sprintf("the daemon runs %s, newer than this command (%s); downgrades are not supported", versionLabel(v), versionLabel(app.Version))
 	}
 	return ""
 }

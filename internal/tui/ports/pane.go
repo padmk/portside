@@ -176,7 +176,7 @@ func (p *Pane) Find(it ui.Selection) (Listener, bool) {
 	return Listener{}, false
 }
 
-// Refresh lists the ports again now (after a kill or a takeover).
+// Refresh lists the ports again now (after a kill action).
 func (p *Pane) Refresh(env *ui.Env) tea.Cmd {
 	if !p.open {
 		return nil
@@ -341,7 +341,7 @@ func notice(text string) tea.Cmd {
 	return func() tea.Msg { return ui.NoticeMsg{Text: text, Level: ui.LevelError} }
 }
 
-// Do runs the list's keys; kill, takeover, open and copy-url go to the
+// Do runs the list's keys; kill, stop-and-start, open and copy-url go to the
 // root model as ui.ActMsg on the cursor's listener, and esc clears the
 // filter, then closes the pane.
 func (p *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {

@@ -12,12 +12,12 @@ type phase interface{ isPhase() }
 // idle: no process runs and no start is under way.
 type idle struct {
 	status  Status        // Stopped, Crashed, Exited or Blocked
-	pending *pendingStart // the automatic restart or retry due, nil for none
+	pending *pendingStart // the automatic restart due, nil for none
 }
 
 // starting: a start is under way and no process runs yet. It waits for
 // its dependencies, for the previous process group to end, in its
-// preflight (the port, a takeover, the shell environment), or, for a
+// preflight (the port, the shell environment), or, for a
 // restart whose stop has ended, for startRestart to launch it once the
 // servers restarted with it have stopped too.
 type starting struct {
@@ -67,8 +67,8 @@ func (p *proc) status() Status {
 }
 
 // wanted reports whether the user wants p running: a start is under way,
-// a process runs that no stop is ending (memory_limit's ends it as a
-// crash), a start follows the run, or an automatic start is due.
+// a process runs that no stop is ending, a start follows the run, or an
+// automatic restart is due.
 func (p *proc) wanted() bool {
 	switch ph := p.ph.(type) {
 	case idle:
@@ -76,7 +76,7 @@ func (p *proc) wanted() bool {
 	case starting:
 		return true
 	case running:
-		return ph.stop == nil || ph.stop.cause == stopMemory || ph.next != nil
+		return ph.stop == nil || ph.next != nil
 	}
 	return false
 }
@@ -89,7 +89,7 @@ func (p *proc) live() *run {
 	return nil
 }
 
-// pending returns p's due automatic restart or retry, nil for none.
+// pending returns p's due automatic restart, nil for none.
 func (p *proc) pending() *pendingStart {
 	if ph, ok := p.ph.(idle); ok {
 		return ph.pending
@@ -136,10 +136,9 @@ func (p *proc) stopping() *stopRequest {
 }
 
 // stopAskedLocked reports whether p's live run is ending because a stop
-// was asked for.
+// was asked for (memory_limit's among them).
 func stopAskedLocked(p *proc) bool {
-	st := p.stopping()
-	return st != nil && st.cause == stopAsked
+	return p.stopping() != nil
 }
 
 // exitRecordedLocked reports whether wait has recorded the end of p's

@@ -109,21 +109,6 @@ func (lb *LogBuffer) Path() string {
 	return lb.path
 }
 
-func (lb *LogBuffer) retarget(dir, name string) {
-	lb.mu.Lock()
-	defer lb.mu.Unlock()
-	if lb.file != nil {
-		lb.file.Close()
-		lb.file = nil
-	}
-	lb.path = filepath.Join(dir, name+".log")
-	lb.openFile()
-	if lb.file != nil {
-		n, _ := lb.file.Write(lb.buf)
-		lb.written += int64(n)
-	}
-}
-
 func (lb *LogBuffer) openFile() {
 	f, err := os.OpenFile(lb.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, paths.FileMode)
 	if err != nil {

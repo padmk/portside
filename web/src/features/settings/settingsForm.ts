@@ -34,7 +34,6 @@ const valuesOf = (f: SettingsForm): Settings => ({
   onUnready: f.onUnready.trim(),
   onRecover: f.onRecover.trim(),
   unreadyAfter: f.unreadyAfter.trim(),
-  retryAfter: f.retryAfter.trim(),
   memoryLimit: f.memoryLimit.trim(),
   loginEnv: f.loginEnv,
   umask: f.umask.trim(),

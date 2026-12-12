@@ -1,13 +1,13 @@
 import { Plug } from 'lucide-react'
 import type { ServerView } from '../../api/types'
 import { useT } from '../../i18n'
-import { startServer, useActionBusy } from './actions'
+import { canStopAndStart, stopAndStart, useActionBusy } from './actions'
 import { shortenHome } from './format'
 import { useProtectedReason } from './holder'
 
 /**
- * Explains that another process holds the server's port and offers to take it
- * over, or that the port forwards to the connected computer.
+ * Explains that another process holds the server's port and offers to stop it and start the
+ * server, or that the port forwards to the connected computer.
  */
 export function PortBanner({ server: v }: { server: ServerView }) {
   const t = useT()
@@ -35,9 +35,9 @@ export function PortBanner({ server: v }: { server: ServerView }) {
         <strong>{t(ext.cwd ? 'banner.portUsedIn' : 'banner.portUsed', vars)}</strong>
         {reason && <p className="banner-sub">{t('banner.protected', { reason })}</p>}
       </div>
-      {reason === null && (
-        <button type="button" className="btn" disabled={busy} onClick={() => startServer(v.name, true)}>
-          {t('banner.takeover')}
+      {reason === null && canStopAndStart(v) && (
+        <button type="button" className="btn" disabled={busy} onClick={() => stopAndStart(v)}>
+          {t('free.stopAndStart')}
         </button>
       )}
     </div>

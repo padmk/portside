@@ -30,7 +30,7 @@ const pl: Rule[] = [
 ]
 
 const plSuffixes: Rule[] = [
-  [/, restarting in (\S+)$/, (m) => `, restart za ${m[1]}`],
+  [/, restart (\d+) of (\d+) in (\S+)$/, (m) => `, restart ${m[1]} z ${m[2]} za ${m[3]}`],
   [/; gave up after (\d+) restarts$/, (m) => `; bez kolejnych prób (restarty: ${m[1]})`],
 ]
 

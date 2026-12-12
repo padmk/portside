@@ -59,11 +59,10 @@ const (
 
 // Triggers say what began a server's round of runs, which its automatic
 // restarts continue, in PORTSIDE_TRIGGER: a start someone asked for (also
-// of a dependency), a retry after retry_after, the daemon bringing it
-// back when it started, its schedule, or a change of its watched files.
+// of a dependency), the daemon bringing it back when it started, its
+// schedule, or a change of its watched files.
 const (
 	triggerStart    = "start"
-	triggerRetry    = "retry"
 	triggerRestore  = "restore"
 	triggerSchedule = "schedule"
 	triggerWatch    = "watch"
@@ -176,8 +175,9 @@ func openIncidentLocked(p *proc, event string, since time.Time) {
 }
 
 // reportCrashLocked runs the server's on_crash command for a crash that no
-// automatic restart follows, or an exit after which restart = "always" gave
-// up, whatever the notify setting and connected apps.
+// automatic restart follows (also an exit after which restart = "always"
+// gave up) or a stop for memory_limit, whatever the notify setting and
+// connected apps.
 func (s *Supervisor) reportCrashLocked(p *proc, exitCode *int, uptime time.Duration) {
 	p.streak++
 	r := reportLocked(p, eventCrashed)

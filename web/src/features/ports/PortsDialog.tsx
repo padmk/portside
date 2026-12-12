@@ -7,7 +7,7 @@ import { closeDialog } from '../../state/ui'
 import { selectServer } from '../../state/route'
 import { toast, toastError } from '../../state/toasts'
 import { Dialog } from '../../ui/Dialog'
-import { ConfirmDialog } from '../dialogs/ConfirmDialog'
+import { FreePortConfirm } from '../servers/FreePort'
 import { showContainer } from '../containers/ContainerStrip'
 import { pickContainer } from '../../state/ui'
 import { openContainers } from '../../state/route'
@@ -97,16 +97,15 @@ export function PortsDialog() {
         </table>
       )}
       {kill && (
-        <ConfirmDialog
-          title={t('ports.confirmTitle', { port: kill.port })}
-          message={t('ports.confirmBody', { process: kill.command, pid: kill.pid, port: kill.port })}
-          confirmLabel={t('ports.kill')}
-          onClose={() => setKill(null)}
-          onConfirm={async () => {
-            await api.killListener(kill.pid, kill.port)
-            toast(t('ports.killed', { process: kill.command, port: kill.port }))
-            await load()
+        <FreePortConfirm
+          key={`${kill.pid}:${kill.port}`}
+          holder={kill}
+          // Whatever the answer, the list shows the ports as they are now.
+          onClose={() => {
+            setKill(null)
+            void load()
           }}
+          onFreed={() => toast(t('ports.killed', { process: kill.command, port: kill.port }))}
         />
       )}
     </Dialog>

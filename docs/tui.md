@@ -110,7 +110,7 @@ These work in every list and on every tab of the main panel.
 | | Open a terminal app in its folder | `:terminal [server]` |
 | | Start, stop or restart its group, or the group named | `:start-group [group]`, `:stop-group [group]`, `:restart-group [group]` |
 | | Enable or disable it for `--all` and `restore` | `:toggle-enabled [server]` |
-| | Start it, taking over the port another process holds | `:takeover [server]` |
+| | Stop the process holding its port, then start it | `:stop-and-start [server]` |
 | `c` | Clear the daemon's scrollback (asks first; the log file stays) | `:clear-logs [server]` |
 | `d` | Remove it from the config (asks first) | `:delete [server]` |
 | `enter` | Show its logs, or fold or unfold a group | `:open-detail` |
@@ -144,7 +144,7 @@ The commands that servers and containers share take either name: `:restart shop-
 | Keys | Action | Command |
 | --- | --- | --- |
 | `d` | Kill the process on the port (asks first, naming the process, its PID and the port); on a managed server's port it asks to stop the server instead | `:kill [port or PID]` |
-| `t` | Start the server the port blocks, taking the port over from the process that holds it | `:takeover` |
+| `t` | Stop the process on the port, then start the server it blocks | `:stop-and-start` |
 | `o`, `y` | Open `http://127.0.0.1:<port>` in the browser, or copy it (on another computer only a forwarded port, or a server's own port through the proxy, has an address here) | `:open`, `:copy-url` |
 | `enter` | Select the server or container the port belongs to | `:open-detail` |
 | `/` | Filter by port, process, PID or what it is | `:filter` |
@@ -223,7 +223,7 @@ The container actions run in the daemon, which runs `docker compose` for the rec
 
 `d` kills the process on the port under the cursor, after a dialog that names the process, its PID and the port; on the port of a server the daemon manages it asks to stop the server instead (`Stop server api on port 3102?`). `:kill 3016` or `:kill 5141` names the port or the PID instead of the row and opens the pane for it; when several processes listen on the port, it asks for the PID. Processes the daemon protects (itself, and what looks like a system or container service, such as the runtime that publishes container ports) cannot be killed here, and the menu says why.
 
-A server whose port another process holds (`◎`, or blocked by a start that found the port taken) starts with `t` on that port's row, or `:takeover` on the server, which stops the other process first. It asks first, naming the process, its PID and the port, with Cancel selected; once you confirm, nothing is stopped if another process holds the port by then.
+A server whose port another process holds (`◎`, or blocked by a start that found the port taken) starts with `t` on that port's row, or `:stop-and-start` on the server, which stops the other process first. It asks first, naming the process, its PID and the port, with Cancel selected. Kill and `t` send `SIGTERM`; a process still holding the port after 5 seconds gets a second dialog offering Force kill (`SIGKILL`). Nothing is stopped if another process holds the port by then ([Killing processes](security.md#killing-processes)).
 
 ## Editing the config
 

@@ -36,15 +36,27 @@ func bulkServer(t *testing.T, cfg *config.Config) (sup *supervisor.Supervisor, p
 // signed request and returns the status code and the body.
 func apiServer(t *testing.T, cfg *config.Config) (sup *supervisor.Supervisor, call func(method, path, body string) (int, []byte)) {
 	t.Helper()
+	_, sup, call = newAPIServer(t, cfg, nil)
+	return sup, call
+}
+
+// newAPIServer is apiServer that also returns the Server, with its options
+// changed by opt first when it is not nil.
+func newAPIServer(t *testing.T, cfg *config.Config, opt func(*Options)) (s *Server, sup *supervisor.Supervisor, call func(method, path, body string) (int, []byte)) {
+	t.Helper()
 	state := t.TempDir()
 	sup = supervisor.New(cfg, state)
-	t.Cleanup(sup.Shutdown)
+	t.Cleanup(func() { sup.Shutdown(nil) })
 	token := signing.RandomHex(32)
 	// A container monitor that never runs and no connection to another
 	// computer, which the state reports.
 	idle := docker.NewMonitor(containerTestHost{}, time.Second, func() string { return "" })
 	ts := tailnet.Preloaded(&tailnet.Status{})
-	s := New(Options{Supervisor: sup, Share: share.New(7999, state, ts), Docker: idle, Remote: remote.New(7999, state, ts), StateDir: state, Token: token, Port: 7999})
+	o := Options{Supervisor: sup, Share: share.New(7999, state, ts), Docker: idle, Remote: remote.New(7999, state, ts), StateDir: state, Token: token, Port: 7999}
+	if opt != nil {
+		opt(&o)
+	}
+	s = New(o)
 	call = func(method, path, body string) (int, []byte) {
 		r := httptest.NewRequest(method, path, bytes.NewReader([]byte(body)))
 		r.Host = "127.0.0.1:7999"
@@ -53,7 +65,7 @@ func apiServer(t *testing.T, cfg *config.Config) (sup *supervisor.Supervisor, ca
 		s.Handler().ServeHTTP(w, r)
 		return w.Code, w.Body.Bytes()
 	}
-	return sup, call
+	return s, sup, call
 }
 
 // viewNamed returns the server named name in sup's snapshot.

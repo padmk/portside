@@ -3,9 +3,11 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -134,7 +136,7 @@ func TestShutdownDuringStopSendsOneInterrupt(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() { _ = s.Stop("web"); close(stopped) }()
 	waitStatus(t, s, "web", Stopping)
-	s.Shutdown()
+	s.Shutdown(nil)
 	<-stopped
 	data, _ := os.ReadFile(ints)
 	if n := strings.Count(string(data), "int"); n != 1 {
@@ -147,7 +149,7 @@ func TestShutdownDuringStopSendsOneInterrupt(t *testing.T) {
 // Stop to end the group.
 func TestShutdownWaitsForAStoppingGroup(t *testing.T) {
 	s, pgid, stopped := stoppingGroup(t)
-	s.Shutdown()
+	s.Shutdown(nil)
 	if syscall.Kill(-pgid, 0) == nil {
 		t.Error("Shutdown returned while the group was still alive")
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
@@ -208,16 +210,25 @@ func TestSecondStopWaitsForTheGroup(t *testing.T) {
 // let Shutdown or an upgrade forget that group.
 func TestRemovedServerStillEndsBeforeShutdown(t *testing.T) {
 	s, pgid, stopped := stoppingGroup(t)
-	s.Apply(&config.Config{Shell: "sh", Port: 19000})
+	applied := make(chan struct{})
+	go func() { s.Apply(&config.Config{Shell: "sh", Port: 19000}); close(applied) }()
+	// Apply marks it removed and waits for the group.
+	waitFor(t, "web removed", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.procs["web"] == nil || s.procs["web"].removed })
+	select {
+	case <-applied:
+		t.Fatal("Apply returned while the removed server's group was ending")
+	default:
+	}
 	if _, err := s.PrepareHandoff(); err == nil {
 		t.Error("PrepareHandoff accepted an upgrade while the removed server's group was ending")
 	}
-	s.Shutdown()
+	s.Shutdown(nil)
 	if syscall.Kill(-pgid, 0) == nil {
 		t.Error("Shutdown returned while the removed server's group was still alive")
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
 	<-stopped
+	<-applied
 }
 
 // A state file that cannot be written is reported, so the user learns that
@@ -253,15 +264,18 @@ func TestStateSaveErrorIsReported(t *testing.T) {
 	}
 }
 
-// A server renamed while a Stop ends its group starts under the new name
-// only once that group is gone.
+// A server renamed while a Stop ends its group: the config that renames it
+// applies once that group is gone, and the new name then starts.
 func TestRenamedServerWaitsForItsStoppingGroup(t *testing.T) {
 	s, pgid, stopped := stoppingGroup(t)
 	cfg := *s.cfg
 	sv := s.procs["web"].cfg
 	sv.Name = "renamed"
 	cfg.Servers = []config.Server{sv}
-	s.ApplyRenamed(&cfg, "web", "renamed")
+	s.Apply(&cfg)
+	if syscall.Kill(-pgid, 0) == nil {
+		t.Error("the rename applied while the old group was still alive")
+	}
 	if err := s.Start("renamed", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +322,7 @@ func TestShutdownSavesStateWithoutGroups(t *testing.T) {
 	if st := readState(t, s); len(st.Groups) != 1 {
 		t.Fatalf("groups before shutdown: %v", st.Groups)
 	}
-	s.Shutdown()
+	s.Shutdown(nil)
 	st := readState(t, s)
 	if len(st.Groups) != 0 || len(st.Running) != 2 {
 		t.Fatalf("after shutdown: groups %v, running %v", st.Groups, st.Running)
@@ -344,7 +358,7 @@ func recoverGroup(t *testing.T, g pidStamp, saved, logWritten time.Time) {
 	}
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{Name: "web", Cmd: "sleep 60", Dir: t.TempDir(), Enabled: true}}}
 	s := New(cfg, state)
-	t.Cleanup(s.Shutdown)
+	t.Cleanup(func() { s.Shutdown(nil) })
 	s.Recover(false)
 }
 
@@ -405,7 +419,7 @@ func exitDuringHandoff(t *testing.T, restore bool) {
 	s.env.env, s.env.fetched = os.Environ(), time.Now()
 	// The state the previous daemon saved before the upgrade.
 	s.previous = persisted{Running: []string{"web", "api"}}
-	t.Cleanup(s.Shutdown)
+	t.Cleanup(func() { s.Shutdown(nil) })
 	var hs []Handoff
 	for _, name := range []string{"web", "api"} {
 		master, tty, err := pty.Open()
@@ -472,18 +486,18 @@ func TestPendingRestartSurvivesUpgrade(t *testing.T) {
 	if _, err := before.PrepareHandoff(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { before.CancelHandoff(); before.Shutdown() })
+	t.Cleanup(func() { before.CancelHandoff(); before.Shutdown(nil) })
 
 	after := New(cfg, state)
 	after.env.env, after.env.fetched = os.Environ(), time.Now()
-	t.Cleanup(after.Shutdown)
+	t.Cleanup(func() { after.Shutdown(nil) })
 	after.Adopt(nil)
 	after.Recover(true)
 	after.mu.Lock()
 	p := after.procs["web"]
 	pending, retries, note := p.pending() != nil, p.retries, p.note
 	after.mu.Unlock()
-	if !pending || retries != 1 || !strings.Contains(note, "restarting in") {
+	if !pending || retries != 1 || !strings.Contains(note, ", restart 1 of 5 in ") {
 		t.Fatalf("after the upgrade: pending %v, retries %d, note %q", pending, retries, note)
 	}
 	// The restart happens and its crash continues the round.
@@ -499,5 +513,104 @@ func TestPendingRestartSurvivesUpgrade(t *testing.T) {
 			t.Fatalf("the pending restart did not happen: retries %d", retries)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Once a shutdown was accepted (RefuseStarts), before it begins, nothing
+// makes a server wanted or starting: a Restart of a running server is
+// refused and leaves it running, a config that adds a server to start
+// leaves it stopped, and a pending automatic restart that comes due
+// launches nothing.
+func TestAcceptedShutdownRefusesEveryStart(t *testing.T) {
+	var daemons []*Supervisor
+	w, cfg, stateDir := fakeServers(t, &daemons,
+		config.Server{Name: "api"},
+		config.Server{Name: "worker", Restart: config.RestartOnFailure},
+	)
+	s := newModelSupervisor(w, 0, cfg, stateDir, nil)
+	daemons = append(daemons, s)
+	for _, name := range []string{"api", "worker"} {
+		if err := s.Start(name, StartOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, name+" running", func() bool { return viewOf(s, name).Status == Running })
+	}
+	s.mu.Lock()
+	pid := s.procs["worker"].livePID()
+	s.mu.Unlock()
+	w.mu.Lock()
+	w.exitLocked(w.procs[pid], 1, true)
+	w.mu.Unlock()
+	waitFor(t, "worker's automatic restart pending", func() bool { return viewOf(s, "worker").RestartPending })
+
+	s.RefuseStarts()
+	if err := s.Restart("api", StartOptions{}); !errors.Is(err, errShuttingDown) {
+		t.Fatalf("restart after the shutdown was accepted: %v", err)
+	}
+	if v := viewOf(s, "api"); v.Status != Running || !v.Wanted {
+		t.Fatalf("api after the refused restart: %s, wanted %v", v.Status, v.Wanted)
+	}
+	added := config.Server{Name: "new", Dir: t.TempDir(), Cmd: "fake", Enabled: true, Restart: config.RestartNo}
+	s.ApplyStarting(&config.Config{Shell: "sh", Restore: true, Servers: append(slices.Clone(cfg.Servers), added)}, "new")
+	fireDue(w, s, time.Hour)
+	time.Sleep(100 * time.Millisecond)
+	if v := viewOf(s, "new"); v.Status != Stopped || v.Wanted {
+		t.Fatalf("new after ApplyStarting: %s, wanted %v", v.Status, v.Wanted)
+	}
+	if v, n := viewOf(s, "worker"), launchesIn(w, s, "worker"); n != 1 || v.Status != Crashed {
+		t.Fatalf("worker after its restart came due: %s, launched %d times, want crashed and 1", v.Status, n)
+	}
+}
+
+// A Stop while the processes a leader that exited on its own left behind
+// are being ended takes that end over: the group has one end, so the
+// earlier one cannot outlast the Stop and fail a Start right after it.
+func TestStopTakesOverTheEndOfALeadersLeftovers(t *testing.T) {
+	var daemons []*Supervisor
+	w, cfg, stateDir := fakeServers(t, &daemons, config.Server{Name: "app", Stop: 10 * time.Second})
+	s := newModelSupervisor(w, 0, cfg, stateDir, nil)
+	daemons = append(daemons, s)
+	if err := s.Start("app", StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "app running", func() bool { return viewOf(s, "app").Status == Running })
+	s.mu.Lock()
+	pid := s.procs["app"].livePID()
+	s.mu.Unlock()
+	// A member ignores SIGKILL and holds the terminal, so the run drains.
+	w.mu.Lock()
+	w.procs[pid].orphan, w.procs[pid].stuck = true, true
+	w.exitLocked(w.procs[pid], 1, true)
+	w.mu.Unlock()
+	waitFor(t, "the leftovers' end under way while the run drains", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.endings) == 1 && s.procs["app"].live() != nil
+	})
+	stopped := make(chan error, 1)
+	go func() { stopped <- s.Stop("app") }()
+	waitFor(t, "the Stop's end", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.groupStoppingLocked(s.procs["app"])
+	})
+	// The leftovers' end gives up while the Stop's grace period runs, and
+	// then the member exits.
+	fireDue(w, s, 5*time.Second)
+	time.Sleep(50 * time.Millisecond)
+	w.mu.Lock()
+	w.procs[pid].stuck, w.procs[pid].orphan = false, false
+	w.closeIfGoneLocked(w.procs[pid])
+	w.mu.Unlock()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop did not return once the group was gone")
+	}
+	if err := s.Start("app", StartOptions{}); err != nil {
+		t.Fatalf("Start right after the Stop: %v", err)
 	}
 }

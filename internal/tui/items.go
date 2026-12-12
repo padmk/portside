@@ -255,7 +255,7 @@ func (m *model) itemAct(id string, t ui.Selection, confirmed bool) (tea.Cmd, boo
 	case ui.SelectContainer, ui.SelectProject:
 		return m.containerAct(id, t, confirmed), true
 	case ui.SelectPort:
-		return m.portAct(id, t, confirmed), true
+		return m.portAct(id, t), true
 	case ui.SelectNone, ui.SelectServer, ui.SelectGroup:
 	}
 	return nil, false
@@ -327,36 +327,28 @@ func (m *model) beginAs(verb string, items []ui.Selection) int {
 }
 
 // portAct runs a port action: kill asks first (on a managed server's port
-// it stops the server instead, after asking that), takeover starts the
-// blocked server.
-func (m *model) portAct(id string, t ui.Selection, confirmed bool) tea.Cmd {
+// it stops the server instead, after asking that), stop-and-start frees the
+// port for the blocked server and starts it.
+func (m *model) portAct(id string, t ui.Selection) tea.Cmd {
 	l, _ := m.listener(t)
-	return m.listenerAct(id, t, l, confirmed)
+	return m.listenerAct(id, t, l)
 }
 
 // listenerAct is portAct on the listener l that target t names; both
-// `d` and `:kill <port>` arrive here.
-func (m *model) listenerAct(id string, t ui.Selection, l ports.Listener, confirmed bool) tea.Cmd {
+// `d` and `:kill <port>` arrive here. Each dialog's yes acts on what the
+// dialog names (the server, or the process by pid and start time), not
+// on what the list shows by then.
+func (m *model) listenerAct(id string, t ui.Selection, l ports.Listener) tea.Cmd {
 	switch id {
 	case "kill":
 		if ports.KillStops(l) {
-			if !confirmed {
-				again := ui.ActMsg{ID: id, Item: t, Confirmed: true}
-				return confirmStopOnPort(l, func() tea.Msg { return again })
-			}
-			return m.serverOp("stop", l.Server)
+			stop := ui.RunMsg{Action: "stop", Item: ui.ServerItem(l.Server)}
+			return confirmStopOnPort(l, func() tea.Msg { return stop })
 		}
-		if !confirmed {
-			again := ui.ActMsg{ID: id, Item: t, Confirmed: true}
-			return ports.ConfirmKill(l, func() tea.Msg { return again })
-		}
-		items := []ui.Selection{t}
-		if cmd := m.busy(items); cmd != nil {
-			return cmd
-		}
-		return tea.Batch(ports.Kill(m.env.Client, m.beginAs("killing", items), l), m.spin())
-	case "takeover":
-		return m.takeover(l.Server)
+		msg := ports.FreeMsg{Holder: l.Listener}
+		return ports.ConfirmKill(l, func() tea.Msg { return msg })
+	case "stop-and-start":
+		return m.stopAndStart(l.Server)
 	case "open":
 		return openAddress(fmt.Sprintf("port %d", l.Port), ports.URL(&m.env, l))
 	case "copy-url":
@@ -394,38 +386,42 @@ func confirmStopOnPort(l ports.Listener, yes tea.Cmd) tea.Cmd {
 	}
 }
 
-// takeoverMsg is a confirmed takeover of the port name is configured for
-// from holder, the process the dialog named.
-type takeoverMsg struct {
-	name   string
-	holder ports.Listener
-}
-
-// takeover asks before starting a server whose port another process
-// holds, which stops that process: the dialog names it from the snapshot.
-func (m *model) takeover(name string) tea.Cmd {
-	if why := ports.TakeoverOff(&m.env, name); why != "" {
-		return m.warn("takeover " + name + ": " + why)
+// stopAndStart asks before the daemon stops the process holding the port
+// of name, a server it reports blocked, and then starts name: the dialog
+// names the process from the snapshot, and the daemon acts only while that
+// process (pid and start time) still holds the port.
+func (m *model) stopAndStart(name string) tea.Cmd {
+	if why := ports.StopAndStartOff(&m.env, name); why != "" {
+		return m.warn("stop-and-start " + name + ": " + why)
 	}
 	v, _ := m.server(name)
-	holder := ports.Listener{Listener: *v.External}
-	return ports.ConfirmTakeover(name, holder, func() tea.Msg { return takeoverMsg{name: name, holder: holder} })
+	msg := ports.FreeMsg{Holder: *v.External, ThenStart: name}
+	return ports.ConfirmStopAndStart(name, msg.Holder, func() tea.Msg { return msg })
 }
 
-// takeoverConfirmed runs a confirmed takeover if the port is still held by
-// the process the dialog named.
-func (m *model) takeoverConfirmed(msg takeoverMsg) tea.Cmd {
-	if why := ports.TakeoverOff(&m.env, msg.name); why != "" {
-		return m.warn("takeover " + msg.name + ": " + why)
+// free runs a confirmed kill action on the items it concerns: the server
+// to start, else the port.
+func (m *model) free(msg ports.FreeMsg) tea.Cmd {
+	items := []ui.Selection{ui.PortItem(msg.Holder.PID, msg.Holder.Port)}
+	verb := "killing"
+	if msg.ThenStart != "" {
+		items, verb = []ui.Selection{ui.ServerItem(msg.ThenStart)}, "start"
 	}
-	if v, _ := m.server(msg.name); v.External.PID != msg.holder.PID {
-		return m.warn(fmt.Sprintf("takeover %s: port %d is now held by %s (pid %d); nothing was stopped", msg.name, v.External.Port, v.External.Command, v.External.PID))
-	}
-	items := []ui.Selection{ui.ServerItem(msg.name)}
 	if cmd := m.busy(items); cmd != nil {
 		return cmd
 	}
-	return tea.Batch(ports.Takeover(m.env.Client, m.begin("start", items), msg.name, msg.holder), m.spin())
+	return tea.Batch(ports.Free(m.env.Client, m.beginAs(verb, items), items, msg), m.spin())
+}
+
+// freeDone ends a kill action's operation and, when the process outlasted
+// SIGTERM, offers to force kill it, for the same start afterwards.
+func (m *model) freeDone(msg ports.FreeDoneMsg) tea.Cmd {
+	cmd := tea.Batch(m.finish(msg.Done), m.broadcast(msg.Done), m.spin())
+	if msg.Busy == nil {
+		return cmd
+	}
+	again := ports.FreeMsg{Holder: *msg.Busy, Force: true, ThenStart: msg.Free.ThenStart}
+	return tea.Batch(cmd, ports.ConfirmForceKill(again.Holder, func() tea.Msg { return again }))
 }
 
 // selectContainer selects a container and focuses the containers list.

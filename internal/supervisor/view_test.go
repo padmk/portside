@@ -19,7 +19,7 @@ func TestViewHealth(t *testing.T) {
 		{"running", View{Status: Running, Wanted: true, Restart: config.RestartNo}, Health{Expected: true, Ready: true}},
 		{"crashed", View{Status: Crashed, Note: "exited with code 1", Restart: config.RestartNo}, Health{Expected: true, Reason: "exited with code 1"}},
 		{"crashed without a note", View{Status: Crashed, Restart: config.RestartOnFailure}, Health{Expected: true, Reason: "crashed"}},
-		{"crashed, restart pending", View{Status: Crashed, Wanted: true, RestartPending: true, Note: "exited with code 1, restarting in 2s", Restart: config.RestartOnFailure}, Health{Expected: true, Reason: "exited with code 1, restarting in 2s"}},
+		{"crashed, restart pending", View{Status: Crashed, Wanted: true, RestartPending: true, Note: "exited with code 1, restart 1 of 5 in 2s", Restart: config.RestartOnFailure}, Health{Expected: true, Reason: "exited with code 1, restart 1 of 5 in 2s"}},
 		{"exited, always gave up", View{Status: Exited, Note: "exited on its own", Restart: config.RestartAlways}, Health{Expected: true, Reason: "exited on its own"}},
 		{"exited cleanly, restart no", View{Status: Exited, Note: "exited on its own", Restart: config.RestartNo}, Health{}},
 		{"exited cleanly, on-failure", View{Status: Exited, Note: "exited on its own", Restart: config.RestartOnFailure}, Health{}},
@@ -150,7 +150,7 @@ func TestViewRules(t *testing.T) {
 			rules{Display: "crashed", CanStart: true}},
 		{"crashed, restart pending", View{Status: Crashed, RestartPending: true},
 			rules{Display: "crashed", CanStart: true, CanStop: true, CanRestart: true}},
-		{"crashed, retry pending, port held", View{Status: Crashed, RestartPending: true, Retrying: true, External: holder},
+		{"crashed, restart pending, port held", View{Status: Crashed, RestartPending: true, External: holder},
 			rules{Display: "crashed", CanStart: true, CanStop: true, CanRestart: true, HeldWhileRetrying: true}},
 		{"exited", View{Status: Exited},
 			rules{Display: "exited", CanStart: true}},
@@ -160,8 +160,6 @@ func TestViewRules(t *testing.T) {
 			rules{Display: DisplayDone, CanStart: true}},
 		{"blocked", View{Status: Blocked, External: holder},
 			rules{Display: "blocked", CanStart: true}},
-		{"blocked, retry pending, port held", View{Status: Blocked, RestartPending: true, External: holder},
-			rules{Display: "blocked", CanStart: true, CanStop: true, CanRestart: true, HeldWhileRetrying: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

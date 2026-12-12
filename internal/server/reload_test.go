@@ -28,7 +28,7 @@ func TestRequestSeesConfigEditedOutside(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup := supervisor.New(cfg, state)
-	defer sup.Shutdown()
+	defer sup.Shutdown(nil)
 	token := signing.RandomHex(32)
 	s := New(Options{Supervisor: sup, Share: share.New(7999, state, tailnet.Preloaded(&tailnet.Status{})),
 		ConfigPath: path, StateDir: state, Token: token, Port: 7999})

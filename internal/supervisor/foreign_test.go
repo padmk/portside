@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// A foreign process held for a takeover is signalled only while it is
+// A foreign process held for a kill action is signalled only while it is
 // the process the daemon identified: once its pid belongs to another
 // process (here one that started at another time), the escalation does
 // not reach that one.

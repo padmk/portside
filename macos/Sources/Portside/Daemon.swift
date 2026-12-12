@@ -106,7 +106,7 @@ struct Health: Decodable {
     /// The oldest daemon API (`APIVersion` in internal/server/apiversion.go)
     /// the app reads and drives. An older daemon needs a restart or an
     /// upgrade, which `DaemonModel` offers instead of showing its servers.
-    static let minimumAPI = 1
+    static let minimumAPI = 2
 
     /// Whether the app reads and drives this daemon.
     var drivable: Bool { (api ?? 0) >= Self.minimumAPI }
@@ -118,8 +118,17 @@ struct ConfigInfo: Decodable {
     let notify: Bool?
 }
 
+/// The process holding a server's port (`ports.Listener`).
 struct PortHolder: Decodable, Hashable {
+    let port: Int?
+    let pid: Int?
     let command: String?
+    /// The process's start time as the daemon identifies it, which a kill
+    /// action names it by.
+    let start: String?
+
+    /// Whether the daemon names the process well enough to stop it.
+    var known: Bool { (pid ?? 0) > 0 && !(start ?? "").isEmpty }
 }
 
 /// The status a client shows for a server (`Display` in
@@ -173,8 +182,6 @@ struct Server: Decodable, Identifiable, Hashable {
         let enabled: Bool?
         /// True while a crashed or exited server waits for an automatic restart.
         let restartPending: Bool?
-        /// The pending restart is a retry after `retry_after`: the crash itself was final.
-        let retrying: Bool?
         /// The computer whose server holds this port through a forward, if any.
         let forwardedFrom: String?
         /// Whether the project has an icon the daemon serves at /api/servers/<name>/icon.
@@ -227,7 +234,7 @@ struct Server: Decodable, Identifiable, Hashable {
     var heldWhileRetrying: Bool { rules.heldWhileRetrying }
 
     /// Whether the daemon restarts it on its own, so its crash is not final.
-    var waitsForRestart: Bool { fields.restartPending == true && fields.retrying != true }
+    var waitsForRestart: Bool { fields.restartPending == true }
 }
 
 /// What `daemon info` reports (see internal/cli/daemoncmds.go).
@@ -478,5 +485,38 @@ struct APIClient: Equatable {
             throw DaemonError.failed(msg ?? "Request failed (\(http.statusCode))")
         }
         return data
+    }
+
+    /// How a kill action ended (`POST /api/listeners/kill`).
+    enum FreeResult: Equatable {
+        /// The port is free, and the server to start was started.
+        case free
+        /// The process holding the port then outlasted SIGTERM.
+        case busy(PortHolder)
+    }
+
+    /// Asks the daemon to free the port `holder` holds, with SIGKILL when
+    /// `force`, then to start `thenStart`. The daemon checks that the same
+    /// process (pid and start time) still holds the port right before it
+    /// signals, and never escalates by itself.
+    func freePort(_ holder: PortHolder, port: Int, force: Bool, thenStart: String) async throws -> FreeResult {
+        let body: [String: Any] = ["port": port, "pid": holder.pid ?? 0, "start": holder.start ?? "", "force": force, "thenStart": thenStart]
+        let (data, http) = try await send {
+            var req = URLRequest(url: base.appendingPathComponent("api/listeners/kill"))
+            req.httpMethod = "POST"
+            req.timeoutInterval = 60
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            return req
+        }
+        struct Reply: Decodable {
+            let code: String?
+            let error: String?
+            let holder: PortHolder?
+        }
+        let reply = try? JSONDecoder().decode(Reply.self, from: data)
+        if http.statusCode == 200, reply?.error == nil { return .free }
+        if reply?.code == "busy", let h = reply?.holder, h.known { return .busy(h) }
+        throw DaemonError.failed(reply?.error ?? "Request failed (\(http.statusCode))")
     }
 }

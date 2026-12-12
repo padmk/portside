@@ -52,10 +52,7 @@ func Progressive(verb string) string {
 // result comes when the request returns.
 func Server(c *client.Client, id int, verb, name string) tea.Cmd {
 	return func() tea.Msg {
-		body := struct {
-			Takeover bool `json:"takeover"`
-		}{}
-		err := request(c, http.MethodPost, "/api/servers/"+url.PathEscape(name)+"/"+verb, body, nil)
+		err := request(c, http.MethodPost, "/api/servers/"+url.PathEscape(name)+"/"+verb, struct{}{}, nil)
 		return ui.OpDoneMsg{ID: id, Label: verb + " " + name, Items: []ui.Selection{ui.ServerItem(name)}, Err: err}
 	}
 }

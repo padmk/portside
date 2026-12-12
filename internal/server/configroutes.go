@@ -24,12 +24,19 @@ func (s *Server) getSpec(w http.ResponseWriter, r *http.Request) {
 }
 
 // edit applies fn to the config file and reloads it. warnings go back with the
-// new state; rename (old, new) carries a running server over to its new name.
-func (s *Server) edit(w http.ResponseWriter, r *http.Request, fn func() error, warnings []string, rename ...string) {
+// new state, which comes once the servers the edit removed have stopped: a
+// rename stops the server under its old name and adds the new one stopped.
+func (s *Server) edit(w http.ResponseWriter, r *http.Request, fn func() error, warnings []string) {
+	s.editStarting(w, r, func() (string, error) { return "", fn() }, warnings)
+}
+
+// editStarting is edit whose fn also names a server for the reload to start
+// ("" for none), as Supervisor.ApplyStarting does.
+func (s *Server) editStarting(w http.ResponseWriter, r *http.Request, fn func() (string, error), warnings []string) {
 	s.editMu.Lock()
-	err := fn()
+	start, err := fn()
 	if err == nil {
-		err = s.reload(rename...)
+		err = s.reloadStarting(start)
 	}
 	s.editMu.Unlock()
 	if failedEdit(w, err) {
@@ -52,7 +59,9 @@ func (s *Server) createServer(w http.ResponseWriter, r *http.Request) {
 
 // updateServer replaces a server's table. A body that names the config
 // revision its form was loaded from is refused with 409 when the file changed
-// since, so the edit never overwrites a change the form did not show.
+// since, so the edit never overwrites a change the form did not show. A
+// rename stops the server under its old name; when it was wanted running,
+// the new name starts once the old one's process group is gone.
 func (s *Server) updateServer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		config.Spec
@@ -64,9 +73,27 @@ func (s *Server) updateServer(w http.ResponseWriter, r *http.Request) {
 	}
 	spec := body.Spec
 	s.normalizeSpec(&spec)
-	s.edit(w, r, func() error {
-		return config.UpdateServerIfUnchanged(s.opt.ConfigPath, r.PathValue("name"), spec, body.Revision)
-	}, directoryWarnings(s.sup.Config().Root, spec.Dir), r.PathValue("name"), spec.Name)
+	old := r.PathValue("name")
+	s.editStarting(w, r, func() (string, error) { //nolint:contextcheck // the reload, its stops and the start outlive the request, as in every edit
+		// Read under the edit lock, right before the file changes; the
+		// start is reserved as the new name appears, so a Stop of it from
+		// then on wins.
+		start := ""
+		if spec.Name != old && s.wantedRunning(old) {
+			start = spec.Name
+		}
+		return start, config.UpdateServerIfUnchanged(s.opt.ConfigPath, old, spec, body.Revision)
+	}, directoryWarnings(s.sup.Config().Root, spec.Dir))
+}
+
+// wantedRunning reports whether the user wants name running now.
+func (s *Server) wantedRunning(name string) bool {
+	for _, v := range s.sup.Snapshot(s.opt.Port) {
+		if v.Name == name {
+			return v.Wanted
+		}
+	}
+	return false
 }
 
 func directoryWarnings(root, dir string) []string {

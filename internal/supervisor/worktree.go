@@ -19,6 +19,10 @@ import (
 // Temporary servers run a configured server's command in another checkout
 // (a registered git worktree of the same repository). They are kept in state
 // only, never written to the config file, and named <origin>--<worktree>.
+// A copy's definition is the origin's when the copy was created: later
+// config changes leave it alone, and it is removed with its origin. Copies
+// survive an upgrade in place but not a cold start of the daemon; the next
+// ensure for the worktree creates the copy again.
 
 // temporary describes a temporary server; it is persisted in the state file.
 type temporary struct {
@@ -27,6 +31,9 @@ type temporary struct {
 	Worktree string `json:"worktree"` // top directory of the checkout it runs in
 	Rel      string `json:"rel"`      // the origin's directory relative to its checkout
 	Port     int    `json:"port"`
+	// Config is the copy's definition, frozen at creation; nil from a
+	// daemon that derived it from the origin each time.
+	Config *config.Server `json:"config,omitempty"`
 }
 
 // TemporarySeparator joins a configured server's name and a worktree label
@@ -219,7 +226,7 @@ func (s *Supervisor) addTemporary(origin config.Server, top, rel string) (string
 	}
 	if s.closing {
 		s.mu.Unlock()
-		return "", errors.New("the daemon is shutting down")
+		return "", errShuttingDown
 	}
 	cfg := s.cfg
 	used := s.usedPortsLocked()
@@ -255,8 +262,12 @@ func (s *Supervisor) addTemporary(origin config.Server, top, rel string) (string
 }
 
 func (s *Supervisor) addTemporaryLocked(origin config.Server, t *temporary) {
+	if t.Config == nil {
+		sv := temporaryConfig(origin, t)
+		t.Config = &sv
+	}
 	s.procs[t.Name] = &proc{
-		cfg:  temporaryConfig(origin, t),
+		cfg:  *t.Config,
 		temp: t,
 		logs: newLogBuffer(s.logDir, t.Name),
 		cols: defaultCols,
@@ -281,8 +292,9 @@ func (s *Supervisor) usedPortsLocked() map[int]bool {
 	return used
 }
 
-// restoreTemporaryLocked recreates temporary servers saved by an earlier
-// daemon whose configured server and checkout still exist.
+// restoreTemporaryLocked recreates the temporary servers that the daemon
+// this one replaced in place saved, whose configured server and checkout
+// still exist, with the definitions they were created with.
 func (s *Supervisor) restoreTemporaryLocked(saved []temporary) {
 	for i := range saved {
 		t := saved[i]
@@ -301,26 +313,11 @@ func (s *Supervisor) restoreTemporaryLocked(saved []temporary) {
 	s.reorderLocked()
 }
 
-// updateTemporaryLocked follows a config reload: a temporary server takes
-// its origin's new definition (keeping its checkout and port), and reports
-// false when the origin is gone.
-func (s *Supervisor) updateTemporaryLocked(p *proc) bool {
-	origin, ok := s.cfg.Server(p.temp.Origin)
-	if !ok {
-		return false
-	}
-	if origin.Port > 0 && p.live() == nil {
-		taken := false
-		for _, sv := range s.cfg.Servers {
-			taken = taken || sv.Port == p.temp.Port
-		}
-		if taken || p.temp.Port == 0 || p.temp.Port == s.cfg.Port {
-			used := s.usedPortsLocked()
-			p.temp.Port = s.cfg.FreePort(func(n int) bool { return used[n] })
-		}
-	}
-	p.cfg = temporaryConfig(origin, p.temp)
-	return true
+// originLocked reports whether the configured server temporary server p
+// copies is still configured; without it the copy is removed.
+func (s *Supervisor) originLocked(p *proc) bool {
+	_, ok := s.cfg.Server(p.temp.Origin)
+	return ok
 }
 
 // reorderLocked lists servers in config order, each followed by its

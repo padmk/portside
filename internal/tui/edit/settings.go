@@ -40,7 +40,6 @@ func settingsFields(v settingsView) []form.Field {
 		{Key: "notify", Label: "Desktop notifications", Kind: form.Toggle, On: s.Notify, Help: "Crashes, container problems and devices connecting."},
 		{Key: "port", Aliases: []string{"dashboard port"}, Label: "Dashboard port", Kind: form.Number, Value: port, Placeholder: "chosen by the daemon", Help: "Applies after a daemon restart."},
 		{Key: "stop_timeout", Label: "Stop timeout", Value: s.StopTimeout, Placeholder: d.StopTimeout, Section: "Servers", Help: "How long to wait after Ctrl-C, such as 30s."},
-		{Key: "retry_after", Label: "Retry after", Value: s.RetryAfter, Placeholder: or(d.RetryAfter, "never"), Help: "Start a server again this long after its restarts gave up, such as 5m."},
 		{Key: "memory_limit", Label: "Memory limit", Value: s.MemoryLimit, Placeholder: or(d.MemoryLimit, "none"), Help: "Per server, such as 2GB. A server over it is stopped as a crash."},
 		{Key: "docker_start", Label: "Start Docker command", Value: s.DockerStart, Placeholder: "the active context's engine", Help: "Such as colima start."},
 		{Key: "shell", Label: "Shell", Value: s.Shell, Placeholder: d.Shell, Section: "Environment", Help: "Runs each command as <shell> -c <cmd>."},
@@ -101,7 +100,6 @@ func settingsFrom(m *form.Model, v settingsView) (config.Settings, error) {
 	str("on_unready", &s.OnUnready)
 	str("on_recover", &s.OnRecover)
 	str("unready_after", &s.UnreadyAfter)
-	str("retry_after", &s.RetryAfter)
 	str("memory_limit", &s.MemoryLimit)
 	flag("login_env", &s.LoginEnv)
 	str("umask", &s.Umask)

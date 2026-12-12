@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Upgrades a daemon of the latest published release in place to <binary>,
 # with servers running, and checks that the daemon keeps its pid, runs the
-# new version and keeps the servers ready. It runs an isolated instance in a
+# new version and keeps the servers ready, each with the process it had. It runs an isolated instance in a
 # temporary directory (moved to the Trash afterwards where `trash` exists), so
 # it is safe next to an installed Portside.
 #
@@ -12,6 +12,8 @@ new=$(realpath "$1")
 repo=${2:-${GITHUB_REPOSITORY:-padmk/portside}}
 fail() { echo "FAIL: $*" >&2; exit 1; }
 json() { python3 -c "import sys,json; print(json.load(sys.stdin)$1)"; }
+# "name=pid" for each server, sorted by name.
+pids() { python3 -c "import sys,json; print(' '.join(sorted('%s=%s' % (s['name'], s.get('pid', 0)) for s in json.load(sys.stdin))))"; }
 
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case $(uname -m) in
@@ -49,6 +51,10 @@ trap cleanup EXIT
 echo "== $tag ($("$old" version)) with two servers"
 "$old" up web worker --wait > /dev/null
 pid=$("$old" daemon info | json '["pid"]')
+before=$("$old" status --json | pids)
+for entry in $before; do
+	[ "${entry#*=}" -gt 0 ] || fail "no process for ${entry%%=*} before the upgrade"
+done
 
 echo "== upgrade in place to $("$new" version)"
 "$new" daemon restart --in-place
@@ -56,4 +62,9 @@ info=$("$new" daemon info)
 [ "$(echo "$info" | json '["pid"]')" = "$pid" ] || fail "the upgrade changed the daemon's pid"
 [ "$(echo "$info" | json '["version"]')" = "$("$new" version | cut -d' ' -f2)" ] || fail "the daemon runs $(echo "$info" | json '["version"]')"
 "$new" check web worker || fail "servers not ready after the upgrade"
+after=$("$new" status --json | pids)
+[ "$after" = "$before" ] || fail "server processes changed: $before before, $after after"
+for entry in $after; do
+	kill -0 "${entry#*=}" 2> /dev/null || fail "${entry%%=*}'s process ${entry#*=} is not alive"
+done
 echo "upgrade from $tag passed"
