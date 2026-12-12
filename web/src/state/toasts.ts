@@ -23,6 +23,11 @@ export function dismissToast(id: number) {
   store.set(store.get().filter((t) => t.id !== id))
 }
 
+/** Actions belong to the computer that offered them. */
+export function dismissActionToasts() {
+  store.set(store.get().filter((t) => !t.action))
+}
+
 export function toast(message: string, kind: ToastKind = 'info', action?: ToastAction) {
   const id = nextId++
   store.set([...store.get().slice(-3), { id, kind, message, action }])

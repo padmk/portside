@@ -160,13 +160,6 @@ final class Store {
     /// The other computer the dashboard shows, while the daemon is connected.
     var remote: RemoteInfo? { connected ? stateRemote : nil }
 
-    /// The server's port carries the other computer's server, forwarded here.
-    func forwardedFrom(_ v: Server) -> String? {
-        if let from = v.forwardedFrom { return from }
-        guard !v.hasProcess, let remote, remote.mirrors(v.port) else { return nil }
-        return remote.peer.name
-    }
-
     func start() {
         Task { bundledVersion = await DaemonCLI.bundledVersion() }
         send(.launched)

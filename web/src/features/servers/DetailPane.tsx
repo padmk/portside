@@ -108,7 +108,7 @@ export function DetailPane({ server: v, servers, docker }: Props) {
           <div className="body">
             <strong>Config changed.</strong> This process runs with the previous settings. Restart to apply the new ones.
           </div>
-          <button type="button" className="btn" disabled={busy} onClick={() => restartServer(v.name)}>
+          <button type="button" className="btn" disabled={busy || !v.canRestart} onClick={() => restartServer(v.name)}>
             Restart
           </button>
         </div>

@@ -10,19 +10,17 @@ import { EnvTable } from '../servers/EnvTable'
 export function ContainerDetailsTab({ container: c }: { container: ContainerView }) {
   const [d, setD] = useState<ContainerDetails | null>(null)
   const [error, setError] = useState('')
-  // Refetch when the container is replaced or changes state (health included).
-  const sig = `${c.id}|${c.state}|${c.health ?? ''}`
 
   useEffect(() => {
     let live = true
     api
-      .container(c.name)
+      .container(c.id)
       .then((r) => live && (setD(r), setError('')))
       .catch((e) => live && setError(errorText(e) ?? ''))
     return () => {
       live = false
     }
-  }, [c.name, sig])
+  }, [c.id, c.state, c.health])
 
   return (
     <div className="details">

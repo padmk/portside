@@ -20,6 +20,7 @@ import { FreePortConfirm } from '../features/servers/FreePort'
 import { bulk } from '../features/servers/actions'
 import { useLive, type Connection } from '../state/live'
 import { closeServer, takeSettingsLink, takeTerminalLink, useContainersPage, useSelectedName } from '../state/route'
+import { dismissActionToasts } from '../state/toasts'
 import { closeDialog, getUi, openDialog, showTerminal, useUi } from '../state/ui'
 import { CommandLine } from '../ui/CommandLine'
 import { Toasts } from '../ui/Toasts'
@@ -47,7 +48,8 @@ function useOffline(connection: Connection): boolean {
 
 export function App() {
   const { state, connection, remote, older } = useLive()
-  const { dialog } = useUi()
+  const { dialog: requested } = useUi()
+  const dialog = state || requested?.kind === 'computers' ? requested : null
   const selectedName = useSelectedName()
   const containersPage = useContainersPage()
 
@@ -63,7 +65,7 @@ export function App() {
     </button>
   )
 
-  useShortcuts(servers, groups, selected ? selected.name : null)
+  useShortcuts(state, selected?.name ?? null)
 
   useEffect(() => {
     const check = () => {
@@ -85,11 +87,12 @@ export function App() {
   const machine = remote?.peer.dnsName ?? ''
   const shownMachine = useRef(machine)
   useEffect(() => {
-    if (shownMachine.current === machine) return
+    if (shownMachine.current === machine && older === null) return
     shownMachine.current = machine
+    dismissActionToasts()
     const open = getUi().dialog
     if (open && open.kind !== 'computers') closeDialog()
-  }, [machine])
+  }, [machine, older])
 
   useEffect(() => {
     const prefix = remote ? `${remote.peer.name} · ` : ''
@@ -105,7 +108,7 @@ export function App() {
 
   return (
     <div className={remote ? 'app app--remote' : 'app'}>
-      <TopBar servers={servers} docker={state?.docker} connection={connection} remote={remote} inDetail={!!selected || containersPage} />
+      {state && <TopBar servers={servers} docker={state.docker} connection={connection} remote={remote} inDetail={!!selected || containersPage} />}
       {state && <ConfigBanners config={state.config} />}
       {offline && (
         <div className="banner banner--warn" role="status">

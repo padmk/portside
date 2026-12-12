@@ -76,6 +76,7 @@ const REQUEST_TIMEOUT_MS = 180_000
 
 /** Sends a request and returns the body text of a successful reply, with the generation it was made in. */
 async function send(method: string, path: string, body: unknown, scoped: boolean): Promise<{ text: string; gen: number }> {
+  if (scoped && !ready) throw new StaleResponseError()
   const gen = generation
   const stale = () => scoped && gen !== generation
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
@@ -121,13 +122,15 @@ const text = async (path: string) => (await send('GET', path, undefined, true)).
 const LOCAL = '/api'
 const PEER_BASE = '/api/peer'
 let base = LOCAL
-let machine: string | null = null
+let ready = false
 
-/** Points the API at this computer (null) or at the connected peer, by its DNS name. */
-export function setMachine(peer: string | null) {
-  if (peer === machine) return
-  machine = peer
-  base = peer === null ? LOCAL : `${PEER_BASE}/${encodeURIComponent(peer)}`
+/** Events and Disconnect work before the computer sends a compatible state.
+ * Losing compatibility also invalidates replies still in flight. */
+export function setMachine(peer: string | null, compatible: boolean) {
+  const next = peer === null ? LOCAL : `${PEER_BASE}/${encodeURIComponent(peer)}`
+  if (next === base && ready === compatible) return
+  base = next
+  ready = compatible
   generation++
 }
 
@@ -171,8 +174,8 @@ export const api = {
   session: () => request<{ authenticated: boolean; retired?: boolean }>('GET', `${LOCAL}/session`),
 
   listeners: () => on<{ listeners: ListenerView[] }>('GET', '/listeners'),
-  /** Frees a port; a 409 with code `busy` carries the process still holding it as `holder`. */
-  killListener: (req: KillRequest) => on<{ code: 'free' }>('POST', `/listeners/kill`, req),
+  /** A 409 with code `port_busy` may name the current holder. */
+  killListener: (req: KillRequest) => on<{ code?: string; error?: string }>('POST', '/listeners/kill', req),
   discover: (root?: string) =>
     on<DiscoverResponse>('GET', `/discover${root ? `?root=${enc(root)}` : ''}`).then((r) => ({
       ...r,
@@ -180,18 +183,18 @@ export const api = {
     })),
   freePort: () => on<{ port: number }>('GET', '/free-port'),
 
-  container: (name: string) => on<ContainerDetails>('GET', container(name)),
-  containerAction: (name: string, action: 'start' | 'stop' | 'restart') => on<{ ok: boolean }>('POST', `${container(name)}/${action}`, {}),
-  recreate: (name: string, build: boolean, pull = false) => on<{ ok: boolean }>('POST', `${container(name)}/recreate`, { build, pull }),
-  projectAction: async (name: string, action: 'start' | 'stop' | 'down', confirm = false) => {
-    const result = await on<{ error?: string; output: string }>('POST', `${container(name)}/project/${action}`, { confirm })
+  container: (id: string) => on<ContainerDetails>('GET', container(id)),
+  containerAction: (id: string, action: 'start' | 'stop' | 'restart') => on<{ ok: boolean }>('POST', `${container(id)}/${action}`, {}),
+  recreate: (id: string, build: boolean, pull = false) => on<{ ok: boolean }>('POST', `${container(id)}/recreate`, { build, pull }),
+  projectAction: async (id: string, action: 'start' | 'stop' | 'down', confirm = false) => {
+    const result = await on<{ error?: string; output: string }>('POST', `${container(id)}/project/${action}`, { confirm })
     if (result.error) throw new Error(`${result.error}\n${result.output}`)
     return result
   },
   dismissJob: (name: string) => on<{ ok: boolean }>('DELETE', `${container(name)}/job`),
   startEngine: () => on<{ ok: boolean }>('POST', `/docker/start`, {}),
   containerLogsPath: (name: string) => `${base}${container(name)}/logs`,
-  containerShellPath: (name: string) => `${base}${container(name)}/shell`,
+  containerShellPath: (id: string) => `${base}${container(id)}/shell`,
   containerJobPath: (name: string) => `${base}${container(name)}/job/terminal?always=1`,
 
   /** Desktop actions; a remote daemon refuses them. */

@@ -24,9 +24,9 @@ export function FreePortConfirm({ holder, server, onClose, onFreed }: Props) {
   const h = target.holder
   const vars = { port: h.port, process: h.command, pid: h.pid, name: server ?? '' }
   const [title, message, label] = target.force
-    ? [`Port ${vars.port} is still busy`, `${vars.process} (pid ${vars.pid}) did not end after SIGTERM. Force kill sends SIGKILL; unsaved work in it is lost.`, 'Force kill']
+    ? [`Port ${vars.port} is still busy`, `${vars.process} (pid ${vars.pid}) holds the port now. Force kill sends SIGKILL. Unsaved work in that process is lost.`, 'Force kill']
     : server
-      ? [`Free port ${vars.port} for ${vars.name}?`, `${vars.process} (pid ${vars.pid}) is sent SIGTERM. Unsaved work in that process is lost. ${vars.name} does not start by itself.`, 'Free port']
+      ? [`Free port ${vars.port} for ${vars.name}?`, `${vars.process} (pid ${vars.pid}) is sent SIGTERM. Unsaved work in that process is lost. This does not start ${vars.name} or cancel automatic restarts.`, 'Free port']
       : [`Kill the process on port ${vars.port}?`, `${vars.process} (pid ${vars.pid}) is sent SIGTERM. Unsaved work in that process is lost.`, 'Kill']
   return (
     <ConfirmDialog
@@ -49,7 +49,7 @@ export function FreePortConfirm({ holder, server, onClose, onFreed }: Props) {
           setTarget({ holder: busy, force: true })
           return false
         }
-        if (server) toast(`Port ${vars.port} is free; start ${vars.name} when you want it`)
+        if (server) toast(`Port ${vars.port} is free. Automatic restarts for ${vars.name} are unchanged.`)
         onFreed?.()
       }}
     />

@@ -38,7 +38,7 @@ CPU and memory are shown per server, summed over its whole process tree, with sp
 - **done** for a [task](configuration.md#tasks) whose last run exited with code 0 (a hollow green light). A task is marked **task** and shows `starting` (**Running...**) while it runs. Group headers count servers only, not tasks.
 - `crashed` with the exit code.
 - `blocked` when another process holds the port.
-- `external` for a stopped server whose port a program Portside did not start holds. The dashboard names that program, and **Free port** stops it after you confirm and says when the port is free; the server then starts with its ordinary **Start**, never by itself ([Killing processes](security.md#killing-processes)). A program that outlasts `SIGTERM` gets **Force kill**.
+- `external` for a stopped server whose port a program Portside did not start holds. The dashboard names that program, and **Free port** stops it after you confirm and says when the port is free. Use **Start** to run the server. An automatic restart already pending can also start it ([Killing processes](security.md#killing-processes)). A program that outlasts `SIGTERM` gets **Force kill**.
 
 A server with a [schedule](configuration.md#schedules) carries a chip with its next run, such as **next 09:00** (**scheduled** while it is disabled); its tooltip shows the expression and the last scheduled run. In the detail pane, a server with [`watch`](configuration.md#restart-on-file-changes) is marked **watching**, with its patterns in the tooltip.
 

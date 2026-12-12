@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { ServerView } from '../api/types'
+import type { State } from '../api/types'
 import { closeServer, onContainersPage, openContainers, selectServer } from '../state/route'
 import { closeDialog, openAddServer, openDialog, showTerminal } from '../state/ui'
 import { isPaletteKey, isSettingsKey, paletteKey, settingsMod } from '../ui/keys'
@@ -76,14 +76,16 @@ function focusFilter() {
 export const filterInputId = FILTER_ID
 
 /** Global keyboard handling: the palette, navigation, the selected server's actions and `g` chords. */
-export function useShortcuts(servers: ServerView[], groups: string[], selectedName: string | null) {
+export function useShortcuts(state: State | null, selectedName: string | null) {
   const { filter, status, collapsed, cursor } = useOverviewState()
-  const latest = useRef({ servers, groups, selectedName, filter, status, collapsed, cursor })
-  latest.current = { servers, groups, selectedName, filter, status, collapsed, cursor }
+  const latest = useRef({ state, selectedName, filter, status, collapsed, cursor })
+  latest.current = { state, selectedName, filter, status, collapsed, cursor }
 
   useEffect(() => {
     let chord = 0
     const onKey = (e: KeyboardEvent) => {
+      const { state, selectedName, filter, status, collapsed, cursor } = latest.current
+      if (!state) return
       if (isPaletteKey(e)) {
         e.preventDefault()
         if (document.querySelector('dialog[open].palette')) closeDialog()
@@ -99,13 +101,14 @@ export function useShortcuts(servers: ServerView[], groups: string[], selectedNa
       if (isTyping(e.target) || document.querySelector('dialog[open]')) return
       if (e.target instanceof HTMLElement && e.target.closest('[role="menu"]')) return
 
-      const { servers, groups, selectedName, filter, status, collapsed, cursor } = latest.current
+      const { servers, groups } = state
       const inDetail = selectedName !== null && servers.some((s) => s.name === selectedName)
       const filtering = filter.trim() !== '' || status !== null
-      const order = inDetail
-        ? visibleServers(buildSections(servers, groups, '', null), new Set())
-        : visibleServers(buildSections(servers, groups, filter, status), filtering ? new Set() : collapsed)
-      const current = servers.find((s) => s.name === (inDetail ? selectedName : cursor))
+      // The overview keeps its cursor through filtering and navigation.
+      // Shortcuts can only act on a server that is on screen now.
+      const sections = inDetail ? buildSections(servers, groups, '', null) : buildSections(servers, groups, filter, status)
+      const order = onContainersPage() ? [] : visibleServers(sections, inDetail || filtering ? new Set() : collapsed)
+      const current = order.find((s) => s.name === (inDetail ? selectedName : cursor))
 
       if (chord && Date.now() - chord < 1200) {
         chord = 0

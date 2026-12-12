@@ -26,8 +26,9 @@ export function ServerRow({ server: v, now, cursor }: Props) {
   const { busy, stopping } = useActionBusy(v.name)
   const status = v.display
   const alive = v.hasProcess
-  // A stopping server keeps its buttons, enabled for what it offers; one whose port another process holds while it waits for its automatic restart offers Stop it and start instead.
+  // During backoff a Start runs now and a Stop cancels the pending retry.
   const controls = (v.canStop || v.status === 'stopping') && !v.heldWhileRetrying
+  const retry = v.restartPending && v.canStart
   const reachable = v.isUp
   const reason = useProtectedReason(v.external?.pid, v.port)
   const note = serverNote(v)
@@ -88,7 +89,7 @@ export function ServerRow({ server: v, now, cursor }: Props) {
                 <ExternalLink size={16} />
               </a>
             )}
-            <button type="button" className="icon-btn icon-btn--boxed" aria-label={`Restart ${v.name}`} title="Restart" disabled={busy || !v.canRestart} onClick={() => restartServer(v.name)}>
+            <button type="button" className="icon-btn icon-btn--boxed" aria-label={`Restart ${v.name}`} title="Restart" disabled={busy || !(retry || v.canRestart)} onClick={() => retry ? startServer(v.name) : restartServer(v.name)}>
               <RotateCw size={16} />
             </button>
             <StopButton server={v} disabled={stopping || !v.canStop} />
@@ -99,10 +100,10 @@ export function ServerRow({ server: v, now, cursor }: Props) {
               <Unplug size={15} aria-hidden="true" />
               Free port
             </button>
-            {v.heldWhileRetrying && <StopButton server={v} disabled={stopping} />}
+            {v.heldWhileRetrying && <StopButton server={v} disabled={stopping || !v.canStop} />}
           </>
         ) : (
-          <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => startServer(v.name)} aria-label={status === 'crashed' ? `Restart ${v.name}` : `Start ${v.name}`}>
+          <button type="button" className="btn btn--primary btn--sm" disabled={busy || !v.canStart} onClick={() => startServer(v.name)} aria-label={status === 'crashed' ? `Restart ${v.name}` : `Start ${v.name}`}>
             {status === 'crashed' ? <RotateCw size={15} aria-hidden="true" /> : <Play size={14} fill="currentColor" aria-hidden="true" />}
             {status === 'crashed' ? 'Restart' : 'Start'}
           </button>

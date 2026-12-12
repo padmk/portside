@@ -508,6 +508,7 @@
   color: var(--text-2);
 }
 .actions {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -615,9 +616,15 @@
 }
 .row-name {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
+}
+.row-name .chip {
+  height: auto;
+  min-height: 22px;
+  white-space: normal;
 }
 .row-name .card-open {
   --name-fs: 16px;
@@ -698,6 +705,13 @@
   }
 }
 @container ov (max-width: 560px) {
+  .row {
+    grid-template-columns: 16px 36px minmax(0, 1fr);
+  }
+  .row-actions {
+    grid-column: 3;
+    justify-content: flex-start;
+  }
   .card-flags {
     display: none;
   }

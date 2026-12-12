@@ -31,6 +31,15 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
   const jobRunning = !!c.job?.running
   const tabs: ContainerTab[] = ['logs', 'shell', 'details', ...(c.job ? (['job'] as const) : [])]
   const tab = tabs.includes(containerTab) ? containerTab : 'logs'
+  // The tab is shared across panels. Only an explicit selection in this panel
+  // opens a shell, and the session ends when this run disappears.
+  const [session, setSession] = useState<{ id: string; startedAt?: string; number: number } | null>(null)
+  if (session && (tab !== 'shell' || !running || session.id !== c.id || session.startedAt !== c.startedAt)) setSession(null)
+  const openShell = () => setSession({ id: c.id, startedAt: c.startedAt, number: (session?.number ?? 0) + 1 })
+  const selectTab = (next: ContainerTab) => {
+    if (next === 'shell' && running && !session) openShell()
+    setContainerTab(next)
+  }
   const web = (c.ports ?? []).filter((p) => p.proto === 'tcp')
   const remote = useRemote()
   // On another computer, localhost:<port> opens this computer's service unless the port is forwarded.
@@ -45,7 +54,7 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
   else if (c.finishedAt) when = `${formatAgo(c.finishedAt, now)} ago`
 
   const rebuild = (build: boolean, pull = false) => {
-    void recreate(c.name, build, pull).then((r) => r && setContainerTab('job'))
+    void recreate(c, build, pull).then((r) => r && setContainerTab('job'))
   }
 
   return (
@@ -86,15 +95,15 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
         <div className="ct-actions">
           {running || c.state === 'restarting' ? (
             <>
-              <button type="button" className="icon-btn icon-btn--boxed" aria-label={`Restart ${c.name}`} title="Restart" disabled={busy || jobRunning} onClick={() => containerAction(c.name, 'restart')}>
+              <button type="button" className="icon-btn icon-btn--boxed" aria-label={`Restart ${c.name}`} title="Restart" disabled={busy || jobRunning} onClick={() => containerAction(c, 'restart')}>
                 <RotateCw size={16} />
               </button>
-              <button type="button" className="icon-btn icon-btn--boxed" aria-label={`Stop ${c.name}`} title="Stop" disabled={busy || jobRunning} onClick={() => containerAction(c.name, 'stop')}>
+              <button type="button" className="icon-btn icon-btn--boxed" aria-label={`Stop ${c.name}`} title="Stop" disabled={busy || jobRunning} onClick={() => containerAction(c, 'stop')}>
                 <Square size={14} fill="currentColor" />
               </button>
             </>
           ) : (
-            <button type="button" className="btn btn--primary" disabled={busy || jobRunning || c.state === 'removing'} onClick={() => containerAction(c.name, 'start')}>
+            <button type="button" className="btn btn--primary" disabled={busy || jobRunning || c.state === 'removing'} onClick={() => containerAction(c, 'start')}>
               <Play size={14} fill="currentColor" aria-hidden="true" />
               Start
             </button>
@@ -112,7 +121,7 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
         </div>
       </header>
 
-      <Tabs tabs={tabs} current={tab} select={setContainerTab} label={`Container ${c.name}`} prefix="c" className="tabs ct-tabs">
+      <Tabs tabs={tabs} current={tab} select={selectTab} label={`Container ${c.name}`} prefix="c" className="tabs ct-tabs">
         {(id) => (
           <>
             {id === 'job' && c.job ? JOB_LABEL[c.job.kind].name : TAB_LABEL[id]}
@@ -133,8 +142,8 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
               waitingText="Waiting for output..."
             />
           )}
-          {tab === 'shell' && (running ? <Shell name={c.name} /> : <p className="ct-none">Start the container to open a shell.</p>)}
-          {tab === 'details' && <ContainerDetailsTab container={c} />}
+          {tab === 'shell' && (running ? <Shell session={session} open={openShell} /> : <p className="ct-none">Start the container to open a shell.</p>)}
+          {tab === 'details' && <ContainerDetailsTab key={c.id} container={c} />}
           {tab === 'job' && c.job && (
             <>
               <div className={`banner ${c.job.error ? 'banner--bad' : 'banner--info'} ct-job`} role="status">
@@ -164,22 +173,23 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
 }
 
 /** A shell session; when it ends, a new one starts on request. */
-function Shell({ name }: { name: string }) {
-  const [session, setSession] = useState(0)
+function Shell({ session, open }: { session: { id: string; number: number } | null; open: () => void }) {
+  const next = (
+    <button type="button" className="btn btn--primary" onClick={open}>
+      New session
+    </button>
+  )
+  if (!session) return <div className="ct-none">{next}</div>
   return (
     <TerminalPane
-      key={`shell:${name}:${session}`}
-      source={api.containerShellPath(name)}
+      key={session.number}
+      source={api.containerShellPath(session.id)}
       interactive
       input="always"
       reconnect={false}
       emptyText=""
       waitingText="Opening a shell..."
-      ended={
-        <button type="button" className="btn btn--primary" onClick={() => setSession((n) => n + 1)}>
-          New session
-        </button>
-      }
+      ended={next}
     />
   )
 }

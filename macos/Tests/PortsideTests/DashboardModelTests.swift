@@ -391,7 +391,8 @@ struct DashboardModelTests {
 
             // A daemon that is not there shows its status page in an open window.
             switch event {
-            case .opened(_, _, let s, nil), .daemonChanged(let s, nil, _) where !windowClosed:
+            case .opened(_, _, let s, nil) where !windowClosed,
+                 .daemonChanged(let s, nil, _) where !windowClosed:
                 if case .status(let page) = model.phase, page.status == s {
                     guard started.count == 1, case .status(s) = started[0].1 else { return fail("the status page for \(s) did not load") }
                 } else if s.needsUser {

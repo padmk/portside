@@ -124,7 +124,7 @@ function fitsState(s: Record<string, unknown>): boolean {
     ) &&
     (s.groupActions == null ||
       (isObject(s.groupActions) && Object.values(s.groupActions).every((a) => fields(a, { start: isNumber, stop: isNumber, restart: isNumber })))) &&
-    (docker == null || (isObject(docker) && listOf(docker.containers, (c) => fields(c, { name: isString }))))
+    (docker == null || (isObject(docker) && listOf(docker.containers, (c) => fields(c, { id: isString, name: isString }))))
   )
 }
 
@@ -147,7 +147,9 @@ const normalizeRemote = (r: RemoteConnection): RemoteConnection => ({ ...r, mirr
 const store = createStore<Live>({ state: null, connection: 'connecting', remote: null, older: null })
 
 function publish(next: Partial<Live>) {
-  store.set({ ...store.get(), ...next })
+  const live = { ...store.get(), ...next }
+  setMachine(live.remote?.peer.dnsName ?? null, live.state !== null)
+  store.set(live)
 }
 
 /** The last state as the daemon sent it, before URLs are rewritten for the remote. */
@@ -180,14 +182,12 @@ function enterRemote(next: RemoteConnection) {
     raw = null
     older = null
   }
-  setMachine(remote.peer.dnsName)
   publish({ remote, state: raw ? normalize(raw, remote) : null, older })
 }
 
 function leaveRemote() {
   const was = store.get().remote
   if (!was) return
-  setMachine(null)
   raw = null
   older = null
   publish({ remote: null, state: null, older })

@@ -192,6 +192,9 @@
   color: var(--text-2);
   font-size: var(--fs-sm);
 }
+.ct-page {
+  flex: 1;
+}
 .ct-page .ctv {
   border-top: 1px solid var(--border);
 }

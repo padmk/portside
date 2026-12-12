@@ -59,18 +59,7 @@ struct RemoteInfo: Decodable, Equatable {
         let name: String
     }
 
-    struct Mirror: Decodable, Equatable {
-        let port: Int
-        let state: String
-    }
-
     let peer: Peer
-    let mirrors: [Mirror]?
-
-    /// Whether the other computer's port is forwarded to the same port here.
-    func mirrors(_ port: Int) -> Bool {
-        port > 0 && (mirrors ?? []).contains { $0.port == port && $0.state == "mirrored" }
-    }
 }
 
 struct DockerState: Decodable {
@@ -524,7 +513,7 @@ struct APIClient: Equatable {
     enum FreeResult: Equatable {
         /// The port is free.
         case free
-        /// The process holding the port then outlasted SIGTERM.
+        /// The process holding the port now, possibly a new one.
         case busy(PortHolder)
     }
 
@@ -536,14 +525,18 @@ struct APIClient: Equatable {
         // Mirrors api.KillRequest and, below, api.KillReply (internal/api).
         let body: [String: Any] = ["port": port, "pid": holder.pid ?? 0, "start": holder.start ?? "", "force": force]
         let (data, http) = try await send { try postRequest("api/listeners/kill", body: body, timeout: 60) }
+        return try Self.freeResult(port: port, status: http.statusCode, data: data)
+    }
+
+    static func freeResult(port: Int, status: Int, data: Data) throws -> FreeResult {
         struct Reply: Decodable {
             let code: String?
             let error: String?
             let holder: PortHolder?
         }
         let reply = try? JSONDecoder().decode(Reply.self, from: data)
-        if http.statusCode == 200, reply?.error == nil { return .free }
-        if reply?.code == "port_busy", let h = reply?.holder, h.known { return .busy(h) }
-        throw DaemonError.failed(reply?.error ?? "Request failed (\(http.statusCode))")
+        if status == 200, reply?.code == "free", reply?.error == nil { return .free }
+        if status == 409, reply?.code == "port_busy", let h = reply?.holder, h.port == port, h.known { return .busy(h) }
+        throw DaemonError.failed(reply?.error ?? "Request failed (\(status))")
     }
 }

@@ -221,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let port = first.port ?? v.port
         let cmd = first.command ?? "?"
         guard ask("Free port \(port) for \(v.name)?",
-                  "\(cmd) (pid \(first.pid ?? 0)) is sent SIGTERM; unsaved work in that process is lost. \(v.name) does not start by itself.",
+                  "\(cmd) (pid \(first.pid ?? 0)) will receive SIGTERM. Unsaved work may be lost. If an automatic restart is pending, \(v.name) may start once the port is free.",
                   confirm: "Free Port") else { return }
         Task { @MainActor in
             var holder = first
@@ -231,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 do {
                     let result = try await store.freePort(holder, port: port, force: force)
                     guard case .busy(let h) = result else {
-                        tell("Port \(port) is free", "Start \(v.name) when you want it.")
+                        tell("Port \(port) is free", "Check the status of \(v.name) before starting it.")
                         return
                     }
                     still = h
@@ -241,7 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     return
                 }
                 guard ask("Port \(still.port ?? port) is still busy",
-                          "\(still.command ?? "?") (pid \(still.pid ?? 0)) did not end after SIGTERM. Force Kill sends SIGKILL; unsaved work in it is lost.",
+                          "\(still.command ?? "?") (pid \(still.pid ?? 0)) holds the port now. Force Kill sends SIGKILL. Unsaved work in that process is lost.",
                           confirm: "Force Kill") else { return }
                 holder = still
                 force = true

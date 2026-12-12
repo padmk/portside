@@ -46,8 +46,11 @@ export const startServer = (name: string) => run(name, () => api.start(name))
 export const stopServer = (name: string) => run(stopKey(name), () => api.stop(name))
 export const restartServer = (name: string) => run(name, () => api.restart(name))
 
-/** Whether the daemon names the process holding v's port well enough for Free port. */
-export const canFreePort = (v: ServerView) => !!v.external?.pid && !!v.external.start
+/** Both the initial confirmation and Force kill need an identified holder of the same port. */
+const knownHolder = (h: Listener | undefined, port: number): h is Listener =>
+  h != null && h.port === port && Number.isInteger(h.pid) && h.pid > 0 && typeof h.start === 'string' && h.start.length > 0
+
+export const canFreePort = (v: ServerView) => knownHolder(v.external, v.port)
 
 /** Asks before stopping the process holding v's port; v itself starts only with its own Start. */
 export function freeServerPort(v: ServerView) {
@@ -56,23 +59,24 @@ export function freeServerPort(v: ServerView) {
 
 /**
  * Has the daemon free the port holder holds (SIGTERM, or SIGKILL with force); it starts nothing.
- * Resolves to the process still holding the port when it outlasted the signal, null once the port
+ * Resolves to the process holding the port after the attempt, null once the port
  * is free; other failures reject.
  */
 export async function freePort(holder: Listener, force: boolean): Promise<Listener | null> {
   try {
-    await api.killListener({ port: holder.port, pid: holder.pid, start: holder.start ?? '', force })
+    const reply = await api.killListener({ port: holder.port, pid: holder.pid, start: holder.start ?? '', force })
+    if (reply?.code !== 'free' || reply.error) throw new Error(reply?.error || 'The daemon did not confirm the port is free')
     return null
   } catch (e) {
-    const busy = e instanceof ApiError && e.code === 'port_busy' ? (e.detail as { holder?: Listener } | undefined)?.holder : undefined
-    if (busy?.start) return busy
+    const busy = e instanceof ApiError && e.status === 409 && e.code === 'port_busy' ? (e.detail as { holder?: Listener } | undefined)?.holder : undefined
+    if (knownHolder(busy, holder.port)) return busy
     throw e
   }
 }
 
 export function toggleServer(v: ServerView) {
   if (v.canStop) return stopServer(v.name)
-  if (v.status !== 'stopping') return startServer(v.name)
+  if (v.canStart) return startServer(v.name)
 }
 
 export async function bulk(key: string, action: BulkAction, target: BulkTarget) {
@@ -111,11 +115,17 @@ export async function saveConfig(save: () => Promise<State>): Promise<State> {
   const was = new Set(currentState()?.servers.filter((v) => v.stale).map((v) => v.name))
   const after = await save()
   applyState(after)
-  const names = after.servers.filter((v) => v.stale && v.hasProcess && !was.has(v.name)).map((v) => v.name)
-  if (names.length === 0 || !isCurrent(after)) return after
-  toast(names.length === 1 ? '1 server uses the old config' : `${names.length} servers use the old config`, 'info', {
+  const names = new Set(after.servers.filter((v) => v.stale && v.canRestart && !was.has(v.name)).map((v) => v.name))
+  if (names.size === 0 || !isCurrent(after)) return after
+  toast(names.size === 1 ? '1 server uses the old config' : `${names.size} servers use the old config`, 'info', {
     label: 'Restart',
-    run: () => void bulk('stale', 'restart', { servers: names }),
+    run: () => {
+      // The toast can outlive a stop, a restart or a switch to another computer.
+      if (!isCurrent(after)) return
+      const targets = currentState()?.servers.filter((v) => names.has(v.name) && v.stale && v.canRestart)
+      if (!targets?.length) return toast('No servers are available to restart')
+      void bulk('stale', 'restart', { servers: targets.map((v) => v.name) })
+    },
   })
   return after
 }

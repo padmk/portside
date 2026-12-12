@@ -156,6 +156,7 @@
   border-top: 0;
 }
 .confirm-text {
+  overflow-wrap: anywhere;
   color: var(--text-2);
   line-height: 1.55;
 }

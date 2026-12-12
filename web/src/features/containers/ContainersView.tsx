@@ -125,23 +125,23 @@ function ContainerList({ containers, selected, scope }: { containers: ContainerV
 
 function ProjectActions({ group: g }: { group: Group }) {
   const busy = useBusy(projectBusyKey(g.project))
-  const [confirm, setConfirm] = useState(false)
+  const [confirmId, setConfirmId] = useState<string | null>(null)
   const c = g.items.find((item) => item.project && item.service && item.workingDir && !item.oneOff)
   if (!c) return null
   const disabled = busy || g.items.some((item) => item.job?.running)
   return (
     <>
       <Menu label={`Actions for ${g.project}`} trigger={<MoreHorizontal size={16} />}>
-        <MenuItem icon={<Play size={14} />} disabled={disabled} onSelect={() => { void projectAction(c.name, g.project, 'start') }}>Start all</MenuItem>
-        <MenuItem icon={<Square size={14} />} disabled={disabled} onSelect={() => { void projectAction(c.name, g.project, 'stop') }}>Stop all</MenuItem>
-        <MenuItem icon={<Trash2 size={14} />} danger disabled={disabled} onSelect={() => setConfirm(true)}>Remove containers</MenuItem>
+        <MenuItem icon={<Play size={14} />} disabled={disabled} onSelect={() => { void projectAction(c.id, g.project, 'start') }}>Start all</MenuItem>
+        <MenuItem icon={<Square size={14} />} disabled={disabled} onSelect={() => { void projectAction(c.id, g.project, 'stop') }}>Stop all</MenuItem>
+        <MenuItem icon={<Trash2 size={14} />} danger disabled={disabled} onSelect={() => setConfirmId(c.id)}>Remove containers</MenuItem>
       </Menu>
-      {confirm && <ConfirmDialog
+      {confirmId && <ConfirmDialog
         title="Remove containers"
         message={`Stop and remove all containers in ${g.project}? Volumes are kept. Anonymous volumes will not be reattached automatically.`}
         confirmLabel="Remove containers"
-        onConfirm={() => projectAction(c.name, g.project, 'down', true)}
-        onClose={() => setConfirm(false)}
+        onConfirm={() => projectAction(confirmId, g.project, 'down', true)}
+        onClose={() => setConfirmId(null)}
       />}
     </>
   )

@@ -204,7 +204,7 @@ struct MenuPanel: View {
         case .refused(let version):
             let running = version.map { " (\($0))" } ?? ""
             banner(icon: "arrow.triangle.2.circlepath",
-                   text: "The daemon\(running) cannot work with this app. Restarting replaces a daemon older than this app.", tint: .blue,
+                   text: "The daemon\(running) cannot work with this app. Restarting v0.12 or earlier stops its servers. Start them again after the update.", tint: .blue,
                    button: ("Restart", { store.restartDaemon() }))
         case .newer(let running):
             // Restarting from this app would be a downgrade, which the daemon refuses.
@@ -341,7 +341,7 @@ struct MenuPanel: View {
     }
 
     private func detail(_ v: Server) -> String {
-        if let from = store.forwardedFrom(v) {
+        if let from = v.forwardedFrom {
             return "port forwarded from \(from)"
         }
         switch v.display {
@@ -372,7 +372,7 @@ struct MenuPanel: View {
                 }
                 iconButton("stop.fill", "Stop") { store.perform("stop", v.name) }
             } else if v.canStart || v.heldWhileRetrying {
-                if let holder = v.external, store.forwardedFrom(v) == nil {
+                if let holder = v.external, v.forwardedFrom == nil {
                     iconButton("arrow.right.circle", "Free port") {
                         actions.freePort(v)
                     }
@@ -418,7 +418,7 @@ struct MenuPanel: View {
         }
         // A server that would start, or that waits to retry: the daemon frees a
         // forwarded port itself; only a foreign holder needs stopping.
-        if v.canStop ? v.heldWhileRetrying : v.canStart, v.external?.known == true, store.forwardedFrom(v) == nil {
+        if v.canStop ? v.heldWhileRetrying : v.canStart, v.external?.known == true, v.forwardedFrom == nil {
             Button("Free Port...") { actions.freePort(v) }
         }
         Divider()

@@ -50,6 +50,7 @@
   border-bottom: 1px solid var(--border);
 }
 .dialog-head h2 {
+  overflow-wrap: anywhere;
   font-size: var(--fs-lg);
   font-weight: 650;
   letter-spacing: -0.01em;
