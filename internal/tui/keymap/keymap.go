@@ -71,7 +71,7 @@ type Action struct {
 	// "space", "ctrl+d", "shift+down".
 	Keys  []string
 	Scope Scope
-	// Help is the description in the help overlay and the menus; Short is
+	// Help is the description in the help overlay; Short is
 	// the footer's word ("restart").
 	Help, Short string
 	// Group is the section in the help overlay.
@@ -82,8 +82,8 @@ type Action struct {
 	// selection is used then).
 	Arg      Arg
 	Optional bool
-	// Menu puts the action in the menu of its scope (x or a right click).
-	Menu bool
+	// MenuLabel is the short label shown in the pane menu, empty for an action outside it.
+	MenuLabel string
 	// Destructive marks an action that removes something; it asks first,
 	// and the palette and menus mark it.
 	Destructive bool

@@ -239,7 +239,7 @@ func TestExecResultCarriesItsSession(t *testing.T) {
 }
 
 // TestRestartDaemonDisclosesTheServerRestart: the confirmation says the
-// servers restart, and confirming runs a command.
+// servers keep running, and confirming runs a command.
 func TestRestartDaemonDisclosesTheServerRestart(t *testing.T) {
 	env := testEnv(ui.Session{})
 	env.State, env.Connected = &api.State{}, true
@@ -249,7 +249,7 @@ func TestRestartDaemonDisclosesTheServerRestart(t *testing.T) {
 	if !ok {
 		t.Fatal("restart-daemon does not ask first")
 	}
-	if !strings.Contains(cm.Body, "servers that were running are restarted") || cm.Yes == nil {
+	if !strings.Contains(cm.Body, "Servers keep running") || cm.Yes == nil {
 		t.Errorf("confirmation = %+v", cm)
 	}
 }

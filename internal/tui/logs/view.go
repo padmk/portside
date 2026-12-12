@@ -225,23 +225,28 @@ func (p *Pane) visibleRows(env *ui.Env, h int) []string {
 	q := p.bottomPos()
 	r := p.lineRows(env, p.seqAt(q.k))
 	cut := max(0, len(r)-q.off)
-	rows, below := r[:cut], r[cut:]
-	top := q.k
-	for k := q.k - 1; k >= 0 && len(rows) < h; k-- {
-		rows = append(p.lineRows(env, p.seqAt(k)), rows...)
-		top = k
+	// Fill backwards so each row moves at most once, even in a tall pane.
+	rows := make([]string, h)
+	start := h
+	above, below := r[:cut], r[cut:]
+	for p.top = q.k; ; p.top-- {
+		n := min(start, len(above))
+		start -= n
+		copy(rows[start:], above[len(above)-n:])
+		if start == 0 || p.top == 0 {
+			break
+		}
+		above = p.lineRows(env, p.seqAt(p.top-1))
 	}
-	p.top = top
-	if len(rows) > h {
-		rows = rows[len(rows)-h:]
-	}
-	rows = append(rows, below...)
-	for j := q.k + 1; j < p.seqLen() && len(rows) < h; j++ {
-		rows = append(rows, p.lineRows(env, p.seqAt(j))...)
-	}
-	rows = rows[:min(len(rows), h)]
-	for len(rows) < h {
-		rows = append(rows, strings.Repeat(" ", p.width))
+	if start > 0 {
+		n := copy(rows, rows[start:])
+		n += copy(rows[n:], below)
+		for j := q.k + 1; n < h && j < p.seqLen(); j++ {
+			n += copy(rows[n:], p.lineRows(env, p.seqAt(j)))
+		}
+		for ; n < h; n++ {
+			rows[n] = strings.Repeat(" ", p.width)
+		}
 	}
 	return rows
 }

@@ -40,15 +40,14 @@ type tickMsg struct{ gen int }
 // by port, with a filter. The root model opens it on demand (Open) and
 // closes it (Close); while open it lists the ports every few seconds.
 type Pane struct {
-	open    bool
-	gen     int
-	list    []Listener
-	loaded  bool
-	err     string
-	cur     ui.Selection
-	scroll  ui.List
-	query   string
-	editing bool
+	open   bool
+	gen    int
+	list   []Listener
+	loaded bool
+	err    string
+	cur    ui.Selection
+	scroll ui.List
+	filter ui.Filter
 	// pending is a `:kill` argument waiting for the first list.
 	pending string
 	// focused is whether the last frame drew the pane focused: a list
@@ -71,9 +70,10 @@ func (p *Pane) Open(env *ui.Env) tea.Cmd {
 // Close stops listing them; the last list stays for the next Open.
 func (p *Pane) Close(env *ui.Env) {
 	p.open = false
+	p.pending = ""
 	p.gen++
-	if p.editing {
-		p.editing = false
+	if p.filter.Editing {
+		p.filter.Editing = false
 		env.EnterMode(ui.ModeNormal)
 	}
 }
@@ -90,19 +90,25 @@ func fetch(c *client.Client, gen int) tea.Cmd {
 
 // Title is the pane's title and count (ui.Titled).
 func (p *Pane) Title(env *ui.Env) (title, count string) {
+	return p.title(len(p.rows()))
+}
+
+func (p *Pane) title(n int) (title, count string) {
 	if !p.loaded {
 		return "Ports", ""
 	}
-	rows := p.rows()
-	if p.query != "" {
-		return "Ports", fmt.Sprintf("%d/%d", len(rows), len(p.list))
+	if p.filter.Query != "" {
+		return "Ports", fmt.Sprintf("%d/%d", n, len(p.list))
 	}
 	return "Ports", strconv.Itoa(len(p.list))
 }
 
 // rows are the listeners the filter keeps, by port, then PID.
 func (p *Pane) rows() []Listener {
-	terms := strings.Fields(strings.ToLower(p.query))
+	terms := strings.Fields(strings.ToLower(p.filter.Query))
+	if len(terms) == 0 {
+		return p.list
+	}
 	var out []Listener
 	for _, l := range p.list {
 		hay := strings.ToLower(strings.Join([]string{":" + strconv.Itoa(l.Port), l.Command, strconv.Itoa(l.PID), Describe(l), Reach(l), l.CwdDisplay}, "\x00"))
@@ -110,7 +116,6 @@ func (p *Pane) rows() []Listener {
 			out = append(out, l)
 		}
 	}
-	slices.SortStableFunc(out, byPort)
 	return out
 }
 
@@ -148,9 +153,7 @@ func (p *Pane) Listeners() []Listener {
 	if !p.open {
 		return nil
 	}
-	out := slices.Clone(p.list)
-	slices.SortStableFunc(out, byPort)
-	return out
+	return slices.Clone(p.list)
 }
 
 // Find is the listener an item names in the last list.
@@ -188,9 +191,10 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		if msg.err != nil {
-			p.err = msg.err.Error()
+			p.err = viewfmt.PlainText(msg.err.Error())
 		} else {
 			p.list, p.loaded, p.err = msg.list, true, ""
+			slices.SortStableFunc(p.list, byPort)
 			// The cursor stays on its listener, or the row that took its
 			// place when it went; the target follows while it is this
 			// pane's, or the pane is focused (the first list after :ports).
@@ -220,7 +224,7 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 			}
 		}
 	case tea.KeyPressMsg:
-		if p.editing {
+		if p.filter.Editing {
 			return p.filterKey(env, msg)
 		}
 	case tea.MouseClickMsg:
@@ -242,13 +246,6 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 // filterKey edits the filter: enter keeps it, esc clears it.
 func (p *Pane) filterKey(env *ui.Env, msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
-	case "esc":
-		p.editing, p.query = false, ""
-		env.EnterMode(ui.ModeNormal)
-	case "enter":
-		p.editing = false
-		p.query = strings.TrimSpace(p.query)
-		env.EnterMode(ui.ModeNormal)
 	case "up", "down":
 		rows := p.rows()
 		n := 1
@@ -257,9 +254,10 @@ func (p *Pane) filterKey(env *ui.Env, msg tea.KeyPressMsg) tea.Cmd {
 		}
 		p.moveTo(env, rows, p.index(rows)+n)
 	default:
-		p.query, _ = ui.EditQuery(p.query, msg)
+		p.filter.Edit(env, msg)
+		rows := p.rows()
+		p.moveTo(env, rows, p.index(rows))
 	}
-	p.moveTo(env, p.rows(), p.index(p.rows()))
 	return nil
 }
 
@@ -324,11 +322,11 @@ func (p *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 	}
 	switch a.ID {
 	case "filter":
-		p.editing = true
+		p.filter.Editing = true
 		env.EnterMode(ui.ModeFilter)
 	case "back":
-		if p.query != "" {
-			p.query = ""
+		if p.filter.Query != "" {
+			p.filter.Query = ""
 			return nil
 		}
 		return func() tea.Msg { return ui.HidePaneMsg{Scope: keymap.ScopePorts} }
@@ -347,12 +345,12 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 	s := env.Styles
 	inner := max(0, w-4)
 	p.scroll.Height = max(1, h-2)
-	if p.editing {
+	if p.filter.Editing {
 		p.scroll.Height = max(1, p.scroll.Height-1)
 	}
-	title, count := p.Title(env)
-	position := ""
 	rows := p.rows()
+	title, count := p.title(len(rows))
+	position := ""
 	fill := map[int]lipgloss.Style{}
 	var lines []string
 	switch {
@@ -360,8 +358,8 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 		lines = []string{s.Muted.Render("Listing the ports" + env.Glyphs.Ellipsis)}
 	case !p.loaded:
 		lines = []string{s.Error.Render(ansi.Truncate(p.err, inner, env.Glyphs.Ellipsis))}
-	case len(rows) == 0 && p.query != "":
-		lines = []string{s.Muted.Render("No port matches " + p.query)}
+	case len(rows) == 0 && p.filter.Query != "":
+		lines = []string{s.Muted.Render("No port matches " + p.filter.Query)}
 	case len(rows) == 0:
 		lines = []string{s.Muted.Render("Nothing is listening.")}
 	default:
@@ -388,13 +386,13 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 	if p.err != "" && p.loaded {
 		status = append(status, "refresh failed")
 	}
-	if p.editing {
+	if p.filter.Editing {
 		for len(lines) < p.scroll.Height {
 			lines = append(lines, "")
 		}
-		lines = append(lines[:p.scroll.Height], s.Accent.Render("/")+s.Text.Render(p.query)+s.Accent.Render(env.Glyphs.Caret))
-	} else if p.query != "" {
-		status = append(status, "filter: "+p.query)
+		lines = append(lines[:p.scroll.Height], p.filter.Input(env, inner))
+	} else if p.filter.Query != "" {
+		status = append(status, "filter: "+p.filter.Query)
 	}
 	if position != "" {
 		status = append(status, position)
@@ -417,7 +415,7 @@ func renderRow(env *ui.Env, s theme.Styles, l Listener, pw, w int) string {
 		roleStyle = s.Warn
 	case RoleOther:
 	}
-	reach := Reach(l)
+	reach := viewfmt.PlainText(Reach(l))
 	reachStyle := s.Muted
 	if reach != "local" {
 		reachStyle = s.Warn
@@ -425,7 +423,7 @@ func renderRow(env *ui.Env, s theme.Styles, l Listener, pw, w int) string {
 	port := s.Port.Render(fmt.Sprintf("%-*s", pw, ":"+strconv.Itoa(l.Port))) + s.Surface.Render(" ")
 	cmd := viewfmt.PlainText(l.Command)
 	pid := strconv.Itoa(l.PID)
-	role := roleStyle.Render(Describe(l))
+	role := roleStyle.Render(viewfmt.PlainText(Describe(l)))
 	sp := s.Surface.Render(" ")
 	for _, v := range []struct {
 		pid, reach bool

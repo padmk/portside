@@ -1,11 +1,12 @@
 package tui
 
 import (
-	tea "charm.land/bubbletea/v2"
-
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/docker"
@@ -13,6 +14,7 @@ import (
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/overlay"
 	"github.com/padmk/portside/internal/tui/ports"
+	"github.com/padmk/portside/internal/tui/tuitest"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -67,9 +69,26 @@ func TestContainerActionsRunOnTheCursorAndAskBeforeDown(t *testing.T) {
 	m := testModel(t)
 	withContainers(m)
 	press(m, "2", "j")
+	requests := make(chan string, 4)
+	m.env.Client = tuitest.Daemon(t, func(r *http.Request) (int, any) {
+		if r.Method == http.MethodPost {
+			requests <- r.URL.Path
+		}
+		return http.StatusBadRequest, map[string]string{"error": "refused"}
+	}, nil)
+	check := func(want string) {
+		t.Helper()
+		select {
+		case got := <-requests:
+			if got != want {
+				t.Errorf("request %s, want %s", got, want)
+			}
+		default:
+			t.Errorf("missing request %s", want)
+		}
+	}
 	press(m, "S")
-	// The client reaches no daemon, so the request fails at once and says
-	// what it ran on.
+	check("/api/containers/id-cache/start")
 	if m.notice == nil || !strings.HasPrefix(m.notice.Text, "start shop-cache-1: ") {
 		t.Errorf("S on the exited cache: notice %+v", m.notice)
 	}
@@ -84,6 +103,28 @@ func TestContainerActionsRunOnTheCursorAndAskBeforeDown(t *testing.T) {
 	press(m, "n")
 	if _, busy := m.ops[ui.ProjectItem("shop")]; busy {
 		t.Error("a cancelled down started")
+	}
+
+	// A rename keeps the confirmed container's ID. A replacement with
+	// the same name must not inherit the previous confirmation.
+	press(m, "d")
+	m.env.State.Docker.Containers[1].Name = "renamed"
+	press(m, "y")
+	check("/api/containers/id-cache/project/down")
+	drive(m, m.act("down-project", ui.ProjectItem("shop")))
+	if m.confirm == nil {
+		t.Fatal("missing confirmation for the project")
+	}
+	for i := range m.env.State.Docker.Containers {
+		m.env.State.Docker.Containers[i].ID += "-new"
+	}
+	before := m.opSeq
+	press(m, "y")
+	if len(requests) != 0 || m.opSeq != before || m.notice == nil || !strings.Contains(m.notice.Text, "changed") {
+		t.Errorf("down after replacement: operations %d, notice %+v", m.opSeq, m.notice)
+	}
+	if why := m.off("stop", ui.ContainerItem("id-db", "shop-db-1")); why == "" {
+		t.Error("an action on a stale row followed the name to a different container")
 	}
 }
 
@@ -358,7 +399,7 @@ func TestMenuKeepsItsPaneWhenTheContainersPaneGoes(t *testing.T) {
 }
 
 // Free port ends another process, so it asks first, naming the process,
-// its PID, the port and that the server does not start by itself, with
+// its PID, the port and that a pending retry may start the server, with
 // Cancel as the default;
 // once confirmed it asks the daemon to stop the process the dialog named
 // (pid and start time), which the daemon checks again, also when another
@@ -397,7 +438,7 @@ func TestFreePortAsksAndNamesTheHolder(t *testing.T) {
 	if m.confirm == nil {
 		t.Fatal("free-port ran without asking")
 	}
-	for _, want := range []string{"python3 (pid 4242)", "port 3000", "SIGTERM", "blog does not start by itself"} {
+	for _, want := range []string{"python3 (pid 4242)", "port 3000", "SIGTERM", "no start request", "automatic retry may start blog"} {
 		if !strings.Contains(m.confirm.Title+" "+m.confirm.Body, want) {
 			t.Errorf("the dialog %q / %q does not say %q", m.confirm.Title, m.confirm.Body, want)
 		}

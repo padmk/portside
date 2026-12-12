@@ -10,24 +10,24 @@ import (
 	"github.com/padmk/portside/internal/viewfmt"
 )
 
-// field is one labeled value of the Details or Env tab. Values come from
+// Fact is one labeled value of the Details or Env tab. Values come from
 // the daemon and are made terminal-safe when laid out; a value over
 // several lines, or wider than the tab, wraps with the label on its first
 // row only.
-type field struct {
-	label string
-	value string
-	style lipgloss.Style
+type Fact struct {
+	Label string
+	Value string
+	Style lipgloss.Style
 	// link makes the value an OSC 8 hyperlink to this address.
 	link string
-	// copy is what the copy action takes from the field, untouched; empty
+	// Copy is what the copy action takes from the field, untouched; empty
 	// for a field without a value worth copying.
-	copy string
+	Copy string
 	// secret hides copy in the notice that confirms a copy.
 	secret bool
-	// info marks a note between the values (the Env tab's source line):
+	// Note marks a note between the values (the Env tab's source line):
 	// the cursor skips it.
-	info bool
+	Note bool
 	// gap puts a blank row before the field, between groups of fields.
 	gap bool
 }
@@ -36,7 +36,7 @@ type field struct {
 // with the ellipsis when there is more, which the copy action still takes.
 const maxValueRows = 8
 
-// layout is how fields are drawn: the label column's width and whether
+// layout is how fields are drawn: the label column's maximum width and whether
 // labels align right (Details) or left (Env's names), and what separates
 // a label from its value.
 type layout struct {
@@ -45,68 +45,74 @@ type layout struct {
 	sep    string
 }
 
-// line is one rendered row and the field it belongs to (-1 for a gap).
+// line is one wrapped value row, or a gap when field is -1.
 type line struct {
 	field int
-	text  string
+	first bool
+	value string
 }
 
-// lines lays fields out in w cells: a cursor column, the label column,
-// the separator and the value, wrapped. Selected is the field under the
-// cursor, or -1 for none.
-func (l layout) lines(env *ui.Env, fields []field, selected, w int) []line {
-	s, g := env.Styles, env.Glyphs
+// lines computes wrapping and the label width before the cursor and
+// scroll position are known. Only the visible rows need painting.
+func (l layout) lines(env *ui.Env, fields []Fact, w int) ([]line, int) {
 	labelW := 0
 	for _, f := range fields {
-		if !f.info {
-			labelW = max(labelW, ansi.StringWidth(viewfmt.PlainText(f.label)))
+		if !f.Note {
+			labelW = max(labelW, ansi.StringWidth(viewfmt.PlainText(f.Label)))
 		}
 	}
 	labelW = min(labelW, l.labelW, max(0, w/3))
 	valueW := max(1, w-1-labelW-ansi.StringWidth(l.sep))
-	var out []line
-	for i, f := range fields {
+	out := make([]line, 0, len(fields))
+	for i := range fields {
+		f := &fields[i]
 		if f.gap && len(out) > 0 {
-			out = append(out, line{field: -1, text: s.Row("", w)})
+			out = append(out, line{field: -1})
 		}
-		sel := i == selected
-		var values []string
-		if f.info {
-			// Notes span the whole width, without a label.
-			values = wrap(f.value, max(1, w-1), g.Ellipsis)
-		} else {
-			values = wrap(f.value, valueW, g.Ellipsis)
+		width := valueW
+		if f.Note {
+			width = max(1, w-1)
 		}
-		for row, value := range values {
-			var segs []seg
-			cursor := " "
-			if sel {
-				cursor = g.Cursor
-			}
-			segs = append(segs, seg{text: cursor, style: s.Accent})
-			if !f.info {
-				label := ""
-				if row == 0 {
-					label = ansi.Truncate(viewfmt.PlainText(f.label), labelW, g.Ellipsis)
-				}
-				pad := strings.Repeat(" ", max(0, labelW-ansi.StringWidth(label)))
-				if l.right {
-					label = pad + label
-				} else {
-					label += pad
-				}
-				sep := l.sep
-				if row > 0 {
-					sep = strings.Repeat(" ", ansi.StringWidth(sep))
-				}
-				segs = append(segs, seg{text: label, style: s.Text2}, seg{text: sep, style: s.Muted})
-			}
-			// A link spans each row's part of the address.
-			segs = append(segs, seg{value, f.style, f.link})
-			out = append(out, line{field: i, text: paint(env, segs, w, sel)})
+		for row, value := range wrap(f.Value, width, env.Glyphs.Ellipsis) {
+			out = append(out, line{field: i, first: row == 0, value: value})
 		}
 	}
-	return out
+	return out, labelW
+}
+
+func (l layout) draw(env *ui.Env, ln line, fields []Fact, selected, labelW, w int) string {
+	s, g := env.Styles, env.Glyphs
+	if ln.field < 0 {
+		return s.Row("", w)
+	}
+	f := &fields[ln.field]
+	sel := ln.field == selected
+	segs := make([]seg, 0, 4)
+	cursor := " "
+	if sel {
+		cursor = g.Cursor
+	}
+	segs = append(segs, seg{text: cursor, style: s.Accent})
+	if !f.Note {
+		label := ""
+		if ln.first {
+			label = ansi.Truncate(viewfmt.PlainText(f.Label), labelW, g.Ellipsis)
+		}
+		pad := strings.Repeat(" ", max(0, labelW-ansi.StringWidth(label)))
+		if l.right {
+			label = pad + label
+		} else {
+			label += pad
+		}
+		sep := l.sep
+		if !ln.first {
+			sep = strings.Repeat(" ", ansi.StringWidth(sep))
+		}
+		segs = append(segs, seg{text: label, style: s.Text2}, seg{text: sep, style: s.Muted})
+	}
+	// A link spans each row's part of the address.
+	segs = append(segs, seg{ln.value, f.Style, f.link})
+	return paint(env, segs, w, sel)
 }
 
 // wrap makes text terminal-safe and wraps it to w cells, breaking at

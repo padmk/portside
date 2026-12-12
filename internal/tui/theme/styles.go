@@ -1,6 +1,10 @@
 package theme
 
-import "charm.land/lipgloss/v2"
+import (
+	"charm.land/lipgloss/v2"
+
+	"github.com/padmk/portside/internal/api"
+)
 
 // Styles are the lipgloss styles every part of the UI draws with, built
 // from one palette; nothing outside this package picks a color.
@@ -34,7 +38,6 @@ type Styles struct {
 	// family's selected row.
 	idleWord lipgloss.Style
 
-	Pane, PaneFocused   lipgloss.Style // rounded borders, Border or Accent colored
 	Frame, FrameFocused lipgloss.Style // the border characters a pane draws itself, on Surface
 	Title, TitleFocused lipgloss.Style // pane titles in the top border
 	Selected            lipgloss.Style // the selected row's background, Selected; reverse when Mono
@@ -44,7 +47,7 @@ type Styles struct {
 	// bold in the Terminal family and when Mono, like TabActive.
 	Mode         lipgloss.Style
 	Key, KeyHelp lipgloss.Style // a key hint and its description (Text2)
-	Overlay      lipgloss.Style // dialogs and menus on Raised, Accent border
+
 	// OverlaySelected is the highlighted row of a list inside an overlay,
 	// whose own background is Raised: AccentFg on Accent; reverse and
 	// bold in the Terminal family and when Mono.
@@ -58,7 +61,7 @@ type stateStyles struct{ running, starting, crashed, external, stopped lipgloss.
 
 // State returns the style for a display state's glyph (and a graphic
 // such as the CPU sparkline), which keeps its color on every row.
-func (s Styles) State(d string) lipgloss.Style {
+func (s Styles) State(d api.Display) lipgloss.Style {
 	g := s.glyphs
 	st, _ := pick(d, g.running, g.starting, g.crashed, g.external, g.stopped)
 	return st
@@ -68,7 +71,7 @@ func (s Styles) State(d string) lipgloss.Style {
 // for a state that is active or failing, Text2 for an inactive one
 // (stopped, exited, done), whose word must read while its glyph stays
 // quiet (Text on the Terminal family's selected row).
-func (s Styles) StateWord(d string) lipgloss.Style {
+func (s Styles) StateWord(d api.Display) lipgloss.Style {
 	if st, active := pick(d, s.Running, s.Starting, s.Crashed, s.External, s.Stopped); active {
 		return st
 	}
@@ -77,16 +80,18 @@ func (s Styles) StateWord(d string) lipgloss.Style {
 
 // pick is the style of display state d among the five, and whether d is
 // active or failing.
-func pick(d string, running, starting, crashed, external, stopped lipgloss.Style) (lipgloss.Style, bool) {
+func pick(d api.Display, running, starting, crashed, external, stopped lipgloss.Style) (lipgloss.Style, bool) {
 	switch d {
-	case "running":
+	case api.Display(api.Running):
 		return running, true
-	case "starting", "stopping", "unready":
+	case api.Display(api.Starting), api.Display(api.Stopping), api.DisplayUnready:
 		return starting, true
-	case "crashed", "blocked":
+	case api.Display(api.Crashed), api.Display(api.Blocked):
 		return crashed, true
-	case "external":
+	case api.DisplayExternal:
 		return external, true
+	case api.DisplayDone:
+		// Completed tasks use the inactive style below.
 	}
 	return stopped, false
 }

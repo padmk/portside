@@ -382,7 +382,7 @@ func (c *computers) lines(env *ui.Env, inner int, now time.Time) (lines []string
 	}
 	here := s.Text.Render("this computer")
 	if self != "" {
-		here = s.Text.Render(plain(self))
+		here = s.Text.Render(viewfmt.PlainText(self))
 	}
 	if !env.Session.Remote() {
 		here += s.Muted.Render(" · this session")
@@ -394,12 +394,12 @@ func (c *computers) lines(env *ui.Env, inner int, now time.Time) (lines []string
 		sh := c.ov.Share
 		switch {
 		case sh.Enabled && sh.Active && sh.URL != "":
-			add("    " + s.Running.Render("Sharing on") + s.Muted.Render(" · reachable at "+plain(sh.URL)))
+			add("    " + s.Running.Render("Sharing on") + s.Muted.Render(" · reachable at "+viewfmt.PlainText(sh.URL)))
 			toggle("s")
 		case sh.Enabled:
 			text := "Sharing on · not reachable on the tailnet yet"
 			if sh.Error != "" {
-				text = "Sharing on · " + plain(sh.Error)
+				text = "Sharing on · " + viewfmt.PlainText(sh.Error)
 			}
 			add("    " + s.Warn.Render(text))
 			toggle("s")
@@ -413,12 +413,12 @@ func (c *computers) lines(env *ui.Env, inner int, now time.Time) (lines []string
 			if left > 0 {
 				text = s.Muted.Render("expires in " + left.String() + "; enter it on the other computer, under Computers")
 			}
-			add("    " + s.Text.Render("Pairing code ") + s.AccentBold.Render(plain(c.code.Code)) + s.Muted.Render(" · ") + text)
+			add("    " + s.Text.Render("Pairing code ") + s.AccentBold.Render(viewfmt.PlainText(c.code.Code)) + s.Muted.Render(" · ") + text)
 		}
 		if devs := sh.Devices; len(devs) > 0 {
 			var parts []string
 			for _, d := range devs {
-				p := plain(d.Name)
+				p := viewfmt.PlainText(d.Name)
 				if d.Connected {
 					p += " (connected now)"
 				}
@@ -436,7 +436,7 @@ func (c *computers) lines(env *ui.Env, inner int, now time.Time) (lines []string
 	case c.disc != nil && !c.disc.Tailnet.Available:
 		why := "Tailscale is not running or not installed on this computer."
 		if c.disc.Tailnet.Error != "" {
-			why = plain(c.disc.Tailnet.Error)
+			why = viewfmt.PlainText(c.disc.Tailnet.Error)
 		}
 		add("  " + s.Warn.Render(why))
 		add("  " + s.Muted.Render("Computers connect over Tailscale; see docs/other-computers.md."))
@@ -447,12 +447,12 @@ func (c *computers) lines(env *ui.Env, inner int, now time.Time) (lines []string
 	if c.disc != nil {
 		nameW := 0
 		for _, p := range c.disc.Peers {
-			nameW = max(nameW, ansi.StringWidth(plain(p.Name)))
+			nameW = max(nameW, ansi.StringWidth(viewfmt.PlainText(p.Name)))
 		}
 		nameW = min(nameW, max(8, inner/3))
 		for _, p := range c.disc.Peers {
-			on := env.Session.Remote() && connIs(p.Name, p.Label, p.DNSName, env.Session.Computer)
-			addRow(mark(on) + s.Text.Render(pad(plain(p.Name), nameW, g.Ellipsis)) + s.Surface.Render("  ") + s.Muted.Render(c.peerState(p)))
+			on := env.Session.Remote() && clientConn(&remote.Info{Peer: p.Node}).Is(env.Session.Computer)
+			addRow(mark(on) + s.Text.Render(pad(viewfmt.PlainText(p.Name), nameW, g.Ellipsis)) + s.Surface.Render("  ") + s.Muted.Render(c.peerState(p)))
 		}
 		if c.scanning {
 			add("  " + s.Muted.Render("Scanning again"+g.Ellipsis))
@@ -461,16 +461,16 @@ func (c *computers) lines(env *ui.Env, inner int, now time.Time) (lines []string
 
 	if cn := c.conn(); cn != nil {
 		add("")
-		title := "Connected to " + plain(cn.Peer.Name)
+		title := "Connected to " + viewfmt.PlainText(cn.Peer.Name)
 		switch cn.Status {
 		case remote.Connecting:
-			title = "Connecting to " + plain(cn.Peer.Name) + g.Ellipsis
+			title = "Connecting to " + viewfmt.PlainText(cn.Peer.Name) + g.Ellipsis
 		case remote.Reconnecting:
-			title = "Reconnecting to " + plain(cn.Peer.Name) + g.Ellipsis
+			title = "Reconnecting to " + viewfmt.PlainText(cn.Peer.Name) + g.Ellipsis
 		}
 		section(title)
 		if cn.Error != "" {
-			add("  " + s.Error.Render(plain(cn.Error)))
+			add("  " + s.Error.Render(viewfmt.PlainText(cn.Error)))
 		}
 		if len(cn.Mirrors) == 0 {
 			add("  " + s.Muted.Render("No ports to forward"))
@@ -480,7 +480,7 @@ func (c *computers) lines(env *ui.Env, inner int, now time.Time) (lines []string
 			if what == "" {
 				what = m.Container
 			}
-			head := "  " + s.Port.Render(pad(strconv.Itoa(m.Port), 6, "")) + s.Text.Render(pad(plain(what), 16, g.Ellipsis)) + s.Surface.Render(" ")
+			head := "  " + s.Port.Render(pad(strconv.Itoa(m.Port), 6, "")) + s.Text.Render(pad(viewfmt.PlainText(what), 16, g.Ellipsis)) + s.Surface.Render(" ")
 			state := mirrorState(s.Muted, m)
 			addRow(head + state)
 			// The forwarding state turns it on or off.
@@ -490,15 +490,15 @@ func (c *computers) lines(env *ui.Env, inner int, now time.Time) (lines []string
 	}
 	if c.err != "" {
 		add("")
-		add(s.Error.Render(plain(c.err)))
+		add(s.Error.Render(viewfmt.PlainText(c.err)))
 	}
 	if c.busy != "" {
-		add(s.Muted.Render(plain(c.busy) + g.Ellipsis))
+		add(s.Muted.Render(viewfmt.PlainText(c.busy) + g.Ellipsis))
 	}
 	if c.pair != nil {
 		add("")
-		add(s.Text.Render(plain(c.pair.label)+": ") + s.AccentBold.Render(c.pair.masked(g.ID == "ascii")) + s.Accent.Render(g.Cursor))
-		add(s.Muted.Render("Get a code on " + plain(c.pairPeer.Name) + ": open Computers there, or run `" + app.ID + " share code`."))
+		add(s.Text.Render(viewfmt.PlainText(c.pair.label)+": ") + s.AccentBold.Render(c.pair.masked(g.ID == "ascii")) + s.Accent.Render(g.Cursor))
+		add(s.Muted.Render("Get a code on " + viewfmt.PlainText(c.pairPeer.Name) + ": open Computers there, or run `" + app.ID + " share code`."))
 	}
 	add("")
 	lines = append(lines, actionLines(env.Styles, g, cl, inner, c.hints(env))...)
@@ -517,7 +517,7 @@ func (c *computers) peerState(p remote.Peer) string {
 		parts = append(parts, "connected")
 	}
 	if p.Version != "" {
-		parts = append(parts, versionLabel(p.Version))
+		parts = append(parts, ui.VersionLabel(p.Version))
 	}
 	if p.Servers != nil {
 		if p.Servers.Total == 0 {
@@ -586,19 +586,10 @@ func (c *computers) hints(env *ui.Env) [][2]string {
 	return append(out, [2]string{"R", "scan"}, [2]string{"esc", "close"})
 }
 
-func plain(s string) string { return viewfmt.PlainText(s) }
-
 // pad cuts s to w cells with ell or pads it with spaces.
 func pad(s string, w int, ell string) string {
 	if ansi.StringWidth(s) > w {
 		s = ansi.Truncate(s, w, ell)
 	}
 	return s + strings.Repeat(" ", max(0, w-ansi.StringWidth(s)))
-}
-
-func versionLabel(v string) string {
-	if v != "" && v[0] >= '0' && v[0] <= '9' {
-		return "v" + v
-	}
-	return v
 }

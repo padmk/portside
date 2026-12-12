@@ -2,7 +2,7 @@
 // the processes listening on TCP ports as the daemon reports them
 // (GET /api/listeners), what each is in the daemon's terms, and freeing a
 // port through the daemon's kill action, also the port of a server it
-// blocks, which then starts only with its own Start.
+// blocks. Freeing a port sends no start request.
 package ports
 
 import (
@@ -87,7 +87,7 @@ func Reach(l Listener) string {
 		case "*", "0.0.0.0", "[::]", "::":
 			return "all interfaces"
 		}
-		if !loopback(a) {
+		if a != "localhost" && ports.Classify([]string{a}, nil) != ports.Loopback {
 			local = false
 		}
 	}
@@ -96,13 +96,6 @@ func Reach(l Listener) string {
 	}
 	return strings.Join(l.Addresses, " ")
 }
-
-func loopback(a string) bool {
-	a = strings.Trim(a, "[]")
-	return a == "::1" || a == "localhost" || strings.HasPrefix(a, "127.")
-}
-
-// findServer finds a server by name in the snapshot.
 
 // URL is the port's address as it opens from here: on this computer
 // http://127.0.0.1:<port>; on another computer its forwarded port, or the
@@ -189,13 +182,13 @@ func ConfirmKill(l Listener, yes tea.Cmd) tea.Cmd {
 
 // ConfirmFreePort asks before the daemon stops holder, the process on the
 // port server is configured for, naming the process, its PID and the port,
-// and saying that server does not start by itself; yes runs it. Cancel is
+// and explaining automatic retries. Cancel is
 // the dialog's default.
 func ConfirmFreePort(server string, holder ports.Listener, yes tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
 		return ui.ConfirmMsg{
 			Title: fmt.Sprintf("Free port %d for %s?", holder.Port, server),
-			Body: fmt.Sprintf("%s (pid %d) holds port %d, which %s is configured for. It is sent SIGTERM; unsaved work in that process is lost. %s does not start by itself.",
+			Body: fmt.Sprintf("%s (pid %d) holds port %d, which %s is configured for. SIGTERM may discard unsaved work. This sends no start request. A pending automatic retry may start %s.",
 				holder.Command, holder.PID, holder.Port, server, server),
 			Confirm: "Free port",
 			Yes:     yes,
@@ -203,13 +196,13 @@ func ConfirmFreePort(server string, holder ports.Listener, yes tea.Cmd) tea.Cmd 
 	}
 }
 
-// ConfirmForceKill asks before the daemon sends SIGKILL to holder, which
-// outlasted SIGTERM; yes runs it.
+// ConfirmForceKill names the current holder, which may have changed
+// since the previous request, before sending SIGKILL.
 func ConfirmForceKill(holder ports.Listener, yes tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
 		return ui.ConfirmMsg{
 			Title:   fmt.Sprintf("Port %d is still busy", holder.Port),
-			Body:    fmt.Sprintf("%s (pid %d) did not end after SIGTERM. Force kill sends SIGKILL, which it cannot handle; unsaved work in it is lost.", holder.Command, holder.PID),
+			Body:    fmt.Sprintf("%s (pid %d) now holds this port. Force kill sends SIGKILL. Unsaved work in that process is lost.", holder.Command, holder.PID),
 			Confirm: "Force kill",
 			Yes:     yes,
 		}
@@ -224,7 +217,7 @@ type FreeMsg struct {
 }
 
 // FreeDoneMsg is the end of a kill action: Done for the operation, and
-// Busy, the process on the port, when it outlasted SIGTERM.
+// Busy, the current holder when the port is still busy.
 type FreeDoneMsg struct {
 	Done ui.OpDoneMsg
 	Busy *ports.Listener
@@ -244,11 +237,15 @@ func Free(c *client.Client, op int, items []ui.Selection, msg FreeMsg) tea.Cmd {
 		}
 		body := api.KillRequest{Port: h.Port, PID: h.PID, Start: h.Start, Force: msg.Force}
 		// The daemon waits up to 5 seconds for the port.
-		err := act.Request(c, http.MethodPost, "/api/listeners/kill", body, nil)
+		var reply api.KillReply
+		err := act.Request(c, http.MethodPost, "/api/listeners/kill", body, &reply)
+		if err == nil && (reply.Code != api.KillFree || reply.Error != "") {
+			err = fmt.Errorf("the daemon did not confirm that port %d is free", h.Port)
+		}
 		done := FreeDoneMsg{Done: ui.OpDoneMsg{ID: op, Label: label, Items: items, Err: err}, Free: msg}
-		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == string(api.KillBusy) {
-			var reply api.KillReply
-			if json.Unmarshal(apiErr.Body, &reply) == nil && reply.Holder != nil && reply.Holder.Start != "" {
+		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Status == http.StatusConflict && apiErr.Code == string(api.KillBusy) {
+			if json.Unmarshal(apiErr.Body, &reply) == nil && reply.Holder != nil &&
+				reply.Holder.Port == h.Port && reply.Holder.PID > 0 && reply.Holder.Start != "" {
 				done.Busy = reply.Holder
 			}
 		}

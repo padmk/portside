@@ -88,9 +88,6 @@ func New() *Pane {
 
 func (p *Pane) Scope() keymap.Scope { return keymap.ScopeLogs }
 
-// Server is the server shown, empty for none.
-func (p *Pane) Server() string { return p.server }
-
 // Close ends the stream.
 func (p *Pane) Close() {
 	if p.feed != nil {

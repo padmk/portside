@@ -15,6 +15,7 @@ import (
 	"github.com/padmk/portside/internal/tui/overlay"
 	"github.com/padmk/portside/internal/tui/theme"
 	"github.com/padmk/portside/internal/tui/ui"
+	"github.com/padmk/portside/internal/viewfmt"
 )
 
 // overlays is what the root model draws over the panes and the bars, and
@@ -173,32 +174,6 @@ func (m *model) fitMenu(menu *overlay.Menu) {
 	menu.MaxHeight = max(5, m.height-m.bodyTop()-1)
 }
 
-// menuLabels are the pane menus' short labels for the actions' longer
-// help texts; the help and the palette keep the long ones.
-var menuLabels = map[string]string{
-	"Attach to its terminal":                             "Attach",
-	"Edit its config entry":                              "Edit config entry",
-	"Shell in its folder":                                "Shell in folder",
-	"Open folder in editor":                              "Open in editor",
-	"Open a terminal app there":                          "Open in terminal app",
-	"Disable (skipped by --all and restore)":             "Disable",
-	"Clear the daemon's scrollback":                      "Clear scrollback",
-	"Shell in the container":                             "Shell",
-	"Open the first published port in the browser":       "Open in browser",
-	"Copy the first published port's address":            "Copy address",
-	"Recreate the service":                               "Recreate",
-	"Rebuild the image and recreate":                     "Rebuild and recreate",
-	"Pull the image and recreate":                        "Pull and recreate",
-	"Start the project's containers":                     "Start project",
-	"Stop the project's containers":                      "Stop project",
-	"Remove the project's containers (volumes are kept)": "Remove project",
-	"Dismiss the finished compose job":                   "Dismiss job",
-	"Kill the process":                                   "Kill process",
-	"Copy the address":                                   "Copy address",
-	"Only matching lines":                                "Only matching",
-	"Follow new output":                                  "Follow",
-}
-
 // bulkAction reports whether a menu item of target t acts on the
 // target's group (a server's) or project (a container's) rather than on
 // the target itself.
@@ -227,13 +202,13 @@ func (m *model) menuSection(t ui.Selection, id string) string {
 		if v.Group == "" {
 			return "Group other"
 		}
-		return "Group " + plainText(v.Group)
+		return "Group " + viewfmt.PlainText(v.Group)
 	case ui.SelectContainer:
 		if !bulk {
 			return "Container"
 		}
 		if c, ok := containers.Find(m.env.State, t); ok && c.Project != "" {
-			return "Project " + plainText(c.Project)
+			return "Project " + viewfmt.PlainText(c.Project)
 		}
 		return "Project"
 	default:
@@ -241,7 +216,7 @@ func (m *model) menuSection(t ui.Selection, id string) string {
 	return ""
 }
 
-// finishMenu gives a pane menu its short labels and sections, the target's
+// finishMenu gives a pane menu its sections, the target's
 // own actions before its group's or project's, and the last entry, which
 // opens the palette with every action.
 func (m *model) finishMenu(menu overlay.Menu, t ui.Selection) overlay.Menu {
@@ -250,9 +225,6 @@ func (m *model) finishMenu(menu overlay.Menu, t ui.Selection) overlay.Menu {
 	}
 	for i := range menu.Items {
 		it := &menu.Items[i]
-		if l, ok := menuLabels[it.Label]; ok {
-			it.Label = l
-		}
 		it.Section = m.menuSection(t, it.ActionID)
 	}
 	slices.SortStableFunc(menu.Items, func(a, b overlay.MenuItem) int {
@@ -283,9 +255,7 @@ func (m *model) paneActions(pane int) (overlay.Menu, ui.Selection) {
 	switch scope := m.panes()[pane].Scope(); scope {
 	case keymap.ScopeServers:
 		t := m.cursorTarget()
-		menu := m.serverMenu(t)
-		menu.Items = slices.DeleteFunc(menu.Items, func(it overlay.MenuItem) bool { return it.ActionID == "new" })
-		return menu, t
+		return m.serverMenu(t), t
 	case keymap.ScopeDetail:
 		if m.env.Selected.Kind == ui.SelectContainer {
 			return m.shownItemMenu(), m.env.Selected
@@ -495,7 +465,7 @@ func (m *model) messagesView() string {
 	s := overlay.Styles(m.env.Styles)
 	widest := 0
 	for _, e := range m.history {
-		widest = max(widest, len("15:04:05  ")+ansi.StringWidth(plainText(e.Text)))
+		widest = max(widest, len("15:04:05  ")+ansi.StringWidth(viewfmt.PlainText(e.Text)))
 	}
 	inner := max(min(100, m.width)-4, 1)
 	inner = min(inner, max(widest, 36))
@@ -512,7 +482,7 @@ func (m *model) messagesView() string {
 	var lines []string
 	for i := l.offset; i < min(len(m.history), l.offset+rows); i++ {
 		e := m.history[i]
-		line := s.Muted.Render(e.At.Format("15:04:05")) + s.Surface.Render("  ") + levelStyle(s, e.Level).Render(plainText(e.Text))
+		line := s.Muted.Render(e.At.Format("15:04:05")) + s.Surface.Render("  ") + levelStyle(s, e.Level).Render(viewfmt.PlainText(e.Text))
 		if i == l.cursor {
 			line = overlay.Highlight(s, line, inner)
 		}
@@ -526,7 +496,7 @@ func (m *model) messagesView() string {
 		pairs = append(pairs, [2]string{"j/k", "move"})
 	}
 	if it, ok := m.messageTarget(); ok {
-		pairs = append(pairs, [2]string{overlay.KeyLabel("enter", m.ascii()), "select " + plainText(it.Name)})
+		pairs = append(pairs, [2]string{overlay.KeyLabel("enter", m.ascii()), "select " + viewfmt.PlainText(it.Name)})
 	}
 	pairs = append(pairs, [2]string{"esc", "close"})
 	lines = append(lines, "", overlay.HintFit(m.env.Styles, m.env.Glyphs, inner, pairs...))
@@ -600,7 +570,7 @@ func (m *model) logsMenu() overlay.Menu {
 			}
 		case "attach":
 			if sel.Kind == ui.SelectContainer {
-				it.Label = "Shell in the container"
+				it.Label = "Shell"
 			}
 			it.Off = m.logsOff(it.ActionID)
 		case "clear-logs":

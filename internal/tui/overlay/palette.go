@@ -5,7 +5,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -73,13 +72,7 @@ func (p *Palette) Backspace() {
 
 // DeleteWord deletes the query's last word.
 func (p *Palette) DeleteWord() {
-	i := len(p.query)
-	for i > 0 && unicode.IsSpace(p.query[i-1]) {
-		i--
-	}
-	for i > 0 && !unicode.IsSpace(p.query[i-1]) {
-		i--
-	}
+	i := ui.WordStart(p.query)
 	p.query = p.query[:i]
 	p.filter()
 }

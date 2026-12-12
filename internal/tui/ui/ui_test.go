@@ -8,10 +8,22 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/padmk/portside/internal/tui/theme"
 )
+
+func TestEditQueryDeletesAWordAfterUnicodeWhitespace(t *testing.T) {
+	key := tea.KeyPressMsg{Code: 'w', Mod: tea.ModCtrl}
+	for _, sep := range []string{" ", "\u00a0", "\u3000"} {
+		want := "źródło" + sep
+		f := Filter{Query: want + "test  "}
+		if !f.Edit(&Env{}, key) || f.Query != want {
+			t.Errorf("ctrl+w left %q, want %q", f.Query, want)
+		}
+	}
+}
 
 // TestProcessEndsWithTheProgram: a child run while the UI is suspended
 // is ended when the program's context ends, and Run says why.

@@ -107,7 +107,7 @@ func TestDetailsCursorCopiesValue(t *testing.T) {
 	p := newTestPane(t, env)
 	p.tab = tabDetails
 	p.View(env, 60, 20, true)
-	for p.lists[tabDetails].fields[p.lists[tabDetails].cursor].label != "Command" {
+	for p.lists[tabDetails].fields[p.lists[tabDetails].cursor].Label != "Command" {
 		before := p.lists[tabDetails].cursor
 		p.Do(env, keymap.Action{ID: "down"})
 		if p.lists[tabDetails].cursor == before {

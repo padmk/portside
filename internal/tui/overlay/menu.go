@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -139,12 +140,12 @@ func (m *Menu) follow() {
 	m.offset = start
 }
 
-// MenuFor returns the menu of the scope's actions marked Menu, each with
+// MenuFor returns the menu of the scope's actions with a MenuLabel, each with
 // its first key, or its command when it has none.
 func MenuFor(r *keymap.Registry, scope keymap.Scope, ascii bool) Menu {
 	var m Menu
 	for _, a := range r.InScope(scope) {
-		if !a.Menu {
+		if a.MenuLabel == "" {
 			continue
 		}
 		m.Items = append(m.Items, ItemFor(a, ascii))
@@ -158,7 +159,7 @@ func ItemFor(a keymap.Action, ascii bool) MenuItem {
 	if len(a.Keys) > 0 {
 		key = KeyLabel(a.Keys[0], ascii)
 	}
-	return MenuItem{ActionID: a.ID, Label: a.Help, Key: key, Destructive: a.Destructive}
+	return MenuItem{ActionID: a.ID, Label: cmp.Or(a.MenuLabel, a.Help), Key: key, Destructive: a.Destructive}
 }
 
 // Down moves the cursor down, wrapping around.

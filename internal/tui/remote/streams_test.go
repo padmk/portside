@@ -4,11 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,10 +15,9 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/padmk/portside/internal/api"
-	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/tui/live"
+	"github.com/padmk/portside/internal/tui/tuitest"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -54,39 +49,11 @@ func eventsDaemon(t *testing.T, snapshots int, size int) (c *client.Client, writ
 // /api/events connection with events.
 func fakeDaemon(t *testing.T, events func(r *http.Request, ws *websocket.Conn)) *client.Client {
 	t.Helper()
-	state := t.TempDir()
-	t.Setenv(app.Env("STATE_DIR"), state)
-	token := signing.RandomHex(32)
-	if err := os.WriteFile(filepath.Join(state, "auth-token"), []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	epoch := signing.NewEpoch()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/health":
-			body, _ := json.Marshal(api.Daemon{App: app.ID, Version: "test", PID: 1})
-			signing.ProveReply(w.Header(), r.Header, token, epoch, http.StatusOK, body)
-			_, _ = w.Write(body)
-		case "/api/events":
-			h := http.Header{}
-			signing.Prove(h, r.Header, token, epoch)
-			for k, v := range h {
-				w.Header()[k] = v
-			}
-			ws, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				return
-			}
-			defer ws.CloseNow()
+	return tuitest.Daemon(t, nil, func(r *http.Request, ws *websocket.Conn) {
+		if r.URL.Path == "/api/events" {
 			events(r, ws)
-		default:
-			http.NotFound(w, r)
 		}
-	}))
-	t.Cleanup(srv.Close)
-	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	n, _ := strconv.Atoi(port)
-	return client.New(n)
+	})
 }
 
 // The stream drives only a daemon whose API this build reads: a frame

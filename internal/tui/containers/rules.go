@@ -260,6 +260,9 @@ func Off(env *ui.Env, id string, it ui.Selection) string {
 	if !ok {
 		return "no container named " + it.Name
 	}
+	if it.ID != "" && it.ID != c.ID {
+		return "the container changed, select it again"
+	}
 	busy := jobRunning(st, c)
 	job := ""
 	if busy {

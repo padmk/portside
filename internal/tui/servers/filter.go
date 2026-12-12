@@ -41,15 +41,6 @@ func inStates(v api.View, states []api.Display) bool {
 // it, both return to normal mode; up and down move through what it keeps.
 func (p *Pane) filterKey(env *ui.Env, msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
-	case "esc":
-		p.filtering, p.query = false, ""
-		env.EnterMode(ui.ModeNormal)
-		return p.keepVisibleTarget(env)
-	case "enter":
-		p.filtering = false
-		p.query = strings.TrimSpace(p.query)
-		env.EnterMode(ui.ModeNormal)
-		return p.keepVisibleTarget(env)
 	case "up", "ctrl+p":
 		rows := p.rows(env, false)
 		return p.moveTo(env, rows, p.index(env, rows)-1)
@@ -57,10 +48,8 @@ func (p *Pane) filterKey(env *ui.Env, msg tea.KeyPressMsg) tea.Cmd {
 		rows := p.rows(env, false)
 		return p.moveTo(env, rows, p.index(env, rows)+1)
 	}
-	q, ok := ui.EditQuery(p.query, msg)
-	if !ok {
+	if !p.filter.Edit(env, msg) {
 		return nil
 	}
-	p.query = q
 	return p.keepVisibleTarget(env)
 }

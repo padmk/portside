@@ -36,8 +36,7 @@ type Pane struct {
 
 	list ui.List
 
-	query     string // the filter, kept after enter
-	filtering bool   // the filter is being typed
+	filter ui.Filter
 	// states keeps only servers in these display states (:filter-state),
 	// stateLabel names them.
 	states     []api.Display
@@ -59,7 +58,7 @@ func (p *Pane) Title(env *ui.Env) (title, count string) {
 	}
 	total := len(env.State.Servers)
 	count = fmt.Sprint(total)
-	if p.query != "" || len(p.states) > 0 {
+	if p.filter.Query != "" || len(p.states) > 0 {
 		shown := 0
 		for _, r := range p.rows(env, true) {
 			if !r.header {
@@ -96,28 +95,26 @@ func (p *Pane) rows(env *ui.Env, all bool) []row {
 			grouped = true
 		}
 	}
-	terms := strings.Fields(strings.ToLower(p.query))
+	terms := strings.Fields(strings.ToLower(p.filter.Query))
 	filtered := len(terms) > 0 || len(p.states) > 0
-	var out []row
+	out := make([]row, 0, len(env.State.Servers)+len(groups))
 	for _, g := range groups {
-		var kept []api.View
+		start := len(out)
+		if grouped {
+			out = append(out, row{header: true, group: g.Name, servers: g.Servers})
+		}
 		for _, v := range g.Servers {
 			if matches(v, terms) && inStates(v, p.states) {
-				kept = append(kept, v)
+				out = append(out, row{group: g.Name, view: v})
 			}
-		}
-		if len(kept) == 0 {
-			continue
 		}
 		if grouped {
-			hide := p.collapsed[g.Name] && !all && !filtered
-			out = append(out, row{header: true, group: g.Name, servers: g.Servers, collapsed: hide})
-			if hide {
-				continue
+			if len(out) == start+1 {
+				out = out[:start]
+			} else if p.collapsed[g.Name] && !all && !filtered {
+				out[start].collapsed = true
+				out = out[:start+1]
 			}
-		}
-		for _, v := range kept {
-			out = append(out, row{group: g.Name, view: v})
 		}
 	}
 	return out
@@ -303,7 +300,7 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 		p.states, p.stateLabel = msg.States, msg.Label
 		return p.keepVisibleTarget(env)
 	case tea.KeyPressMsg:
-		if p.filtering {
+		if p.filter.Editing {
 			return p.filterKey(env, msg)
 		}
 	case tea.MouseClickMsg:
@@ -369,7 +366,7 @@ func (p *Pane) openDetail(env *ui.Env) tea.Cmd {
 func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 	inner, listH := w-2, h-2
 	cw := inner - 2 // one cell of padding each side; the left one holds the cursor
-	if p.filtering {
+	if p.filter.Editing {
 		listH--
 	}
 	p.list.Height = max(1, listH)
@@ -409,23 +406,20 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 		}
 		position = p.list.Position(cur, len(rows))
 	}
-	if p.filtering {
+	if p.filter.Editing {
 		for len(body) < listH {
 			body = append(body, s.Row("", inner))
 		}
-		body = append(body[:max(0, listH)], s.Row(" "+p.filterInput(env, cw), inner))
+		body = append(body[:max(0, listH)], s.Row(" "+p.filter.Input(env, cw), inner))
 	}
-	box := ui.BoxRows(env, w, h, focused, ui.PaneTitle(env, keymap.ScopeServers, "Servers", focused), right, nil, nil)
-	lines := strings.Split(box, "\n")
-	if w < 4 || len(lines) < 3 {
-		return box
-	}
-	for i := 1; i < len(lines)-1; i++ {
-		b := s.Row("", inner)
-		if i-1 < len(body) {
-			b = body[i-1]
+	box := ui.Frame(env, w, h, focused, ui.PaneTitle(env, keymap.ScopeServers, "Servers", focused), right, func(i, inner int) string {
+		if i < len(body) {
+			return body[i]
 		}
-		lines[i] = ansi.Cut(lines[i], 0, 1) + b + ansi.Cut(lines[i], w-1, w)
+		return s.Row("", inner)
+	})
+	if w < 4 || h < 3 {
+		return box
 	}
 	label := p.filterLabel(env)
 	if position != "" {
@@ -434,22 +428,11 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 		}
 		label += position
 	}
-	if label != "" {
-		lines[len(lines)-1] = bottomLabel(env, lines[len(lines)-1], w, label)
+	if label == "" {
+		return box
 	}
-	return strings.Join(lines, "\n")
-}
-
-// filterInput is the filter being typed: "/", the query and the caret,
-// showing the query's end when it is wider than w.
-func (p *Pane) filterInput(env *ui.Env, w int) string {
-	s := env.Styles
-	q := viewfmt.PlainText(p.query)
-	room := max(0, w-1-ansi.StringWidth(env.Glyphs.Caret))
-	if n := ansi.StringWidth(q); n > room {
-		q = ansi.TruncateLeft(q, n-room+ansi.StringWidth(env.Glyphs.Ellipsis), env.Glyphs.Ellipsis)
-	}
-	return s.Accent.Render("/") + s.Text.Render(q) + s.Accent.Render(env.Glyphs.Caret)
+	start := strings.LastIndexByte(box, '\n') + 1
+	return box[:start] + bottomLabel(env, box[start:], w, label)
 }
 
 // filterLabel names the filters on for the bottom border: the state, then
@@ -459,8 +442,8 @@ func (p *Pane) filterLabel(env *ui.Env) string {
 	if p.stateLabel != "" {
 		parts = append(parts, "state: "+p.stateLabel)
 	}
-	if p.query != "" && !p.filtering {
-		parts = append(parts, "filter: "+viewfmt.PlainText(p.query))
+	if p.filter.Query != "" && !p.filter.Editing {
+		parts = append(parts, "filter: "+viewfmt.PlainText(p.filter.Query))
 	}
 	return strings.Join(parts, env.Glyphs.Separator)
 }

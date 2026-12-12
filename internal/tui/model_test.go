@@ -370,6 +370,26 @@ func TestRemoteSessionKeepsDesktopActionsHere(t *testing.T) {
 	}
 }
 
+// paneActions are the actions of each pane scope that the pane's Do
+// carries out (servers.Pane.Do; detail.Pane.Do, which passes the
+// Logs tab's to logs.Pane.Do). With targetActions and globals they cover
+// every action of the registry, which model_test.go checks; a pane that
+// handles a new action lists it here.
+var paneActions = map[keymap.Scope][]string{
+	keymap.ScopeServers: {"down", "up", "next-page", "prev-page", "top", "bottom", "collapse-all", "expand-all", "clear-filter", "filter", "open-detail"},
+	keymap.ScopeLogs: {"down", "up", "next-page", "prev-page", "top", "bottom", "search", "next-match", "prev-match", "keep-matching",
+		"follow", "wrap", "timestamps", "visual", "select-down", "select-up", "yank", "scroll-left", "scroll-right", "attach", "clear-logs", "back"},
+	keymap.ScopeDetail: {"down", "up", "next-page", "prev-page", "top", "bottom", "copy", "copy-dir", "back"},
+	// containers.Pane.Do, which sends the container actions to the root
+	// as ui.ActMsg; containers.Detail.Do on its Shell tab.
+	keymap.ScopeContainers: {"down", "up", "next-page", "prev-page", "top", "bottom", "open-detail",
+		"toggle", "restart", "start", "stop", "shell", "open", "copy-url", "recreate", "rebuild", "pull",
+		"start-project", "stop-project", "down-project", "dismiss-job"},
+	// ports.Pane.Do, likewise.
+	keymap.ScopePorts: {"down", "up", "next-page", "prev-page", "top", "bottom", "kill", "free-port", "open", "copy-url",
+		"open-detail", "filter", "back"},
+}
+
 func TestEveryActionHasAnExecutor(t *testing.T) {
 	m := testModel(t)
 	globals := m.globals()
@@ -687,5 +707,25 @@ func TestCompletionsKeepThePaneFrames(t *testing.T) {
 	}
 	if !strings.Contains(rows[35], "╯") {
 		t.Errorf("the row above the completions is not the panes' bottom border: %q", rows[35])
+	}
+}
+
+func TestServerActionsHonorLifecycleFlags(t *testing.T) {
+	m := testModel(t)
+	v := &m.env.State.Servers[0]
+	target := ui.ServerItem(v.Name)
+	v.Status, v.CanStop, v.CanRestart = api.Stopping, false, false
+	if why := m.off("toggle", target); why == "" || why != m.off("start", target) {
+		t.Errorf("space during stop: %q, want start refusal", why)
+	}
+	v.Status, v.CanStart, v.RestartPending = api.Crashed, true, true
+	before := m.opSeq
+	drive(m, m.act("restart", target))
+	if m.opSeq != before || m.notice == nil || !strings.Contains(m.notice.Text, "S") || m.off("start", target) != "" {
+		t.Errorf("restart during backoff: operations %d, notice %+v", m.opSeq, m.notice)
+	}
+	v.Status, v.RestartPending = api.Stopped, false
+	if why := m.off("restart", target); why != "" {
+		t.Errorf("restart stopped server: %s", why)
 	}
 }

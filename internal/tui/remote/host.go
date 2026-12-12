@@ -98,8 +98,8 @@ func (h *Host) RestartDaemon(env *ui.Env) tea.Cmd {
 	if why := RestartOff(env); why != "" {
 		return ui.Notice(ui.LevelWarn, "restart-daemon: "+why)
 	}
-	body := "Stops the daemon (" + versionLabel(env.State.Daemon.Version) + ") and starts it again with this binary (" + versionLabel(app.Version) + "); " +
-		"servers that were running are restarted. The terminal UI reconnects on its own."
+	body := "Stops the daemon (" + ui.VersionLabel(env.State.Daemon.Version) + ") and starts it again with this binary (" + ui.VersionLabel(app.Version) + "). " +
+		"Servers keep running. The terminal UI reconnects on its own."
 	yes := runCLI(env, "restart-daemon", "daemon", "restart")
 	return func() tea.Msg {
 		return ui.ConfirmMsg{Title: "Restart the daemon?", Body: body, Confirm: "Restart", Yes: yes}
@@ -232,7 +232,7 @@ func (h *Host) daemonView(env *ui.Env, inner int) []string {
 	}
 	if !env.Session.Remote() {
 		add("")
-		for _, l := range wrap("r stops the daemon and starts it again with this binary; servers that were running are restarted.", inner) {
+		for _, l := range wrap("r restarts the daemon with this binary. Servers keep running.", inner) {
 			add(s.Text2.Render(l))
 		}
 	}

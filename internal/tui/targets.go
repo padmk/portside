@@ -124,13 +124,14 @@ func (m *model) off(id string, t ui.Selection) string {
 	if !ok {
 		return "no server named " + t.Name
 	}
-	switch id {
-	case "toggle", "start", "stop", "restart", "toggle-enabled", "delete":
-		if o, busy := m.inProgress(serverVerb(id, v), t); busy {
+	verb := serverVerb(id, v)
+	switch verb {
+	case "start", "stop", "restart", "toggle-enabled", "delete":
+		if o, busy := m.inProgress(verb, t); busy {
 			return "already " + o.verb
 		}
 	}
-	switch id {
+	switch verb {
 	case "start":
 		if !v.CanStart {
 			return "already " + string(v.Display())
@@ -142,6 +143,8 @@ func (m *model) off(id string, t ui.Selection) string {
 	case "restart":
 		switch {
 		case v.CanRestart:
+		case v.CanStart && v.RestartPending:
+			return "waiting for an automatic restart. Press S to start now"
 		case v.CanStart && !v.Enabled:
 			return "disabled; S starts it anyway"
 		case v.CanStart:
@@ -202,7 +205,7 @@ func (m *model) act(id string, t ui.Selection) tea.Cmd {
 		}
 		return m.warn(id + " " + subject + ": " + why)
 	}
-	if cmd, ok := m.itemAct(id, t, false); ok {
+	if cmd, ok := m.itemAct(id, t); ok {
 		return cmd
 	}
 	if t.Kind == ui.SelectGroup {
@@ -276,13 +279,14 @@ func (m *model) busyFor(verb string, items []ui.Selection) tea.Cmd {
 // tracked apart from the others (inProgress).
 func (m *model) begin(verb string, items []ui.Selection) int {
 	m.opSeq++
-	ops := m.ops
-	if verb == "stop" {
-		ops = m.stops
-	}
+	current := op{id: m.opSeq, verb: ui.Progressive(verb)}
 	for _, it := range items {
-		ops[it] = op{id: m.opSeq, verb: act.Progressive(verb)}
-		m.env.Pending[it] = act.Progressive(verb)
+		if verb == "stop" && (it.Kind == ui.SelectServer || it.Kind == ui.SelectGroup) {
+			m.stops[it] = current
+		} else {
+			m.ops[it] = current
+		}
+		m.env.Pending[it] = current.verb
 	}
 	return m.opSeq
 }
@@ -407,7 +411,7 @@ func (m *model) serverMenu(t ui.Selection) overlay.Menu {
 		case "toggle":
 			it.Label = capitalize(serverVerb("toggle", v))
 		case "toggle-enabled":
-			it.Label = "Disable (skipped by --all and restore)"
+			it.Label = "Disable"
 			if !v.Enabled {
 				it.Label = "Enable"
 			}
@@ -500,11 +504,11 @@ func (m *model) hintOff(a keymap.Action) string {
 			return m.off(a.ID, t)
 		}
 	case keymap.ScopeContainers:
-		if a.Menu || a.ID == "toggle" {
+		if a.MenuLabel != "" || a.ID == "toggle" {
 			return m.off(a.ID, t)
 		}
 	case keymap.ScopePorts:
-		if a.Menu || a.ID == "open-detail" {
+		if a.MenuLabel != "" || a.ID == "open-detail" {
 			return m.off(a.ID, t)
 		}
 	case keymap.ScopeLogs:

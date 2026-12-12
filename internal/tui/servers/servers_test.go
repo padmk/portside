@@ -199,7 +199,7 @@ func TestCursorAndPositionShowTheSelection(t *testing.T) {
 func TestLongFilterKeepsItsCaret(t *testing.T) {
 	env := testEnv(theme.Unicode, nil, api.View{Name: "web"})
 	p := New()
-	p.filtering, p.query = true, strings.Repeat("日本", 20)
+	p.filter.Editing, p.filter.Query = true, strings.Repeat("日本", 20)
 	lines := strings.Split(p.View(env, 24, 8, true), "\n")
 	prompt := ansi.Strip(lines[len(lines)-2])
 	if !strings.Contains(prompt, theme.Unicode.Caret) || ansi.StringWidth(lines[len(lines)-2]) != 24 {

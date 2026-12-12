@@ -272,13 +272,16 @@ func renderHeader(env *ui.Env, s theme.Styles, r row, w int) string {
 // column after the widest of those.
 func renderServer(env *ui.Env, s theme.Styles, v api.View, c columns, w int) string {
 	g := env.Glyphs
-	state := s.State(string(v.Display()))
+	state := s.State(v.Display())
 	glyph, pending := lampGlyph(env, v)
 	lampStyle := state.Bold(true)
 	if pending {
 		lampStyle = s.State("starting").Bold(true)
 	}
-	segs := []ui.Seg{pad(s, c.indent), {Text: glyph, Style: lampStyle}, pad(s, c.lamp-ansi.StringWidth(glyph))}
+	// The segments carry full styles. Grow the row once for its usual
+	// columns (name, port, sparkline, memory) and the first badges.
+	segs := make([]ui.Seg, 0, 16)
+	segs = append(segs, pad(s, c.indent), ui.Seg{Text: glyph, Style: lampStyle}, pad(s, c.lamp-ansi.StringWidth(glyph)))
 	if c.mark {
 		m := markGlyph(env, s, v)
 		if m.Text == "" {
@@ -307,7 +310,7 @@ func renderServer(env *ui.Env, s theme.Styles, v api.View, c columns, w int) str
 		bw++
 	}
 	// The tail is everything between the name and the badges.
-	var tail []ui.Seg
+	tailStart := len(segs)
 	// A row without a port that shows its last exit starts it in the port
 	// column, so "exit 1" keeps its code in narrow rows.
 	if c.port > 0 && (v.Port > 0 || running(v)) {
@@ -315,27 +318,26 @@ func renderServer(env *ui.Env, s theme.Styles, v api.View, c columns, w int) str
 		if v.Port > 0 {
 			port = ":" + strconv.Itoa(v.Port)
 		}
-		tail = append(tail, pad(s, 1+c.port-len(port)), ui.Seg{Text: port, Style: s.Port})
+		segs = append(segs, pad(s, 1+c.port-len(port)), ui.Seg{Text: port, Style: s.Port})
 	}
 	if running(v) {
 		if c.spark > 0 {
-			tail = append(tail, pad(s, 1), ui.Seg{Text: sparkline(g.Spark, v.CPUHistory, c.spark, theme.CPUFloor), Style: state})
+			segs = append(segs, pad(s, 1), ui.Seg{Text: sparkline(g.Spark, v.CPUHistory, c.spark, theme.CPUFloor), Style: state})
 		}
 		if c.mem > 0 {
 			mem := viewfmt.HumanBytes(v.Mem)
-			tail = append(tail, pad(s, 1+c.mem-len(mem)), ui.Seg{Text: mem, Style: s.Text2})
+			segs = append(segs, pad(s, 1+c.mem-len(mem)), ui.Seg{Text: mem, Style: s.Text2})
 		}
 	} else if long, short, style := lastExit(env, s, v); long != "" {
-		room := w - used - bw - ui.SegsWidth(tail) - 1
+		room := w - used - bw - ui.SegsWidth(segs[tailStart:]) - 1
 		word := long
 		if ansi.StringWidth(long) > room {
 			word = ansi.Truncate(short, room, g.Ellipsis)
 		}
 		if word != "" && room > 0 {
-			tail = append(tail, pad(s, 1), ui.Seg{Text: word, Style: style})
+			segs = append(segs, pad(s, 1), ui.Seg{Text: word, Style: style})
 		}
 	}
-	segs = append(segs, tail...)
 	if bw > 0 {
 		at := min(w-bw+1, used+c.tail+1)
 		segs = append(segs, pad(s, max(1, at-ui.SegsWidth(segs))))
@@ -375,7 +377,7 @@ func sparkline(p theme.Plot, vals []float64, width int, floor float64) string {
 // the lamp says it.
 func lastExit(env *ui.Env, s theme.Styles, v api.View) (long, short string, style lipgloss.Style) {
 	d := v.Display()
-	style = s.StateWord(string(d))
+	style = s.StateWord(d)
 	now := env.Now()
 	switch {
 	case d == api.DisplayDone:

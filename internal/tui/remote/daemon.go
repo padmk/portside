@@ -14,6 +14,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/tui/ui"
+	"github.com/padmk/portside/internal/viewfmt"
 )
 
 // execDoneMsg is the end of a command the terminal UI suspended for.
@@ -29,7 +30,7 @@ func RestartOff(env *ui.Env) string {
 		return why
 	}
 	if v := env.State.Daemon.Version; app.Newer(v) {
-		return fmt.Sprintf("the daemon runs %s, newer than this command (%s); downgrades are not supported", versionLabel(v), versionLabel(app.Version))
+		return fmt.Sprintf("the daemon runs %s, newer than this command (%s); downgrades are not supported", ui.VersionLabel(v), ui.VersionLabel(app.Version))
 	}
 	return ""
 }
@@ -67,17 +68,17 @@ func daemonLines(env *ui.Env, now time.Time) [][2]string {
 		return [][2]string{{"Daemon", "not connected yet"}}
 	}
 	d, cfg := st.Daemon, st.Config
-	version := versionLabel(d.Version)
+	version := ui.VersionLabel(d.Version)
 	switch {
 	case env.Session.Remote():
 	case app.Older(d.Version):
-		version += " (this command is " + versionLabel(app.Version) + "; :restart-daemon replaces it)"
+		version += " (this command is " + ui.VersionLabel(app.Version) + "; :restart-daemon replaces it)"
 	case app.Newer(d.Version):
-		version += " (newer than this command, " + versionLabel(app.Version) + ")"
+		version += " (newer than this command, " + ui.VersionLabel(app.Version) + ")"
 	}
 	out := [][2]string{}
 	if env.Session.Remote() {
-		out = append(out, [2]string{"Computer", plain(env.Session.Computer)})
+		out = append(out, [2]string{"Computer", viewfmt.PlainText(env.Session.Computer)})
 	}
 	out = append(out,
 		[2]string{"Version", version},
@@ -91,9 +92,9 @@ func daemonLines(env *ui.Env, now time.Time) [][2]string {
 	if cfgPath == "" {
 		cfgPath = cfg.Path
 	}
-	out = append(out, [2]string{"Config", plain(cfgPath)})
+	out = append(out, [2]string{"Config", viewfmt.PlainText(cfgPath)})
 	if cfg.StateDir != "" {
-		out = append(out, [2]string{"State", plain(paths.ShortenHome(cfg.StateDir))})
+		out = append(out, [2]string{"State", viewfmt.PlainText(paths.ShortenHome(cfg.StateDir))})
 	}
 	if env.Session.Remote() {
 		return out

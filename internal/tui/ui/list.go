@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/padmk/portside/internal/viewfmt"
 )
@@ -126,24 +127,60 @@ func (l *List) Position(cur, n int) string {
 	return fmt.Sprintf("%d/%d", cur+1, n)
 }
 
-// EditQuery applies a key typed into a list's filter to q: backspace,
-// ctrl+u (clear), ctrl+w (the last word) and text, made terminal-safe;
-// false for a key that types nothing.
-func EditQuery(q string, k tea.KeyPressMsg) (string, bool) {
+// WordStart returns the start of the final word, ignoring trailing whitespace.
+func WordStart(text []rune) int {
+	i := len(text)
+	for i > 0 && unicode.IsSpace(text[i-1]) {
+		i--
+	}
+	for i > 0 && !unicode.IsSpace(text[i-1]) {
+		i--
+	}
+	return i
+}
+
+// Filter is a list's text query. Enter keeps it after editing.
+type Filter struct {
+	Query   string
+	Editing bool
+}
+
+// Edit applies a key and reports whether the pane should update its target.
+func (f *Filter) Edit(env *Env, k tea.KeyPressMsg) bool {
 	switch k.String() {
-	case "backspace":
-		if r := []rune(q); len(r) > 0 {
-			return string(r[:len(r)-1]), true
+	case "esc", "enter":
+		if k.String() == "esc" {
+			f.Query = ""
 		}
-		return q, true
+		f.Query = strings.TrimSpace(f.Query)
+		f.Editing = false
+		env.EnterMode(ModeNormal)
+	case "backspace":
+		if r := []rune(f.Query); len(r) > 0 {
+			f.Query = string(r[:len(r)-1])
+		}
 	case "ctrl+u":
-		return "", true
+		f.Query = ""
 	case "ctrl+w":
-		t := strings.TrimRightFunc(q, unicode.IsSpace)
-		return t[:strings.LastIndexFunc(t, unicode.IsSpace)+1], true
+		r := []rune(f.Query)
+		f.Query = string(r[:WordStart(r)])
+	default:
+		if k.Text == "" {
+			return false
+		}
+		f.Query += viewfmt.PlainText(k.Text)
 	}
-	if k.Text == "" {
-		return q, false
+	return true
+}
+
+// Input is the filter being typed: "/", the query and the caret,
+// showing the query's end when it is wider than w.
+func (f Filter) Input(env *Env, w int) string {
+	s := env.Styles
+	q := viewfmt.PlainText(f.Query)
+	room := max(0, w-1-ansi.StringWidth(env.Glyphs.Caret))
+	if n := ansi.StringWidth(q); n > room {
+		q = ansi.TruncateLeft(q, n-room+ansi.StringWidth(env.Glyphs.Ellipsis), env.Glyphs.Ellipsis)
 	}
-	return q + viewfmt.PlainText(k.Text), true
+	return s.Accent.Render("/") + s.Text.Render(q) + s.Accent.Render(env.Glyphs.Caret)
 }

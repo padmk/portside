@@ -18,27 +18,27 @@ var detailsLayout = layout{labelW: 12, right: true, sep: "  "}
 // its addresses, what it runs and where, and how the config ties it to
 // others. v's addresses must already be as they open from here
 // (Session.URL).
-func detailFields(env *ui.Env, v api.View) []field {
+func detailFields(env *ui.Env, v api.View) []Fact {
 	s := env.Styles
 	now := env.Now()
-	var fields []field
+	var fields []Fact
 	gap := false
 	group := func() { gap = true }
-	add := func(f field) {
-		if f.value == "" {
+	add := func(f Fact) {
+		if f.Value == "" {
 			return
 		}
 		f.gap, gap = gap, false
-		if f.copy == "" && !f.info {
-			f.copy = f.value
+		if f.Copy == "" && !f.Note {
+			f.Copy = f.Value
 		}
 		fields = append(fields, f)
 	}
-	text := func(label, value string) field { return field{label: label, value: value, style: s.Text} }
+	text := func(label, value string) Fact { return Fact{Label: label, Value: value, Style: s.Text} }
 
 	// State and history.
 	d := v.Display()
-	add(field{label: "State", value: env.Glyphs.State(d, env.Frame) + " " + string(d), style: s.StateWord(string(d)), copy: string(d)})
+	add(Fact{Label: "State", Value: env.Glyphs.State(d, env.Frame) + " " + string(d), Style: s.StateWord(d), Copy: string(d)})
 	add(text("Note", viewfmt.StateNote(v)))
 	if !v.Enabled && !v.Temporary {
 		add(text("Enabled", "no: --all and restore skip it"))
@@ -69,25 +69,25 @@ func detailFields(env *ui.Env, v api.View) []field {
 		if v.NextRun != nil {
 			value += " (next " + viewfmt.NextRunLabel(*v.NextRun, now) + ")"
 		}
-		add(field{label: "Schedule", value: value, style: s.Text, copy: v.Schedule})
+		add(Fact{Label: "Schedule", Value: value, Style: s.Text, Copy: v.Schedule})
 		if v.LastRun != nil {
 			add(text("Last run", detailTime(*v.LastRun, now)))
 		}
 	}
 	if v.PID > 0 {
-		add(field{label: "Process", value: fmt.Sprintf("pid %d", v.PID), style: s.Text, copy: fmt.Sprint(v.PID)})
+		add(Fact{Label: "Process", Value: fmt.Sprintf("pid %d", v.PID), Style: s.Text, Copy: fmt.Sprint(v.PID)})
 	}
 
 	// Addresses.
 	group()
-	add(field{label: "URL", value: v.URL, style: s.Link, link: v.URL})
-	add(field{label: "Address", value: v.Alias, style: s.Link, link: v.Alias})
+	add(Fact{Label: "URL", Value: v.URL, Style: s.Link, link: v.URL})
+	add(Fact{Label: "Address", Value: v.Alias, Style: s.Link, link: v.Alias})
 	if v.Port > 0 {
 		value := fmt.Sprint(v.Port)
 		if v.PortAuto {
 			value += " (chosen automatically)"
 		}
-		add(field{label: "Port", value: value, style: s.Port, copy: fmt.Sprint(v.Port)})
+		add(Fact{Label: "Port", Value: value, Style: s.Port, Copy: fmt.Sprint(v.Port)})
 	}
 	if len(v.ListenPorts) > 0 {
 		list := make([]string, len(v.ListenPorts))
@@ -98,10 +98,10 @@ func detailFields(env *ui.Env, v api.View) []field {
 		if where := exposureLabel(v.Exposure); where != "" {
 			value += " (" + where + ")"
 		}
-		add(field{label: "Listening", value: value, style: s.Port, copy: strings.Join(list, " ")})
+		add(Fact{Label: "Listening", Value: value, Style: s.Port, Copy: strings.Join(list, " ")})
 	}
 	if v.NetworkWarning {
-		add(field{label: "Network", value: "reachable from the network; set lan = true if that is intended", style: s.Warn})
+		add(Fact{Label: "Network", Value: "reachable from the network; set lan = true if that is intended", Style: s.Warn})
 	}
 
 	// What runs and where.
@@ -111,9 +111,9 @@ func detailFields(env *ui.Env, v api.View) []field {
 	if dir == "" {
 		dir = v.Dir
 	}
-	add(field{label: "Directory", value: dir, style: s.Text, copy: v.Dir})
+	add(Fact{Label: "Directory", Value: dir, Style: s.Text, Copy: v.Dir})
 	if v.Temporary {
-		add(field{label: "Copy of", value: v.Origin + " in " + v.Worktree, style: s.Text, copy: v.Worktree})
+		add(Fact{Label: "Copy of", Value: v.Origin + " in " + v.Worktree, Style: s.Text, Copy: v.Worktree})
 	}
 	add(text("Tool", v.Tool))
 	add(text("Watch", strings.Join(v.Watch, ", ")))

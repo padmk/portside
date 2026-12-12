@@ -68,16 +68,16 @@ func (m *model) topBar() string {
 	default:
 		var parts []string
 		if c := m.env.Session.Computer; c != "" {
-			parts = append(parts, s.Text2.Render(plainText(c)))
+			parts = append(parts, s.Text2.Render(viewfmt.PlainText(c)))
 		}
 		if st != nil && st.Daemon.Version != "" {
-			parts = append(parts, s.Muted.Render(versionLabel(st.Daemon.Version)))
+			parts = append(parts, s.Muted.Render(ui.VersionLabel(st.Daemon.Version)))
 		}
 		right = strings.Join(parts, s.Muted.Render(m.env.Glyphs.Separator))
 	}
 	if c := m.env.Session.Computer; c != "" && !m.env.Connected {
 		// The computer the session waits for, after :on or --on.
-		right = s.Text2.Render(plainText(c)) + s.Muted.Render(m.env.Glyphs.Separator) + right
+		right = s.Text2.Render(viewfmt.PlainText(c)) + s.Muted.Render(m.env.Glyphs.Separator) + right
 	}
 	// The counts are the servers': a muted word says so when it fits,
 	// since the Containers pane has states of its own.
@@ -119,7 +119,7 @@ func (m *model) countsAt(x int) string {
 		if total == 0 {
 			continue
 		}
-		style := s.State(string(group[0]))
+		style := s.State(group[0])
 		if !m.env.Connected {
 			style = s.Muted
 		}
@@ -135,13 +135,6 @@ func (m *model) countsAt(x int) string {
 	return strings.Join(parts, "  ")
 }
 
-func versionLabel(v string) string {
-	if v != "" && v[0] >= '0' && v[0] <= '9' {
-		return "v" + v
-	}
-	return v
-}
-
 // banner is the line under the top bar for a config error or warnings.
 func (m *model) banner() (string, bool) {
 	st := m.env.State
@@ -150,10 +143,10 @@ func (m *model) banner() (string, bool) {
 	}
 	s := m.env.Styles
 	if st.Config.Error != "" {
-		return s.BannerError.Render(ui.Fit(" config error: "+plainText(st.Config.Error), m.width)), true
+		return s.BannerError.Render(ui.Fit(" config error: "+viewfmt.PlainText(st.Config.Error), m.width)), true
 	}
 	if w := st.Config.Warnings; len(w) > 0 {
-		text := " " + plainText(w[0])
+		text := " " + viewfmt.PlainText(w[0])
 		if len(w) > 1 {
 			text += fmt.Sprintf(" (+%d more)", len(w)-1)
 		}
@@ -186,7 +179,7 @@ func (m *model) footer() string {
 		line = s.Mode.Render(m.mode.String()) + " "
 	}
 	if m.notice != nil {
-		return line + levelStyle(s, m.notice.Level).Render(plainText(m.notice.Text))
+		return line + levelStyle(s, m.notice.Level).Render(viewfmt.PlainText(m.notice.Text))
 	}
 	if fixed, ok := m.fixedHints(); ok {
 		parts := make([]string, len(fixed))
@@ -287,7 +280,3 @@ func (m *model) fixedHints() (hints [][2]string, ok bool) {
 	}
 	return nil, false
 }
-
-// plainText makes text from the daemon or a program safe to draw on one
-// line (viewfmt.PlainText).
-func plainText(s string) string { return viewfmt.PlainText(s) }

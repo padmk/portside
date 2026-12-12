@@ -23,32 +23,12 @@ const (
 	jobTimeout = 30 * time.Minute
 )
 
-// Progressive is a container operation's verb while it runs, for the
-// pending mark and "already ..." notices.
-func Progressive(id string) string {
-	switch id {
-	case "start", "start-project":
-		return "starting"
-	case "stop", "stop-project":
-		return "stopping"
-	case "restart":
-		return "restarting"
-	case "recreate", "rebuild", "pull":
-		return "recreating"
-	case "down-project":
-		return "removing"
-	case "dismiss-job":
-		return "dismissing"
-	}
-	return id
-}
-
 // Request runs action id on item it as operation op and reports it with
 // ui.OpDoneMsg when the request returns: start, stop and restart on a
 // container, recreate, rebuild and pull through its compose service
-// (waiting for the job's end), the project actions through the project's
-// first compose container (ref), and dismiss-job. ctx is the program's
-// lifetime, which ends a waiting request.
+// (waiting for the job's end), project actions and dismiss-job. The
+// reference is the selected container ID, or its name for dismiss-job.
+// ctx is the program's lifetime, which ends a waiting request.
 func Request(ctx context.Context, c *client.Client, op int, id string, it ui.Selection, ref string) tea.Cmd {
 	return func() tea.Msg {
 		done := ui.OpDoneMsg{ID: op, Items: []ui.Selection{it}}

@@ -307,17 +307,19 @@ func (m Mode) String() string {
 	return [...]string{"NORMAL", "FILTER", "SEARCH", "COMMAND", "INSERT", "SELECT"}[m]
 }
 
-// ModeMsg asks the root model to switch the input mode; a pane sends it to
-// take raw keys (e.g. its search input) and to give them back. The pane
-// focused when it arrives owns the mode; Env.EnterMode switches at once
-// and is preferred.
-type ModeMsg struct{ Mode Mode }
-
 // ConfirmMsg asks the root model to show a confirmation dialog; Yes runs
 // when the user confirms. The destructive choice is never the default.
 type ConfirmMsg struct {
 	Title, Body, Confirm string
 	Yes                  tea.Cmd
+}
+
+// VersionLabel prefixes a numeric build version with v.
+func VersionLabel(v string) string {
+	if v != "" && v[0] >= '0' && v[0] <= '9' {
+		return "v" + v
+	}
+	return v
 }
 
 // Fit truncates or pads s, which may hold styles, to exactly w cells.
@@ -341,8 +343,8 @@ type Seg struct {
 // SegsWidth is how many cells segs take.
 func SegsWidth(segs []Seg) int {
 	n := 0
-	for _, s := range segs {
-		n += ansi.StringWidth(s.Text)
+	for i := range segs {
+		n += ansi.StringWidth(segs[i].Text)
 	}
 	return n
 }
@@ -351,15 +353,18 @@ func SegsWidth(segs []Seg) int {
 func Paint(env *Env, segs []Seg, w int) string {
 	var b strings.Builder
 	used := 0
-	for _, s := range segs {
+	for i := range segs {
+		s := &segs[i]
 		if s.Text == "" || used >= w {
 			continue
 		}
 		t := s.Text
-		if used+ansi.StringWidth(t) > w {
+		n := ansi.StringWidth(t)
+		if used+n > w {
 			t = ansi.Truncate(t, w-used, env.Glyphs.Ellipsis)
+			n = ansi.StringWidth(t)
 		}
-		used += ansi.StringWidth(t)
+		used += n
 		b.WriteString(s.Style.Render(t))
 	}
 	return b.String()
@@ -378,6 +383,22 @@ func Box(env *Env, w, h int, focused bool, title, right string, lines []string) 
 // that style's background and attributes from border to border, padding
 // included: the selected row passes env.Styles.Selected.
 func BoxRows(env *Env, w, h int, focused bool, title, right string, lines []string, rowFill map[int]lipgloss.Style) string {
+	return Frame(env, w, h, focused, title, right, func(i, inner int) string {
+		line := ""
+		if i < len(lines) {
+			line = lines[i]
+		}
+		line = " " + Fit(line, inner-2) + " "
+		if style, ok := rowFill[i]; ok {
+			return theme.Fill(style, line, inner)
+		}
+		return env.Styles.Row(line, inner)
+	})
+}
+
+// Frame draws a box whose row callback fills all cells between the
+// borders, including any padding or cursor.
+func Frame(env *Env, w, h int, focused bool, title, right string, row func(i, inner int) string) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
@@ -421,17 +442,7 @@ func BoxRows(env *Env, w, h int, focused bool, title, right string, lines []stri
 	out = append(out, frame.Render(b.TopLeft)+head+frame.Render(strings.Repeat(b.Top, max(0, fill)))+tail+frame.Render(b.TopRight))
 	left, rightSide := frame.Render(b.Left), frame.Render(b.Right)
 	for i := 0; i < h-2; i++ {
-		line := ""
-		if i < len(lines) {
-			line = lines[i]
-		}
-		row := ""
-		if style, ok := rowFill[i]; ok {
-			row = theme.Fill(style, " "+Fit(line, inner-2)+" ", inner)
-		} else {
-			row = s.Row(" "+Fit(line, inner-2)+" ", inner)
-		}
-		out = append(out, left+row+rightSide)
+		out = append(out, left+row(i, inner)+rightSide)
 	}
 	out = append(out, frame.Render(b.BottomLeft+strings.Repeat(b.Bottom, inner)+b.BottomRight))
 	return strings.Join(out, "\n")
@@ -556,12 +567,12 @@ func ProjectItem(project string) Selection { return Selection{Kind: SelectProjec
 // ActMsg asks the root model to run the target action ID on Item, as a
 // key, the menu or the command line would: a pane whose actions need the
 // root's operation tracking (containers, ports) sends it with the item
-// its cursor was on. Confirmed is set by the confirmation dialog of an
-// action that asks first, which then runs without asking again.
+// its cursor was on. ConfirmedRef binds a confirmed project removal
+// to the same container ID across snapshot changes.
 type ActMsg struct {
-	ID        string
-	Item      Selection
-	Confirmed bool
+	ID           string
+	Item         Selection
+	ConfirmedRef string
 }
 
 // HidePaneMsg asks the root model to close an on-demand left-column pane
@@ -575,4 +586,26 @@ type HidePaneMsg struct{ Scope keymap.Scope }
 type GenMsg struct {
 	Gen int
 	Msg tea.Msg
+}
+
+// Progressive is an operation's verb while it runs, for the
+// pending mark and "already ..." notices.
+func Progressive(id string) string {
+	switch id {
+	case "start", "start-project":
+		return "starting"
+	case "stop", "stop-project":
+		return "stopping"
+	case "restart":
+		return "restarting"
+	case "recreate", "rebuild", "pull":
+		return "recreating"
+	case "kill":
+		return "killing"
+	case "down-project":
+		return "removing"
+	case "dismiss-job":
+		return "dismissing"
+	}
+	return id
 }

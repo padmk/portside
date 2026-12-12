@@ -33,19 +33,6 @@ func Request(c *client.Client, method, path string, body, out any) error {
 
 func msg(m tea.Msg) tea.Cmd { return func() tea.Msg { return m } }
 
-// Progressive is an operation's verb while its request runs.
-func Progressive(verb string) string {
-	switch verb {
-	case "start":
-		return "starting"
-	case "stop":
-		return "stopping"
-	case "restart":
-		return "restarting"
-	}
-	return verb
-}
-
 // Server runs start, stop or restart on one server as operation id; the
 // result comes when the request returns.
 func Server(c *client.Client, id int, verb, name string) tea.Cmd {

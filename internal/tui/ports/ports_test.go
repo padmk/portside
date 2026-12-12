@@ -1,6 +1,7 @@
 package ports
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/remote"
+	"github.com/padmk/portside/internal/tui/theme"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -58,6 +60,25 @@ func TestRolesAndOffReasons(t *testing.T) {
 	}
 }
 
+func TestReachUsesTheWidestBinding(t *testing.T) {
+	for _, tt := range []struct {
+		addrs []string
+		want  string
+	}{
+		{[]string{"[::ffff:127.0.0.1]", "[fe80::1%lo0]", "localhost"}, "local"},
+		{[]string{"[fe80::1%en0]", "127.0.0.1"}, "[fe80::1%en0] 127.0.0.1"},
+		{[]string{"127.example.org"}, "127.example.org"},
+		{[]string{"127.0.0.1", "[::]"}, "all interfaces"},
+		{nil, ""},
+	} {
+		l := listener(80, 1, "web")
+		l.Addresses = tt.addrs
+		if got := Reach(l); got != tt.want {
+			t.Errorf("reach of %q = %q, want %q", tt.addrs, got, tt.want)
+		}
+	}
+}
+
 func TestKillDialogNamesProcessPIDAndPort(t *testing.T) {
 	msg := ConfirmKill(listener(3002, 4242, "python3"), nil)()
 	c, ok := msg.(ui.ConfirmMsg)
@@ -77,7 +98,9 @@ func TestKillDialogNamesProcessPIDAndPort(t *testing.T) {
 
 func TestRowsSortByPortAndFilter(t *testing.T) {
 	p := New()
-	p.list = []Listener{listener(5000, 3, "c"), listener(80, 1, "a"), listener(3000, 2, "b")}
+	env := &ui.Env{}
+	p.Open(env)
+	p.Update(env, listMsg{gen: p.gen, list: []Listener{listener(5000, 3, "c"), listener(80, 1, "a"), listener(3000, 2, "b")}})
 	var got []int
 	for _, l := range p.rows() {
 		got = append(got, l.Port)
@@ -85,9 +108,36 @@ func TestRowsSortByPortAndFilter(t *testing.T) {
 	if len(got) != 3 || got[0] != 80 || got[1] != 3000 || got[2] != 5000 {
 		t.Errorf("rows %v", got)
 	}
-	p.query = ":30"
+	p.filter.Query = ":30"
 	if rows := p.rows(); len(rows) != 1 || rows[0].Port != 3000 {
 		t.Errorf("filter :30 keeps %v", rows)
+	}
+}
+
+func TestLongFilterKeepsItsCaret(t *testing.T) {
+	env := &ui.Env{Styles: theme.New(theme.TerminalFamily.Dark), Glyphs: theme.Unicode}
+	p := New()
+	p.loaded, p.filter.Editing, p.filter.Query = true, true, strings.Repeat("日本", 20)+"end"
+	frame := p.View(env, 24, 6, true)
+	if !strings.Contains(frame, "end") || !strings.Contains(frame, env.Glyphs.Caret) {
+		t.Errorf("filter end or caret clipped: %q", frame)
+	}
+}
+
+func TestListenerTextStaysInItsRow(t *testing.T) {
+	env := &ui.Env{Styles: theme.New(theme.TerminalFamily.Dark), Glyphs: theme.Unicode}
+	p := New()
+	p.Open(env)
+	unsafe := "db\u202e1\nb"
+	l := listener(80, 1, unsafe)
+	l.Container = &api.ContainerRef{Service: unsafe}
+	l.Addresses = []string{unsafe}
+	for _, msg := range []listMsg{{gen: p.gen, err: errors.New(unsafe)}, {gen: p.gen, list: []Listener{l}}} {
+		p.Update(env, msg)
+		frame := p.View(env, 120, 6, true)
+		if strings.ContainsRune(frame, '\u202e') || strings.Count(frame, "\n") != 5 || !strings.Contains(frame, "db\ufffd1\ufffdb") {
+			t.Errorf("unsafe text in ports pane: %q", frame)
+		}
 	}
 }
 
@@ -152,6 +202,13 @@ func TestKillWaitsForTheFirstListAndRefreshKeepsTheCursor(t *testing.T) {
 	p.Close(env)
 	if p.Update(env, tickMsg{gen: p.gen}) != nil {
 		t.Error("a closed pane keeps listing")
+	}
+	// Closing also cancels a lookup. Reopening the list must not offer a
+	// kill from a previous visit, possibly for a different process.
+	p.Kill(env, "3016")
+	p.Close(env)
+	if p.pending != "" {
+		t.Error("closing the ports pane kept a pending kill")
 	}
 }
 

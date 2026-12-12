@@ -48,28 +48,22 @@ func keyMsg(t *testing.T, k string) tea.KeyPressMsg {
 // nothing and none panics. The commands it starts are not run, so no
 // browser, editor or shell opens.
 func TestEveryKeyWorksInItsScope(t *testing.T) {
-	h := snapshotModel(t)
-	base := h.m
-	for _, a := range base.env.Keys.All() {
+	c := snapshotDaemon(t)
+	for _, a := range keymap.Default().All() {
 		for _, k := range a.Keys {
-			h := snapshotModel(t)
-			m := h.m
-			if !focusOf(h, a.Scope) {
-				t.Fatalf("no pane of scope %s to focus", a.Scope)
-			}
-			m.notice = nil
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						t.Errorf("%s %s (%s) panics: %v", a.Scope, k, a.ID, r)
-					}
-				}()
+			t.Run(string(a.Scope)+"/"+k, func(t *testing.T) {
+				h := snapshotWith(t, c)
+				m := h.m
+				if !focusOf(h, a.Scope) {
+					t.Fatalf("no pane of scope %s to focus", a.Scope)
+				}
+				m.notice = nil
 				m.Update(keyMsg(t, k))
 				m.screen()
-			}()
-			if m.notice != nil && strings.Contains(m.notice.Text, "does nothing here") {
-				t.Errorf("%s %s (%s): %q", a.Scope, k, a.ID, m.notice.Text)
-			}
+				if m.notice != nil && strings.Contains(m.notice.Text, "does nothing here") {
+					t.Errorf("%s %s (%s): %q", a.Scope, k, a.ID, m.notice.Text)
+				}
+			})
 		}
 	}
 }
@@ -96,31 +90,26 @@ func focusOf(h *harness, sc keymap.Scope) bool {
 // no argument, with the pane of its action's scope focused: each is known
 // and reaches a pane or an executor, or says what argument it needs.
 func TestEveryCommandRunsWithoutAnArgument(t *testing.T) {
-	h := snapshotModel(t)
-	for _, id := range h.m.env.Keys.Commands() {
-		h := snapshotModel(t)
-		m := h.m
-		a, _ := m.env.Keys.ByID(id)
-		if !focusOf(h, a.Scope) {
-			t.Fatalf("no pane of scope %s to focus for :%s", a.Scope, id)
-		}
-		m.notice = nil
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Errorf(":%s panics: %v", id, r)
-				}
-			}()
+	c := snapshotDaemon(t)
+	for _, id := range keymap.Default().Commands() {
+		t.Run(id, func(t *testing.T) {
+			h := snapshotWith(t, c)
+			m := h.m
+			a, _ := m.env.Keys.ByID(id)
+			if !focusOf(h, a.Scope) {
+				t.Fatalf("no pane of scope %s to focus for :%s", a.Scope, id)
+			}
+			m.notice = nil
 			m.execute(id)
 			m.screen()
-		}()
-		if m.notice == nil {
-			continue
-		}
-		for _, bad := range []string{"unknown command", "not available in these panes", "does nothing here"} {
-			if strings.Contains(m.notice.Text, bad) {
-				t.Errorf(":%s: %q", id, m.notice.Text)
+			if m.notice == nil {
+				return
 			}
-		}
+			for _, bad := range []string{"unknown command", "not available in these panes", "does nothing here"} {
+				if strings.Contains(m.notice.Text, bad) {
+					t.Errorf(":%s: %q", id, m.notice.Text)
+				}
+			}
+		})
 	}
 }

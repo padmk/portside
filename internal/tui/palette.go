@@ -278,7 +278,7 @@ func (m *model) itemCommand(a keymap.Action, t ui.Selection) string {
 func itemTarget(a keymap.Action) bool {
 	switch a.Scope {
 	case keymap.ScopeContainers, keymap.ScopePorts:
-		return a.Menu || a.ID == "toggle"
+		return a.MenuLabel != "" || a.ID == "toggle"
 	default:
 	}
 	return a.Scope == keymap.ScopeServers && targetActions[a.ID]

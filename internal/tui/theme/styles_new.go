@@ -121,7 +121,6 @@ func build(p Palette, surface color.Color, mono, selected bool) Styles {
 	border := readableOn(p, p.Border, surface, 1)
 	accent := on(p.AccentText, 4.5)
 	port := on(p.Port, 3)
-	pane := s.Border(lipgloss.RoundedBorder()).BorderBackground(surface)
 	pill := s.Foreground(p.AccentFg).Background(p.Accent).Bold(true).Padding(0, 1)
 	st := Styles{
 		Palette: p, Mono: mono,
@@ -130,12 +129,10 @@ func build(p Palette, surface color.Color, mono, selected bool) Styles {
 		Accent: accent, AccentBold: accent.Bold(true), Port: port, Link: port.Underline(true),
 		Warn: on(p.Warn, 3), Info: on(p.Info, 3), Error: on(p.Crashed, 3),
 		Running: on(p.Running, 3), Starting: on(p.Starting, 3), Crashed: on(p.Crashed, 3), External: on(p.External, 3), Stopped: on(p.Stopped, 3),
-		Pane: pane.BorderForeground(border), PaneFocused: pane.BorderForeground(p.Accent),
 		Frame: s.Foreground(border), FrameFocused: s.Foreground(p.Accent),
 		Title: muted, TitleFocused: accent.Bold(true),
 		Selected: s.Background(p.Selected), Match: s.Background(p.Raised).Foreground(p.AccentText).Bold(true),
 		Tab: muted.Padding(0, 1), TabActive: pill, Mode: pill, Key: accent.Bold(true), KeyHelp: s.Foreground(p.Text2),
-		Overlay:         pane.BorderForeground(p.Accent).BorderBackground(p.Raised).Background(p.Raised).Padding(0, 1),
 		OverlaySelected: s.Foreground(p.AccentFg).Background(p.Accent).Bold(true),
 		Banner:          s.Foreground(p.AccentFg).Background(p.Warn), BannerError: s.Foreground(p.AccentFg).Background(p.Crashed), Dim: muted.Faint(true),
 	}

@@ -247,7 +247,7 @@ func Switch(local *client.Client, name string) tea.Cmd {
 		if err := local.Do(ctx, http.MethodGet, "/api/remote", nil, &ov); err != nil {
 			return SwitchedMsg{Computer: name, Err: err}
 		}
-		if ov.Connection == nil || !connIs(ov.Connection.Peer.Name, ov.Connection.Peer.Label, ov.Connection.Peer.DNSName, name) {
+		if cn := clientConn(ov.Connection); cn == nil || !cn.Is(name) {
 			err := local.Do(ctx, http.MethodPost, "/api/remote/connect", map[string]string{"peer": name}, nil)
 			if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == "pairing_required" {
 				return SwitchedMsg{Computer: name, Err: err, Pair: Peer{Name: name, DNSName: name}}
@@ -262,11 +262,4 @@ func Switch(local *client.Client, name string) tea.Cmd {
 		}
 		return SwitchedMsg{Computer: cn.Peer.Name, Client: on, Conn: cn}
 	}
-}
-
-// connIs reports whether name is one of a computer's names, as
-// client.Connection.Is compares them.
-func connIs(peerName, label, dns, name string) bool {
-	name = strings.TrimSuffix(strings.TrimSpace(name), ".")
-	return strings.EqualFold(name, peerName) || strings.EqualFold(name, label) || strings.EqualFold(name, dns)
 }

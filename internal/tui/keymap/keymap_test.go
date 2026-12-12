@@ -40,7 +40,7 @@ func TestNoKeyRunsTwoActionsInOneScope(t *testing.T) {
 func TestShownKeysRunTheShownAction(t *testing.T) {
 	r := Default()
 	for _, a := range r.All() {
-		if !a.Footer && !a.Menu {
+		if !a.Footer && a.MenuLabel == "" {
 			continue
 		}
 		for _, k := range a.Keys {

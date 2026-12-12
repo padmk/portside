@@ -245,8 +245,8 @@ func (c *Pane) header(env *ui.Env, v api.View, ok bool, inner int, focused bool)
 	var glyph, word, uptime string
 	if ok {
 		d := v.Display()
-		glyph = s.State(string(d)).Render(env.Glyphs.State(d, env.Frame))
-		word = s.StateWord(string(d)).Render(string(d))
+		glyph = s.State(d).Render(env.Glyphs.State(d, env.Frame))
+		word = s.StateWord(d).Render(string(d))
 		if v.Status == api.Running && v.StartedAt != nil {
 			uptime = word + s.Muted.Render(env.Glyphs.Separator+durationLabel(env.Now().Sub(*v.StartedAt)))
 		}

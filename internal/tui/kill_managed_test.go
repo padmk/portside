@@ -1,24 +1,15 @@
 package tui
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
-	"strconv"
 	"sync"
 	"testing"
 
 	"github.com/padmk/portside/internal/api"
-	"github.com/padmk/portside/internal/app"
-	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/paths"
 	procports "github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/ports"
+	"github.com/padmk/portside/internal/tui/tuitest"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -27,40 +18,19 @@ import (
 // another process, its new run is not stopped.
 func TestKillOnManagedPortDoesNotStopTheReplacementRun(t *testing.T) {
 	m := testModel(t)
-	dir := t.TempDir()
-	t.Setenv(app.Env("STATE_DIR"), dir)
-	token, epoch := signing.RandomHex(32), signing.NewEpoch()
-	if err := os.WriteFile(filepath.Join(dir, paths.TokenName), []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	var mu sync.Mutex
 	listeners := []api.ListenerView{{
 		Listener: procports.Listener{Port: 3000, PID: 4242, Command: "node", Start: "Thu Nov 26 10:00:00 2026"},
 		Managed:  true, Server: "web",
 	}}
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body []byte
-		switch r.URL.Path {
-		case "/api/health":
-			body, _ = json.Marshal(api.Daemon{App: app.ID, Name: app.Name, Version: app.Version, API: api.APIVersion})
-		case "/api/listeners":
-			mu.Lock()
-			body, _ = json.Marshal(map[string]any{"listeners": listeners})
-			mu.Unlock()
-		default:
-			body = []byte(`{"error":"not found"}`)
-			signing.ProveReply(w.Header(), r.Header, token, epoch, http.StatusNotFound, body)
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write(body)
-			return
+	m.env.Client = tuitest.Daemon(t, func(r *http.Request) (int, any) {
+		if r.URL.Path != "/api/listeners" {
+			return http.StatusNotFound, map[string]string{"error": "not found"}
 		}
-		signing.ProveReply(w.Header(), r.Header, token, epoch, http.StatusOK, body)
-		_, _ = w.Write(body)
-	}))
-	defer ts.Close()
-	u, _ := url.Parse(ts.URL)
-	port, _ := strconv.Atoi(u.Port())
-	m.env.Client = client.New(port)
+		mu.Lock()
+		defer mu.Unlock()
+		return http.StatusOK, map[string]any{"listeners": []api.ListenerView{listeners[0]}}
+	}, nil)
 
 	m.env.State = &api.State{Servers: []api.View{{Name: "web", PID: 4242, Port: 3000, Status: api.Running, CanStop: true, CanRestart: true}}}
 	pane := m.paneOf(keymap.ScopePorts).(*ports.Pane)

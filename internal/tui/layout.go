@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/tui/overlay"
@@ -344,10 +343,7 @@ func (m *model) withDialog(screen string) string {
 	box := d.View(m.env.Styles, m.env.Glyphs, m.width)
 	bw, bh := boxSize(box)
 	m.dialogAt = [2]int{max(0, (m.width-bw)/2), max(0, (m.height-bh)/2)}
-	dialog := lipgloss.NewLayer(box).X(m.dialogAt[0]).Y(m.dialogAt[1]).Z(1)
-	canvas := lipgloss.NewCanvas(m.width, m.height)
-	canvas.Compose(lipgloss.NewCompositor(lipgloss.NewLayer(screen), dialog))
-	return canvas.Render()
+	return overlay.Place(screen, box, m.dialogAt[0], m.dialogAt[1])
 }
 
 // dialogClick runs the choice under the pointer.

@@ -245,10 +245,10 @@ func (m *model) listener(t ui.Selection) (ports.Listener, bool) {
 
 // itemAct runs action id on a container, project or port target that
 // itemOff let through; false for the other kinds.
-func (m *model) itemAct(id string, t ui.Selection, confirmed bool) (tea.Cmd, bool) {
+func (m *model) itemAct(id string, t ui.Selection) (tea.Cmd, bool) {
 	switch t.Kind {
 	case ui.SelectContainer, ui.SelectProject:
-		return m.containerAct(id, t, confirmed), true
+		return m.containerAct(id, t), true
 	case ui.SelectPort:
 		return m.portAct(id, t), true
 	case ui.SelectNone, ui.SelectServer, ui.SelectGroup:
@@ -258,42 +258,51 @@ func (m *model) itemAct(id string, t ui.Selection, confirmed bool) (tea.Cmd, boo
 
 // containerAct runs a container or project action: requests as tracked
 // operations, the shell in the terminal, open and copy here.
-func (m *model) containerAct(id string, t ui.Selection, confirmed bool) tea.Cmd {
+func (m *model) containerAct(id string, t ui.Selection) tea.Cmd {
 	st := m.env.State
 	if t.Kind == ui.SelectProject {
 		id = containers.ProjectVerb(st, id, t.Name)
 		p, _ := containers.FindProject(st, t.Name)
 		ref, _ := containers.ComposeRef(p)
-		return m.containerOp(id, t, ref.Name, confirmed)
+		return m.containerOp(id, t, ref.ID)
 	}
 	c, _ := containers.Find(st, t)
 	switch id {
+	case "dismiss-job":
+		return m.containerOp(id, t, c.Name)
 	case "toggle":
-		return m.containerOp(containers.ToggleVerb(c), t, c.Name, confirmed)
+		return m.containerOp(containers.ToggleVerb(c), t, c.ID)
 	case "shell":
-		return logs.ContainerShell(m.env.Context, &m.env, c.Name)
+		return logs.ContainerShell(m.env.Context, &m.env, containers.Item(c))
 	case "open":
 		return act.Open(c.Name, containers.URL(&m.env, c))
 	case "copy-url":
 		return act.Copy(containers.URL(&m.env, c))
 	case "start-project", "stop-project", "down-project":
-		return m.containerOp(id, ui.ProjectItem(c.Project), c.Name, confirmed)
+		return m.containerOp(id, ui.ProjectItem(c.Project), c.ID)
 	}
-	return m.containerOp(id, t, c.Name, confirmed)
+	return m.containerOp(id, t, c.ID)
 }
 
 // containerOp runs a container request as a tracked operation on item,
 // through the container ref; removing a project's containers asks first.
-func (m *model) containerOp(id string, item ui.Selection, ref string, confirmed bool) tea.Cmd {
-	if id == "down-project" && !confirmed {
-		again := ui.ActMsg{ID: id, Item: item, Confirmed: true}
+func (m *model) containerOp(id string, item ui.Selection, ref string) tea.Cmd {
+	if ref == "" {
+		return m.warn("missing container reference, refresh the list")
+	}
+	if id == "down-project" {
+		again := ui.ActMsg{ID: id, Item: item, ConfirmedRef: ref}
 		return containers.ConfirmDown(item.Name, func() tea.Msg { return again })
 	}
+	return m.runContainerOp(id, item, ref)
+}
+
+func (m *model) runContainerOp(id string, item ui.Selection, ref string) tea.Cmd {
 	items := []ui.Selection{item}
 	if cmd := m.busy(items); cmd != nil {
 		return cmd
 	}
-	op := m.beginAs(containers.Progressive(id), items)
+	op := m.begin(id, items)
 	ctx := m.env.Context
 	if ctx == nil {
 		ctx = context.Background()
@@ -305,19 +314,9 @@ func (m *model) containerOp(id string, item ui.Selection, ref string, confirmed 
 	return tea.Batch(cmd, m.spin())
 }
 
-// beginAs records an operation whose pending word is verb.
-func (m *model) beginAs(verb string, items []ui.Selection) int {
-	m.opSeq++
-	for _, it := range items {
-		m.ops[it] = op{id: m.opSeq, verb: verb}
-		m.env.Pending[it] = verb
-	}
-	return m.opSeq
-}
-
 // portAct runs a port action: kill asks first (on a managed server's port
 // it stops the server instead, after asking that), free-port frees the
-// port for the blocked server, which starts only with its own Start.
+// port for the blocked server without requesting a start.
 func (m *model) portAct(id string, t ui.Selection) tea.Cmd {
 	l, _ := m.listener(t)
 	return m.listenerAct(id, t, l)
@@ -377,8 +376,8 @@ func confirmStopOnPort(l ports.Listener, yes tea.Cmd) tea.Cmd {
 }
 
 // freeServerPort asks before the daemon stops the process holding the
-// port of name, a server it reports blocked; name starts only with its own
-// Start. The dialog names the process from the snapshot, and the daemon
+// port of name, a server it reports blocked. The dialog names the
+// process from the snapshot, and the daemon
 // acts only while that process (pid and start time) still holds the port.
 func (m *model) freeServerPort(name string) tea.Cmd {
 	if why := ports.FreePortOff(&m.env, name); why != "" {
@@ -395,11 +394,11 @@ func (m *model) free(msg ports.FreeMsg) tea.Cmd {
 	if cmd := m.busy(items); cmd != nil {
 		return cmd
 	}
-	return tea.Batch(ports.Free(m.env.Client, m.beginAs("killing", items), items, msg), m.spin())
+	return tea.Batch(ports.Free(m.env.Client, m.begin("kill", items), items, msg), m.spin())
 }
 
 // freeDone ends a kill action's operation: it says when the port is free,
-// and when the process outlasted SIGTERM, offers to force kill it.
+// and when still busy, offers to force kill the current holder.
 func (m *model) freeDone(msg ports.FreeDoneMsg) tea.Cmd {
 	cmd := tea.Batch(m.finish(msg.Done), m.broadcast(msg.Done), m.spin())
 	if msg.Done.Err == nil {
@@ -423,14 +422,17 @@ func (m *model) selectContainer(it ui.Selection) tea.Cmd {
 // actMsg runs an action a pane or a confirmation sent: on a container,
 // project or port with the confirmation it may carry, else as act does.
 func (m *model) actMsg(msg ui.ActMsg) tea.Cmd {
-	if !msg.Confirmed {
+	if msg.ConfirmedRef == "" {
 		return m.act(msg.ID, msg.Item)
 	}
 	if why, _ := m.itemOff(msg.ID, msg.Item); why != "" {
 		return m.warn(msg.ID + ": " + why)
 	}
-	cmd, _ := m.itemAct(msg.ID, msg.Item, true)
-	return cmd
+	c, ok := containers.Find(m.env.State, ui.ContainerItem(msg.ConfirmedRef, ""))
+	if !ok || c.ID != msg.ConfirmedRef || c.Project != msg.Item.Name || !c.Compose() {
+		return m.warn("the project changed, confirm the removal again")
+	}
+	return m.runContainerOp(msg.ID, msg.Item, msg.ConfirmedRef)
 }
 
 // itemMenu is the menu of the containers or ports pane for target t:

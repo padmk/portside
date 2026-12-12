@@ -120,7 +120,7 @@ These work in every list and on every tab of the main panel.
 | `esc` | Clear the filter and a state filter | `:clear-filter` |
 | `n` | Add a server: the scan's proposals or an empty form | `:new` |
 
-A group's start takes its enabled servers that are not running, and its stop and restart the servers that run or wait for an automatic restart, as in the dashboard: the daemon picks them and says how many, which the menu and the footer show (`Restart group (2)`). A server or group with a start, stop or restart still in progress refuses another until it returns; a stop still goes through a start or restart in progress, which it cancels. The keyless actions are in the `x` menu, the command line and the palette.
+A group's Start applies to enabled servers the daemon can start. Stop includes servers waiting for an automatic restart. Restart applies only to members the daemon can restart now. The menu and footer show the daemon's counts (`Restart group (2)`). On a single stopped server, `r` still works. During an automatic retry delay, press `S` to start now. A server or group with a start, stop or restart still in progress refuses another until it returns; a stop still goes through a start or restart in progress, which it cancels. The keyless actions are in the `x` menu, the command line and the palette.
 
 ### Containers
 
@@ -218,13 +218,15 @@ Secret-looking values are hidden, as in the dashboard; `y` copies one without sh
 
 ## Containers
 
+The terminal UI uses the selected container's ID for actions that change it and for its shell. If another container takes its name while a project removal dialog is open, select the project again and confirm the removal.
+
 The container actions run in the daemon, which runs `docker compose` for the recreate, rebuild, pull and project actions. A compose job can take minutes: its project header shows a spinner and what it does, the Job tab streams its output and says how it ended (its output stays until the next job), and the project's start, stop, restart, recreate, rebuild, pull and down wait until it does (its shell and open do not); `:dismiss-job` hides the finished job. A container's Logs follow it across restarts and recreation; `a` on its Logs tab opens its shell too (its menu calls it Shell), its Shell tab takes the container's keys, and its Details tab's `x` menu has the container's actions. When the engine is not running, `:start-docker` starts it when the daemon knows how (`docker_start`, or a detected engine) ([Containers](containers.md)).
 
 ## Ports
 
 `d` kills the process on the port under the cursor, after a dialog that names the process, its PID and the port; on the port of a server the daemon manages it asks to stop the server instead (`Stop server api on port 3102?`). `:kill 3016` or `:kill 5141` names the port or the PID instead of the row and opens the pane for it; when several processes listen on the port, it asks for the PID. Processes the daemon protects (itself, and what looks like a system or container service, such as the runtime that publishes container ports) cannot be killed here, and the menu says why.
 
-A server whose port another process holds (`◎`, or blocked by a start that found the port taken) gets its port freed with `t` on that port's row, or `:free-port` on the server, which stops the other process and says when the port is free; the server then starts with `S` or `space`, never by itself. It asks first, naming the process, its PID and the port, with Cancel selected. Kill and `t` send `SIGTERM`; a process still holding the port after 5 seconds gets a second dialog offering Force kill (`SIGKILL`). Nothing is stopped if another process holds the port by then ([Killing processes](security.md#killing-processes)).
+A server whose port another process holds (`◎`, or blocked by a start that found the port taken) gets its port freed with `t` on that port's row, or `:free-port` on the server, which stops the other process and reports when the port is free. Freeing a port sends no start request. A pending automatic retry may start the server. Press `S` to start it now. It asks first, naming the process, its PID and the port, with Cancel selected. Kill and `t` send `SIGTERM`. If the port is still busy after 5 seconds, a second dialog offers Force kill (`SIGKILL`) for the process holding it now. Check its name and PID, as the holder may have changed. The daemon checks the confirmed process again before sending either signal ([Killing processes](security.md#killing-processes)).
 
 ## Editing the config
 

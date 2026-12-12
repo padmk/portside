@@ -33,116 +33,64 @@ func Default() *Registry {
 	}
 
 	list(ScopeServers)
-	for _, v := range [][3]string{
-		{"toggle", "space", "Start or stop"},
-		{"restart", "r", "Restart"},
-		{"start", "S", "Start"},
-		{"stop", "s", "Stop"},
-		{"attach", "a", "Attach to its terminal"},
-		{"open", "o", "Open in browser"},
-		{"copy-url", "y", "Copy URL"},
-		// e edits the server in a form; the editor and terminal apps open
-		// from the menu and the command line.
-		{"edit", "e", "Edit its config entry"},
-		{"shell", "E", "Shell in its folder"},
-		{"editor", "", "Open folder in editor"},
-		{"terminal", "", "Open a terminal app there"},
-		{"start-group", "", "Start group"},
-		{"stop-group", "", "Stop group"},
-		{"restart-group", "", "Restart group"},
-		{"toggle-enabled", "", "Enable or disable"},
-		{"free-port", "", "Free its port"},
-		{"clear-logs", "c", "Clear the daemon's scrollback"},
-		{"delete", "d", "Remove from config"},
-	} {
-		a := add(ScopeServers, "Servers", v[0], v[1], v[2])
-		// The menu lists start and stop with their keys; space toggles
-		// between them, which the footer says.
-		a.Menu, a.Optional = v[0] != "toggle", true
-		switch v[0] {
-		case "toggle", "start", "stop", "restart":
-			a.Arg = ArgServerOrGroup
-		case "start-group", "stop-group", "restart-group":
-			a.Arg = ArgGroup
-		default:
-			a.Arg = ArgServer
-		}
-		switch v[0] {
-		case "toggle", "restart", "attach", "open", "edit":
-			a.Footer = true
-		case "clear-logs", "delete":
-			a.Destructive = true
-		}
-		switch v[0] {
-		case "toggle":
-			a.Short = "start/stop"
-		case "clear-logs":
-			a.Short = "clear"
-		}
-	}
-	for _, v := range [][3]string{
-		{"open-detail", "enter", "Show logs, or fold a group"},
-		{"collapse-all", "-", "Fold all groups"},
-		{"expand-all", "=", "Unfold all groups"},
-		{"filter", "/", "Filter"},
-		{"clear-filter", "esc", "Clear filter"},
-	} {
-		a := add(ScopeServers, "Servers", v[0], v[1], v[2])
-		switch v[0] {
-		case "open-detail":
-			a.Footer, a.Short = true, "logs"
-		case "filter":
-			a.Footer = true
-		}
-	}
-
-	newServer := add(ScopeServers, "Servers", "new", "n", "New server: scan proposals or a form")
-	newServer.Menu = true
+	r.pane(ScopeServers, []Action{
+		{ID: "toggle", Keys: []string{"space"}, Help: "Start or stop", Arg: ArgServerOrGroup, Footer: true, Short: "start/stop"},
+		{ID: "restart", Keys: []string{"r"}, MenuLabel: "Restart", Arg: ArgServerOrGroup, Footer: true},
+		{ID: "start", Keys: []string{"S"}, MenuLabel: "Start", Arg: ArgServerOrGroup},
+		{ID: "stop", Keys: []string{"s"}, MenuLabel: "Stop", Arg: ArgServerOrGroup},
+		{ID: "attach", Keys: []string{"a"}, Help: "Attach to its terminal", MenuLabel: "Attach", Arg: ArgServer, Footer: true},
+		{ID: "open", Keys: []string{"o"}, MenuLabel: "Open in browser", Arg: ArgServer, Footer: true},
+		{ID: "copy-url", Keys: []string{"y"}, MenuLabel: "Copy URL", Arg: ArgServer},
+		{ID: "edit", Keys: []string{"e"}, Help: "Edit its config entry", MenuLabel: "Edit config entry", Arg: ArgServer, Footer: true},
+		{ID: "shell", Keys: []string{"E"}, Help: "Shell in its folder", MenuLabel: "Shell in folder", Arg: ArgServer},
+		{ID: "editor", Help: "Open folder in editor", MenuLabel: "Open in editor", Arg: ArgServer},
+		{ID: "terminal", Help: "Open a terminal app there", MenuLabel: "Open in terminal app", Arg: ArgServer},
+		{ID: "start-group", MenuLabel: "Start group", Arg: ArgGroup},
+		{ID: "stop-group", MenuLabel: "Stop group", Arg: ArgGroup},
+		{ID: "restart-group", MenuLabel: "Restart group", Arg: ArgGroup},
+		{ID: "toggle-enabled", MenuLabel: "Enable or disable", Arg: ArgServer},
+		{ID: "free-port", MenuLabel: "Free its port", Arg: ArgServer},
+		{ID: "clear-logs", Keys: []string{"c"}, Help: "Clear the daemon's scrollback", MenuLabel: "Clear scrollback", Arg: ArgServer, Short: "clear", Destructive: true},
+		{ID: "delete", Keys: []string{"d"}, MenuLabel: "Remove from config", Arg: ArgServer, Destructive: true},
+		{ID: "open-detail", Keys: []string{"enter"}, Help: "Show logs, or fold a group", Footer: true, Short: "logs"},
+		{ID: "collapse-all", Keys: []string{"-"}, Help: "Fold all groups"},
+		{ID: "expand-all", Keys: []string{"="}, Help: "Unfold all groups"},
+		{ID: "filter", Keys: []string{"/"}, Help: "Filter", Footer: true},
+		{ID: "clear-filter", Keys: []string{"esc"}, Help: "Clear filter"},
+		{ID: "new", Keys: []string{"n"}, Help: "New server: scan proposals or a form"},
+	})
 
 	list(ScopeLogs)
-	for _, v := range [][3]string{
-		{"search", "/", "Search"},
-		{"next-match", "n", "Next match"},
-		{"prev-match", "N", "Previous match"},
-		{"keep-matching", "F", "Only matching lines"},
-		{"follow", "f", "Follow new output"},
-		{"wrap", "w", "Wrap lines"},
-		{"timestamps", "t", "Time column"},
-		{"visual", "v", "Select lines"},
-		{"select-down", "shift+down", "Select down"},
-		{"select-up", "shift+up", "Select up"},
-		{"yank", "y", "Copy line"},
-		{"scroll-left", "H", "Scroll left"},
-		{"scroll-right", "L", "Scroll right"},
-		{"attach", "a", "Attach to its terminal"},
-		{"clear-logs", "c", "Clear the daemon's scrollback"},
-		{"back", "esc", "Clear the search, then back"},
-	} {
-		a := add(ScopeLogs, "Logs", v[0], v[1], v[2])
-		switch v[0] {
-		case "visual":
-			a.Short = "select"
-		case "clear-logs":
-			a.Short, a.Destructive = "clear", true
-		}
-		switch v[0] {
-		case "search", "follow", "wrap", "visual", "attach":
-			a.Footer = true
-		}
-		switch v[0] {
-		case "search", "keep-matching", "follow", "wrap", "timestamps", "visual", "yank", "attach", "clear-logs":
-			a.Menu = true
-		}
-	}
+	r.pane(ScopeLogs, []Action{
+		{ID: "search", Keys: []string{"/"}, MenuLabel: "Search", Footer: true},
+		{ID: "next-match", Keys: []string{"n"}, Help: "Next match"},
+		{ID: "prev-match", Keys: []string{"N"}, Help: "Previous match"},
+		{ID: "keep-matching", Keys: []string{"F"}, Help: "Only matching lines", MenuLabel: "Only matching"},
+		{ID: "follow", Keys: []string{"f"}, Help: "Follow new output", MenuLabel: "Follow", Footer: true},
+		{ID: "wrap", Keys: []string{"w"}, MenuLabel: "Wrap lines", Footer: true},
+		{ID: "timestamps", Keys: []string{"t"}, MenuLabel: "Time column"},
+		{ID: "visual", Keys: []string{"v"}, MenuLabel: "Select lines", Footer: true, Short: "select"},
+		{ID: "select-down", Keys: []string{"shift+down"}, Help: "Select down"},
+		{ID: "select-up", Keys: []string{"shift+up"}, Help: "Select up"},
+		{ID: "yank", Keys: []string{"y"}, MenuLabel: "Copy line"},
+		{ID: "scroll-left", Keys: []string{"H"}, Help: "Scroll left"},
+		{ID: "scroll-right", Keys: []string{"L"}, Help: "Scroll right"},
+		{ID: "attach", Keys: []string{"a"}, Help: "Attach to its terminal", MenuLabel: "Attach", Footer: true},
+		{ID: "clear-logs", Keys: []string{"c"}, Help: "Clear the daemon's scrollback", MenuLabel: "Clear scrollback", Short: "clear", Destructive: true},
+		{ID: "back", Keys: []string{"esc"}, Help: "Clear the search, then back"},
+	})
 
 	list(ScopeDetail)
-	copyValue := add(ScopeDetail, "Details, Env, Metrics", "copy", "y", "Copy the value under the cursor (:copy on Logs: the line)")
-	copyValue.Footer, copyValue.Short = true, "copy"
-	add(ScopeDetail, "Details, Env, Metrics", "copy-dir", "", "Copy the directory (:copy-dir from any tab)")
-	add(ScopeDetail, "Details, Env, Metrics", "back", "esc", "Back to the list")
+	r.pane(ScopeDetail, []Action{
+		{ID: "copy", Keys: []string{"y"}, Help: "Copy the value under the cursor (:copy on Logs: the line)", Footer: true},
+		{ID: "copy-dir", Help: "Copy the directory (:copy-dir from any tab)"},
+		{ID: "back", Keys: []string{"esc"}, Help: "Back to the list"},
+	})
 
-	containerActions(add, list)
-	portActions(add, list)
+	list(ScopeContainers)
+	r.containerActions()
+	list(ScopePorts)
+	r.portActions()
 
 	global := func(group, id, keys, help string) *Action { return add(ScopeGlobal, group, id, keys, help) }
 	for _, v := range [][3]string{
@@ -182,8 +130,8 @@ func Default() *Registry {
 	icons := global("General", "icons", "", "Next icon set")
 	icons.Arg, icons.Optional = ArgIcons, true
 	global("General", "reconnect", "R", "Reconnect")
-	global("Config", "config", "", "Edit the config in your editor").Menu = true
-	global("Config", "settings", "", "Settings").Menu = true
+	global("Config", "config", "", "Edit the config in your editor")
+	global("Config", "settings", "", "Settings")
 	scan := global("Config", "scan", "", "Scan a folder for projects")
 	scan.Arg, scan.Optional = ArgText, true
 	global("General", "messages", "", "Messages")

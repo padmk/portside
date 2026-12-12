@@ -11,6 +11,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/tui/overlay"
 	"github.com/padmk/portside/internal/tui/ui"
+	"github.com/padmk/portside/internal/viewfmt"
 )
 
 // SetupOff is why `:setup` and `:doctor` do nothing: coding agents are set
@@ -202,9 +203,9 @@ func (a *agents) lines(env *ui.Env, inner int) (lines []string, cursorLine int) 
 			default:
 				text += ": already connected"
 			}
-			add(style.Render(pad(mark, 7, "")) + s.Text.Render(plain(text)))
+			add(style.Render(pad(mark, 7, "")) + s.Text.Render(viewfmt.PlainText(text)))
 			if r.Command != "" {
-				add("       " + s.Muted.Render("run it yourself: ") + s.Text.Render(plain(r.Command)))
+				add("       " + s.Muted.Render("run it yourself: ") + s.Text.Render(viewfmt.PlainText(r.Command)))
 			}
 		}
 	case len(a.items) == 0 && a.err == "":
@@ -212,7 +213,7 @@ func (a *agents) lines(env *ui.Env, inner int) (lines []string, cursorLine int) 
 	default:
 		labelW := 0
 		for _, it := range a.items {
-			labelW = max(labelW, ansi.StringWidth(plain(it.Label)))
+			labelW = max(labelW, ansi.StringWidth(viewfmt.PlainText(it.Label)))
 		}
 		for i, it := range a.items {
 			box := "[ ]"
@@ -222,19 +223,19 @@ func (a *agents) lines(env *ui.Env, inner int) (lines []string, cursorLine int) 
 			if i == a.cursor {
 				cursorLine = len(lines)
 			}
-			check := s.Text.Render(box + " " + pad(plain(it.Label), labelW, ""))
+			check := s.Text.Render(box + " " + pad(viewfmt.PlainText(it.Label), labelW, ""))
 			lines = append(lines, check+s.Muted.Render("  "+stateWord(it.State)))
 			// The check box and the label check the item.
 			cl.line(i)
 			cl.on(0, ansi.StringWidth(check), "space")
 			if it.Detail != "" && it.State != agentsetup.OK {
-				add("    " + s.Muted.Render(plain(it.Detail)))
+				add("    " + s.Muted.Render(viewfmt.PlainText(it.Detail)))
 			}
 		}
 	}
 	if a.err != "" {
 		add("")
-		add(s.Error.Render(plain(a.err)))
+		add(s.Error.Render(viewfmt.PlainText(a.err)))
 	}
 	if a.busy {
 		add("")

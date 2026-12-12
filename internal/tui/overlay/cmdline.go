@@ -9,6 +9,7 @@ import (
 
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/theme"
+	"github.com/padmk/portside/internal/tui/ui"
 )
 
 // Completer returns the completions of the word at a rune index of a line.
@@ -46,9 +47,6 @@ func NewCmdLine(history []string, complete Completer) *CmdLine {
 
 // Value is the text without the colon.
 func (c *CmdLine) Value() string { return string(c.text) }
-
-// Cursor is the cursor's rune index into Value.
-func (c *CmdLine) Cursor() int { return c.cursor }
 
 // Rows is the height View takes: 2 while there are completions to show.
 func (c *CmdLine) Rows() int {
@@ -90,13 +88,7 @@ func (c *CmdLine) Backspace() {
 
 // DeleteWord deletes the word before the cursor and the spaces after it.
 func (c *CmdLine) DeleteWord() {
-	i := c.cursor
-	for i > 0 && unicode.IsSpace(c.text[i-1]) {
-		i--
-	}
-	for i > 0 && !unicode.IsSpace(c.text[i-1]) {
-		i--
-	}
+	i := ui.WordStart(c.text[:c.cursor])
 	c.text = append(c.text[:i], c.text[c.cursor:]...)
 	c.cursor = i
 	c.edited()

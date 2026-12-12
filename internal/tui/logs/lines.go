@@ -35,6 +35,17 @@ const tabWidth = 8
 // (viewfmt.PlainRune), so the text holds no control character outside the
 // SGR and hyperlink sequences it keeps.
 func Clean(raw string, at time.Time) Line {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < ' ' || raw[i] > '~' {
+			return cleanControls(raw, at)
+		}
+	}
+	// A buffered line must not retain an entire backlog.
+	text := strings.Clone(raw)
+	return Line{At: at, Text: text, Plain: text, Rule: parseRule(text)}
+}
+
+func cleanControls(raw string, at time.Time) Line {
 	raw = logbuf.RedrawLine(raw, keepSequence)
 	var out strings.Builder
 	color := false

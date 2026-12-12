@@ -3,12 +3,8 @@ package tui
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,13 +12,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/padmk/portside/internal/api"
-	"github.com/padmk/portside/internal/app"
-	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/paths"
 	procports "github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/ports"
+	"github.com/padmk/portside/internal/tui/tuitest"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -37,7 +30,7 @@ func TestKillSendsTheConfirmedProcess(t *testing.T) {
 	}}
 	var gotKill *api.KillRequest
 	m := testModel(t)
-	m.env.Client = fakeDaemon(t, func(r *http.Request) (int, any) {
+	m.env.Client = tuitest.Daemon(t, func(r *http.Request) (int, any) {
 		switch r.URL.Path {
 		case "/api/listeners":
 			mu.Lock()
@@ -52,7 +45,7 @@ func TestKillSendsTheConfirmedProcess(t *testing.T) {
 			return http.StatusOK, api.KillReply{Code: api.KillFree}
 		}
 		return http.StatusNotFound, map[string]string{"error": "not found"}
-	})
+	}, nil)
 
 	// Open ports pane and load initial list: python3 pid 4242 start 10:00:00.
 	p := m.paneOf(keymap.ScopePorts).(*ports.Pane)
@@ -101,36 +94,9 @@ func TestKillSendsTheConfirmedProcess(t *testing.T) {
 	}
 }
 
-// fakeDaemon is a client of a daemon that answers health itself and every
-// other request with handle's status and JSON body.
-func fakeDaemon(t *testing.T, handle func(r *http.Request) (int, any)) *client.Client {
-	t.Helper()
-	const token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	epoch := signing.NewEpoch()
-	t.Setenv(app.Env("STATE_DIR"), t.TempDir())
-	if err := os.WriteFile(filepath.Join(paths.StateDir(), paths.TokenName), []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		status, reply := http.StatusOK, any(api.Daemon{App: app.ID, Name: app.Name, Version: app.Version, API: api.APIVersion})
-		if r.URL.Path != "/api/health" {
-			status, reply = handle(r)
-		}
-		body, _ := json.Marshal(reply)
-		signing.ProveReply(w.Header(), r.Header, token, epoch, status, body)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(ts.Close)
-	u, _ := url.Parse(ts.URL)
-	port, _ := strconv.Atoi(u.Port())
-	return client.New(port)
-}
-
 // Free port on a blocked server frees the port and starts nothing: the
 // server keeps its ordinary Start. The answer says when the port is free,
-// and a holder that outlasts SIGTERM is offered Force kill, which also
+// and the current holder is offered Force kill, which also
 // starts nothing.
 func TestFreePortOfABlockedServerStartsNothing(t *testing.T) {
 	for _, busy := range []bool{false, true} {
@@ -138,7 +104,7 @@ func TestFreePortOfABlockedServerStartsNothing(t *testing.T) {
 		var calls []string
 		var kills []api.KillRequest
 		m := testModel(t)
-		m.env.Client = fakeDaemon(t, func(r *http.Request) (int, any) {
+		m.env.Client = tuitest.Daemon(t, func(r *http.Request) (int, any) {
 			mu.Lock()
 			defer mu.Unlock()
 			calls = append(calls, r.URL.Path)
@@ -149,11 +115,11 @@ func TestFreePortOfABlockedServerStartsNothing(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			kills = append(kills, req)
 			if busy && !req.Force {
-				holder := procports.Listener{Port: 3000, PID: 4242, Command: "python3", Start: "S"}
+				holder := procports.Listener{Port: 3000, PID: 4243, Command: "node", Start: "T"}
 				return http.StatusConflict, api.KillReply{Code: api.KillBusy, Error: "port 3000 is still busy", Holder: &holder}
 			}
 			return http.StatusOK, api.KillReply{Code: api.KillFree}
-		})
+		}, nil)
 		st := *m.env.State
 		st.Servers = slices.Clone(st.Servers)
 		for i := range st.Servers {
@@ -182,8 +148,8 @@ func TestFreePortOfABlockedServerStartsNothing(t *testing.T) {
 		}
 		confirm()
 		if busy {
-			if m.confirm == nil || m.confirm.Confirm != "Force kill" {
-				t.Fatalf("a holder that outlasts SIGTERM: dialog %+v", m.confirm)
+			if m.confirm == nil || m.confirm.Confirm != "Force kill" || !strings.Contains(m.confirm.Body, "node (pid 4243)") || strings.Contains(m.confirm.Body, "SIGTERM") {
+				t.Fatalf("new holder: dialog %+v", m.confirm)
 			}
 			confirm()
 		}
@@ -197,11 +163,40 @@ func TestFreePortOfABlockedServerStartsNothing(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Fatalf("busy %v: requests %v, want only the kill action, no Start", busy, got)
 		}
-		if last := sent[len(sent)-1]; last.Force != busy || last.PID != 4242 || last.Start != "S" {
+		if len(sent) != len(want) || sent[0].Force || sent[0].PID != 4242 || sent[0].Start != "S" {
 			t.Fatalf("busy %v: kill requests %+v", busy, sent)
+		}
+		if busy && (!sent[1].Force || sent[1].PID != 4243 || sent[1].Start != "T") {
+			t.Fatalf("force kill did not name the new holder: %+v", sent[1])
 		}
 		if m.notice == nil || m.notice.Text != "port 3000 is free" {
 			t.Errorf("busy %v: notice %+v, want that the port is free", busy, m.notice)
+		}
+	}
+}
+
+func TestFreeChecksTheReply(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		reply  any
+		free   bool
+	}{
+		{http.StatusOK, struct{}{}, false},
+		{http.StatusOK, api.KillReply{Code: api.KillBusy}, false},
+		{http.StatusBadRequest, api.KillReply{Code: api.KillBusy, Holder: &procports.Listener{Port: 3000, PID: 12, Start: "T"}}, false},
+		{http.StatusOK, api.KillReply{Code: api.KillFree, Error: "could not check"}, false},
+		{http.StatusOK, api.KillReply{Code: api.KillFree}, true},
+	} {
+		c := tuitest.Daemon(t, func(*http.Request) (int, any) {
+			return tc.status, tc.reply
+		}, nil)
+		holder := procports.Listener{Port: 3000, PID: 42, Command: "node", Start: "S"}
+		result := ports.Free(c, 1, nil, ports.FreeMsg{Holder: holder})().(ports.FreeDoneMsg)
+		if result.Busy != nil {
+			t.Errorf("unexpected escalation on HTTP %d: %+v", tc.status, result.Busy)
+		}
+		if (result.Done.Err == nil) != tc.free {
+			t.Errorf("reply %+v: error %v, want free %v", tc.reply, result.Done.Err, tc.free)
 		}
 	}
 }

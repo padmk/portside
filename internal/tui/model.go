@@ -286,9 +286,6 @@ func (m *model) handle(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ui.FocusListMsg:
 		m.focusPane(m.leftActive)
 		return m, m.followSelection()
-	case ui.ModeMsg:
-		m.setMode(msg.Mode, m.focus)
-		return m, nil
 	case ui.ConfirmMsg:
 		m.confirm = &msg
 		m.dialog = &overlay.Dialog{Title: msg.Title, Body: msg.Body, Confirm: msg.Confirm}
@@ -588,7 +585,7 @@ func (m *model) decide(yes bool) tea.Cmd {
 
 // globals are the global actions the root model carries out, by id.
 // Every global action of the registry has one (model_test.go checks), and
-// the pane scopes' actions run in panes (paneActions) or on a target
+// the pane scopes' actions run in panes or on a target
 // (targetActions).
 func (m *model) globals() map[string]func() tea.Cmd {
 	main := func(id string) func() tea.Cmd {

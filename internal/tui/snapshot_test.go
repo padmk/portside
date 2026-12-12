@@ -1,16 +1,10 @@
 package tui
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,15 +16,14 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/padmk/portside/internal/api"
-	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/live"
 	"github.com/padmk/portside/internal/tui/theme"
+	"github.com/padmk/portside/internal/tui/tuitest"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -111,68 +104,34 @@ func snapshotListeners() []api.ListenerView {
 	}
 }
 
-// snapshotDaemon answers the requests the frames make (the ports, the
-// edit form's spec, the Computers overlay, the logs) with proven replies,
-// and streams snapshotLogs to every terminal WebSocket until done closes.
-func snapshotDaemon(t *testing.T, done <-chan struct{}) int {
+// snapshotDaemon serves the fixtures for the ports, the edit form, the
+// Computers overlay and every terminal WebSocket.
+func snapshotDaemon(t *testing.T) *client.Client {
 	t.Helper()
-	state := t.TempDir()
-	t.Setenv(app.Env("STATE_DIR"), state)
-	t.Setenv(app.Env("CONFIG"), filepath.Join(t.TempDir(), "none.toml"))
-	token := signing.RandomHex(32)
-	if err := os.WriteFile(filepath.Join(state, "auth-token"), []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	epoch := signing.NewEpoch()
 	port := 4100
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reply := func(status int, v any) {
-			var body []byte
-			if s, ok := v.(string); ok {
-				body = []byte(s)
-			} else {
-				body, _ = json.Marshal(v)
-			}
-			signing.ProveReply(w.Header(), r.Header, token, epoch, status, body)
-			w.WriteHeader(status)
-			_, _ = w.Write(body)
-		}
+	return tuitest.Daemon(t, func(r *http.Request) (int, any) {
 		p := r.URL.Path
 		switch {
-		case p == "/api/health":
-			reply(http.StatusOK, api.Daemon{App: app.ID, Version: "test", PID: 1})
 		case p == "/api/listeners":
-			reply(http.StatusOK, map[string]any{"listeners": snapshotListeners()})
+			return http.StatusOK, map[string]any{"listeners": snapshotListeners()}
 		case strings.HasSuffix(p, "/spec"):
-			reply(http.StatusOK, config.Spec{Name: "web", Group: "shop", Dir: "shop/web", Cmd: "pnpm dev --port {PORT}", Port: &port,
-				Env: map[string]string{"NODE_ENV": "development", "LONG": strings.Repeat("x", 120)}})
+			return http.StatusOK, config.Spec{Name: "web", Group: "shop", Dir: "shop/web", Cmd: "pnpm dev --port {PORT}", Port: &port,
+				Env: map[string]string{"NODE_ENV": "development", "LONG": strings.Repeat("x", 120)}}
 		case p == "/api/remote":
-			reply(http.StatusOK, api.RemoteOverview{})
+			return http.StatusOK, api.RemoteOverview{}
 		case p == "/api/remote/peers":
-			reply(http.StatusOK, map[string]any{"prompt": ""})
-		case strings.HasSuffix(p, "/terminal"):
-			h := http.Header{}
-			signing.Prove(h, r.Header, token, epoch)
-			for k, v := range h {
-				w.Header()[k] = v
-			}
-			ws, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				return
-			}
-			defer ws.CloseNow()
-			_ = ws.Write(r.Context(), websocket.MessageBinary, []byte(snapshotLogs))
-			<-done
+			return http.StatusOK, map[string]any{"prompt": ""}
 		case strings.HasSuffix(p, "/logs"):
-			reply(http.StatusOK, "")
+			return http.StatusOK, ""
 		default:
-			reply(http.StatusNotFound, map[string]string{"error": "no such endpoint"})
+			return http.StatusNotFound, map[string]string{"error": "no such endpoint"}
 		}
-	}))
-	t.Cleanup(srv.Close)
-	_, p, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	n, _ := strconv.Atoi(p)
-	return n
+	}, func(r *http.Request, ws *websocket.Conn) {
+		if strings.HasSuffix(r.URL.Path, "/terminal") {
+			_ = ws.Write(r.Context(), websocket.MessageBinary, []byte(snapshotLogs))
+			<-r.Context().Done()
+		}
+	})
 }
 
 // harness runs a model's commands as the program does, concurrently, and
@@ -250,14 +209,15 @@ func (h *harness) key(k string) { h.send(keyMsg(h.t, k)) }
 // the focused servers list.
 func snapshotModel(t *testing.T) *harness {
 	t.Helper()
-	done := make(chan struct{})
-	port := snapshotDaemon(t, done)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() { cancel(); close(done) })
-	m := newModel(client.New(port), live.New(), ui.Session{}, prefs{}, theme.TerminalFamily, "", theme.Unicode)
+	return snapshotWith(t, snapshotDaemon(t))
+}
+
+func snapshotWith(t *testing.T, c *client.Client) *harness {
+	t.Helper()
+	m := newModel(c, live.New(), ui.Session{}, prefs{}, theme.TerminalFamily, "", theme.Unicode)
 	now := time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)
 	m.env.Now = func() time.Time { return now }
-	m.env.Context = ctx
+	m.env.Context = t.Context()
 	h := &harness{t: t, m: m, msgs: make(chan tea.Msg, 4096)}
 	h.send(tea.WindowSizeMsg{Width: 120, Height: 40})
 	h.send(ui.ConnMsg{Connected: true})
@@ -297,8 +257,9 @@ func TestSnapshotMatrixStaysAligned(t *testing.T) {
 			for _, g := range theme.GlyphSets() {
 				m.style(l.f, l.dark, g, l.mono)
 				name := fmt.Sprintf("%dx%d %s %s", size[0], size[1], l.name, g.ID)
-				checkFrame(t, name, m.screen(), size[0], size[1], g)
-				checkPaneBorders(t, name, m.screen(), m.rects, g)
+				frame := m.screen()
+				checkFrame(t, name, frame, size[0], size[1], g)
+				checkPaneBorders(t, name, frame, m.rects, g)
 				frames++
 			}
 		}

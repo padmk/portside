@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,13 +18,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/padmk/portside/internal/api"
-	"github.com/padmk/portside/internal/app"
-	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/discover"
-	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/tui/form"
 	"github.com/padmk/portside/internal/tui/theme"
+	"github.com/padmk/portside/internal/tui/tuitest"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -161,63 +157,41 @@ type fakeDaemon struct {
 	refuse   map[string]string
 }
 
-func (f *fakeDaemon) handler(token, epoch string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reply := func(status int, v any) {
-			body, _ := json.Marshal(v)
-			signing.ProveReply(w.Header(), r.Header, token, epoch, status, body)
-			w.WriteHeader(status)
-			_, _ = w.Write(body)
+func (f *fakeDaemon) handle(r *http.Request) (int, any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch r.Method + " " + r.URL.Path {
+	case "GET /api/config":
+		return http.StatusOK, api.ConfigDoc{Path: "/x/c.toml", Text: f.text, Revision: f.rev}
+	case "PUT /api/config":
+		var body struct{ Text, Revision string }
+		data, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(data, &body)
+		f.puts = append(f.puts, body.Revision+"|"+body.Text)
+		if status, msg := f.put(body.Text, body.Revision); status != http.StatusOK {
+			return status, map[string]string{"error": msg}
 		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		switch r.Method + " " + r.URL.Path {
-		case "GET /api/health":
-			reply(http.StatusOK, api.Daemon{App: app.ID, Version: "test", PID: 1})
-		case "GET /api/config":
-			reply(http.StatusOK, api.ConfigDoc{Path: "/x/c.toml", Text: f.text, Revision: f.rev})
-		case "PUT /api/config":
-			var body struct{ Text, Revision string }
-			data, _ := io.ReadAll(r.Body)
-			_ = json.Unmarshal(data, &body)
-			f.puts = append(f.puts, body.Revision+"|"+body.Text)
-			if status, msg := f.put(body.Text, body.Revision); status != http.StatusOK {
-				reply(status, map[string]string{"error": msg})
-				return
-			}
-			f.text, f.rev = body.Text, "r"+strconv.Itoa(len(f.puts)+1)
-			reply(http.StatusOK, api.State{Servers: []api.View{{Name: "web", Status: api.Running, Stale: true, CanStop: true, CanRestart: true}}})
-		case "GET /api/free-port":
-			reply(http.StatusOK, map[string]int{"port": f.freePort})
-		case "POST /api/servers":
-			var sp config.Spec
-			data, _ := io.ReadAll(r.Body)
-			_ = json.Unmarshal(data, &sp)
-			if msg := f.refuse[sp.Name]; msg != "" {
-				reply(http.StatusBadRequest, map[string]string{"error": msg})
-				return
-			}
-			f.adds = append(f.adds, sp)
-			reply(http.StatusOK, api.State{})
-		default:
-			reply(http.StatusNotFound, map[string]string{"error": "no such endpoint"})
+		f.text, f.rev = body.Text, "r"+strconv.Itoa(len(f.puts)+1)
+		return http.StatusOK, api.State{Servers: []api.View{{Name: "web", Status: api.Running, Stale: true, CanStop: true, CanRestart: true}}}
+	case "GET /api/free-port":
+		return http.StatusOK, map[string]int{"port": f.freePort}
+	case "POST /api/servers":
+		var sp config.Spec
+		data, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(data, &sp)
+		if msg := f.refuse[sp.Name]; msg != "" {
+			return http.StatusBadRequest, map[string]string{"error": msg}
 		}
-	})
+		f.adds = append(f.adds, sp)
+		return http.StatusOK, api.State{}
+	default:
+		return http.StatusNotFound, map[string]string{"error": "no such endpoint"}
+	}
 }
 
 func testEnv(t *testing.T, f *fakeDaemon) *ui.Env {
 	t.Helper()
-	state := t.TempDir()
-	t.Setenv(app.Env("STATE_DIR"), state)
-	token := signing.RandomHex(32)
-	if err := os.WriteFile(filepath.Join(state, "auth-token"), []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(f.handler(token, signing.NewEpoch()))
-	t.Cleanup(srv.Close)
-	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	n, _ := strconv.Atoi(port)
-	return &ui.Env{Client: client.New(n), Styles: theme.New(theme.TerminalFamily.Variant(true)), Glyphs: theme.Unicode}
+	return &ui.Env{Client: tuitest.Daemon(t, f.handle, nil), Styles: theme.New(theme.TerminalFamily.Variant(true)), Glyphs: theme.Unicode}
 }
 
 // fakeEditor stands for the user's editor: edit changes the file's text;

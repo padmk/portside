@@ -28,12 +28,12 @@ func envLayout(spec config.Spec) layout {
 // envFields are the configured variables by name, secret values hidden
 // unless revealed (masking first, then the layout makes what is shown
 // terminal-safe), and the line saying where they come from.
-func envFields(env *ui.Env, spec config.Spec, reveal bool, source string) []field {
+func envFields(env *ui.Env, spec config.Spec, reveal bool, source string) []Fact {
 	s := env.Styles
 	if len(spec.Env) == 0 {
-		return []field{
-			{value: "No variables set for this server", style: s.Muted, info: true},
-			{value: source, style: s.Muted, info: true, gap: true},
+		return []Fact{
+			{Value: "No variables set for this server", Style: s.Muted, Note: true},
+			{Value: source, Style: s.Muted, Note: true, gap: true},
 		}
 	}
 	keys := make([]string, 0, len(spec.Env))
@@ -41,20 +41,20 @@ func envFields(env *ui.Env, spec config.Spec, reveal bool, source string) []fiel
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	fields := []field{{value: "From the config; the process also gets the login shell's environment.", style: s.Muted, info: true}}
+	fields := []Fact{{Value: "From the config; the process also gets the login shell's environment.", Style: s.Muted, Note: true}}
 	hidden := false
 	for i, k := range keys {
 		raw := spec.Env[k]
-		f := field{label: k, value: raw, style: s.Text, copy: raw, gap: i == 0}
+		f := Fact{Label: k, Value: raw, Style: s.Text, Copy: raw, gap: i == 0}
 		if isSecretEnv(k, raw) {
 			f.secret = true
 			if !reveal {
-				f.value, f.style, hidden = secretMask, s.Muted, true
+				f.Value, f.Style, hidden = secretMask, s.Muted, true
 			}
 		}
-		if f.copy == "" {
+		if f.Copy == "" {
 			// An empty value is still a value to show.
-			f.value = `""`
+			f.Value = `""`
 		}
 		fields = append(fields, f)
 	}
@@ -62,5 +62,5 @@ func envFields(env *ui.Env, spec config.Spec, reveal bool, source string) []fiel
 	if hidden {
 		tail = strings.TrimPrefix(source+env.Glyphs.Separator+"secrets hidden", env.Glyphs.Separator)
 	}
-	return append(fields, field{value: tail, style: s.Muted, info: true, gap: true})
+	return append(fields, Fact{Value: tail, Style: s.Muted, Note: true, gap: true})
 }

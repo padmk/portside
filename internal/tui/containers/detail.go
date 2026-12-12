@@ -122,7 +122,7 @@ func (d *Detail) sync(env *ui.Env) tea.Cmd {
 		// The open tab stays: a recreated container (a new id) keeps its
 		// Job tab while the job shows, and one without a job falls back to
 		// Logs below.
-		d.facts.Reset()
+		d.facts = detail.Facts{}
 		cmds = append(cmds, d.logs.ShowContainer(env, name))
 	}
 	if d.wantJob && ok && c.Job != nil && c.Job.Running {
@@ -204,7 +204,7 @@ func (d *Detail) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 			if m.Button == tea.MouseWheelUp {
 				dir = -1
 			}
-			d.facts.Wheel(dir)
+			d.facts.ScrollBy(dir * ui.WheelRows)
 			return tea.Batch(cmds...)
 		}
 		m.X, m.Y = m.X-2, m.Y-1
@@ -297,15 +297,15 @@ func (d *Detail) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 }
 
 func (d *Detail) copyField() tea.Cmd {
-	label, value, ok := d.facts.Current()
-	if !ok || value == "" {
+	f, ok := d.facts.Current()
+	if !ok || f.Copy == "" {
 		return ui.Notice(ui.LevelInfo, "nothing to copy here")
 	}
-	what := label
+	what := f.Label
 	if what == "" {
 		what = "the line"
 	}
-	return tea.Batch(tea.SetClipboard(value), ui.Notice(ui.LevelSuccess, "copied "+viewfmt.PlainText(what)))
+	return tea.Batch(tea.SetClipboard(f.Copy), ui.Notice(ui.LevelSuccess, "copied "+viewfmt.PlainText(what)))
 }
 
 // details are the Details tab's values: what the snapshot says, then what
@@ -335,7 +335,7 @@ func (d *Detail) details(env *ui.Env, c docker.Container) []detail.Fact {
 	if c.OOMKilled {
 		state += ", killed: out of memory"
 	}
-	add("State", state, s.State(string(st.Display)))
+	add("State", state, s.State(st.Display))
 	add("Status", c.Status, s.Text2)
 	add("Name", c.Name, s.Text)
 	add("Image", c.Image, s.Text)
@@ -453,7 +453,7 @@ func envLines(vars []api.EnvVar) string {
 func jobLine(j *docker.JobView) string {
 	switch {
 	case j.Running:
-		return Progressive(jobVerb(j.Kind)) + " (" + j.Kind + ")"
+		return ui.Progressive(jobVerb(j.Kind)) + " (" + j.Kind + ")"
 	case j.Error != "":
 		return j.Kind + " failed: " + j.Error
 	}
@@ -516,7 +516,7 @@ func (d *Detail) header(env *ui.Env, c docker.Container, ok bool, inner int, foc
 	}
 	s := env.Styles
 	st := StatusOf(c)
-	style := s.State(string(st.Display))
+	style := s.State(st.Display)
 	n := d.tabs(c, ok)
 	d.strip.Names, d.strip.Short, d.strip.Active = tabNames[:n], tabShort[:n], d.tab
 	glyph := style.Render(env.Glyphs.State(st.Display, env.Frame))

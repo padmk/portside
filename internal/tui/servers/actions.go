@@ -20,10 +20,10 @@ func (p *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 		cmd := p.foldAll(env, a.ID == "collapse-all")
 		return tea.Batch(cmd, p.keepVisibleTarget(env))
 	case "clear-filter":
-		p.query, p.states, p.stateLabel = "", nil, ""
+		p.filter.Query, p.states, p.stateLabel = "", nil, ""
 		return p.keepVisibleTarget(env)
 	case "filter":
-		p.filtering = true
+		p.filter.Editing = true
 		env.EnterMode(ui.ModeFilter)
 		return nil
 	case "open-detail":

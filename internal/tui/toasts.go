@@ -39,7 +39,7 @@ func (m *model) toast(t ui.ToastMsg) tea.Cmd {
 // showToast shows a toast without keeping it in the history.
 func (m *model) showToast(t ui.ToastMsg) tea.Cmd {
 	m.dropToasts()
-	m.toasts = append(m.toasts, overlay.Toast{Title: plainText(t.Title), Body: plainText(t.Body), Level: t.Level, At: m.env.Now(), Item: t.Item})
+	m.toasts = append(m.toasts, overlay.Toast{Title: viewfmt.PlainText(t.Title), Body: viewfmt.PlainText(t.Body), Level: t.Level, At: m.env.Now(), Item: t.Item})
 	return tea.Tick(overlay.ToastLife+50*time.Millisecond, func(time.Time) tea.Msg { return toastTickMsg{} })
 }
 

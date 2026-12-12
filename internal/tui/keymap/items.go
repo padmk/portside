@@ -1,89 +1,49 @@
 package keymap
 
-// adder adds an action to the table being built and returns it for its
-// details; lister adds a scope's navigation keys.
-type (
-	adder  func(scope Scope, group, id, keys, help string) *Action
-	lister func(scope Scope)
-)
+import "cmp"
 
-// containerActions are the containers pane's actions. The ones that share
-// a server action's id (toggle, start, stop, restart, shell, open,
-// copy-url) mean the same thing for a container; the root model runs them
-// on the container or project the cursor is on.
-func containerActions(add adder, list lister) {
-	list(ScopeContainers)
-	for _, v := range [][3]string{
-		{"toggle", "space", "Start or stop"},
-		{"restart", "r", "Restart"},
-		{"start", "S", "Start"},
-		{"stop", "s", "Stop"},
-		{"shell", "a", "Shell in the container"},
-		{"open", "o", "Open the first published port in the browser"},
-		{"copy-url", "y", "Copy the first published port's address"},
-		{"recreate", "", "Recreate the service"},
-		{"rebuild", "", "Rebuild the image and recreate"},
-		{"pull", "", "Pull the image and recreate"},
-		{"start-project", "", "Start the project's containers"},
-		{"stop-project", "", "Stop the project's containers"},
-		{"down-project", "d", "Remove the project's containers (volumes are kept)"},
-		{"dismiss-job", "", "Dismiss the finished compose job"},
-	} {
-		a := add(ScopeContainers, "Containers", v[0], v[1], v[2])
-		a.Menu = v[0] != "toggle"
-		switch v[0] {
-		case "toggle", "restart", "shell", "open":
-			a.Footer = true
-		case "down-project":
-			a.Destructive = true
-		}
-		switch v[0] {
-		case "toggle":
-			a.Short = "start/stop"
-		case "down-project":
-			a.Short = "down"
-		}
-		// :restart db-1 names the container, :stop-project shop the
-		// project; without one they act on the cursor's row.
-		a.Arg, a.Optional = ArgContainer, true
-		switch v[0] {
-		case "start-project", "stop-project", "down-project":
-			a.Arg = ArgProject
-		}
+// pane adds a pane's bindings in display order. A pane action with
+// an argument uses the current selection when no argument is given.
+// A menu entry doubles as the help text unless it needs a longer one.
+func (r *Registry) pane(scope Scope, actions []Action) {
+	for i := range actions {
+		a := &actions[i]
+		a.Scope, a.Group = scope, scope.Title()
+		a.Help = cmp.Or(a.Help, a.MenuLabel)
+		a.Short = cmp.Or(a.Short, a.ID)
+		a.Optional = a.Arg != ArgNone
 	}
-	open := add(ScopeContainers, "Containers", "open-detail", "enter", "Show logs, or fold a project")
-	open.Footer, open.Short = true, "logs"
+	r.Add(actions...)
 }
 
-// portActions are the ports pane's actions; open and copy-url mean the
-// same as a server's, on http://127.0.0.1:<port>.
-func portActions(add adder, list lister) {
-	list(ScopePorts)
-	for _, v := range [][3]string{
-		{"kill", "d", "Kill the process"},
-		{"free-port", "t", "Free the port for the server it blocks"},
-		{"open", "o", "Open in browser"},
-		{"copy-url", "y", "Copy the address"},
-		{"open-detail", "enter", "Select the server or container on this port"},
-		{"filter", "/", "Filter"},
-		{"back", "esc", "Clear the filter, then close the pane"},
-	} {
-		a := add(ScopePorts, "Ports", v[0], v[1], v[2])
-		switch v[0] {
-		case "kill", "free-port", "open", "copy-url":
-			a.Menu = true
-		}
-		switch v[0] {
-		case "kill", "open", "filter":
-			a.Footer = true
-		case "open-detail":
-			a.Footer, a.Short = true, "select"
-		case "back":
-			a.Short = "close"
-		}
-		if v[0] == "kill" {
-			// :kill 3000 or :kill 5141 names the port or the PID.
-			a.Destructive, a.Arg, a.Optional = true, ArgPort, true
-		}
-	}
+func (r *Registry) containerActions() {
+	r.pane(ScopeContainers, []Action{
+		{ID: "toggle", Keys: []string{"space"}, Help: "Start or stop", Arg: ArgContainer, Footer: true, Short: "start/stop"},
+		{ID: "restart", Keys: []string{"r"}, MenuLabel: "Restart", Arg: ArgContainer, Footer: true},
+		{ID: "start", Keys: []string{"S"}, MenuLabel: "Start", Arg: ArgContainer},
+		{ID: "stop", Keys: []string{"s"}, MenuLabel: "Stop", Arg: ArgContainer},
+		{ID: "shell", Keys: []string{"a"}, Help: "Shell in the container", MenuLabel: "Shell", Arg: ArgContainer, Footer: true},
+		{ID: "open", Keys: []string{"o"}, Help: "Open the first published port in the browser", MenuLabel: "Open in browser", Arg: ArgContainer, Footer: true},
+		{ID: "copy-url", Keys: []string{"y"}, Help: "Copy the first published port's address", MenuLabel: "Copy address", Arg: ArgContainer},
+		{ID: "recreate", Help: "Recreate the service", MenuLabel: "Recreate", Arg: ArgContainer},
+		{ID: "rebuild", Help: "Rebuild the image and recreate", MenuLabel: "Rebuild and recreate", Arg: ArgContainer},
+		{ID: "pull", Help: "Pull the image and recreate", MenuLabel: "Pull and recreate", Arg: ArgContainer},
+		{ID: "start-project", Help: "Start the project's containers", MenuLabel: "Start project", Arg: ArgProject},
+		{ID: "stop-project", Help: "Stop the project's containers", MenuLabel: "Stop project", Arg: ArgProject},
+		{ID: "down-project", Keys: []string{"d"}, Help: "Remove the project's containers (volumes are kept)", MenuLabel: "Remove project", Arg: ArgProject, Short: "down", Destructive: true},
+		{ID: "dismiss-job", Help: "Dismiss the finished compose job", MenuLabel: "Dismiss job", Arg: ArgContainer},
+		{ID: "open-detail", Keys: []string{"enter"}, Help: "Show logs, or fold a project", Footer: true, Short: "logs"},
+	})
+}
+
+func (r *Registry) portActions() {
+	r.pane(ScopePorts, []Action{
+		{ID: "kill", Keys: []string{"d"}, Help: "Kill the process", MenuLabel: "Kill process", Arg: ArgPort, Footer: true, Destructive: true},
+		{ID: "free-port", Keys: []string{"t"}, MenuLabel: "Free the port for the server it blocks"},
+		{ID: "open", Keys: []string{"o"}, MenuLabel: "Open in browser", Footer: true},
+		{ID: "copy-url", Keys: []string{"y"}, Help: "Copy the address", MenuLabel: "Copy address"},
+		{ID: "open-detail", Keys: []string{"enter"}, Help: "Select the server or container on this port", Footer: true, Short: "select"},
+		{ID: "filter", Keys: []string{"/"}, Help: "Filter", Footer: true},
+		{ID: "back", Keys: []string{"esc"}, Help: "Clear the filter, then close the pane", Short: "close"},
+	})
 }

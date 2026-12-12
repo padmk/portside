@@ -54,7 +54,7 @@ type Pane struct {
 	// dropped.
 	specGen int
 	// lists are the Details and Env tabs' fields, cursor and scroll.
-	lists [tabCount]fieldList
+	lists [tabCount]Facts
 	// strip is the top border with the tabs.
 	strip Strip
 }
@@ -93,7 +93,7 @@ func (c *Pane) sync(env *ui.Env) tea.Cmd {
 	var cmd tea.Cmd
 	if name != c.shown {
 		c.shown = name
-		c.lists = [tabCount]fieldList{}
+		c.lists = [tabCount]Facts{}
 		cmd = c.logs.Show(env, name)
 	}
 	return tea.Batch(cmd, c.syncSpec(env))
@@ -153,7 +153,7 @@ func (c *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 			return tea.Batch(cmds...)
 		}
 		if c.tab == tabDetails || c.tab == tabEnv {
-			c.lists[c.tab].click(m.Y - 1)
+			c.lists[c.tab].Click(m.Y - 1)
 			return tea.Batch(cmds...)
 		}
 		if c.tab != tabLogs {
@@ -167,7 +167,7 @@ func (c *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 			if msg.Mouse().Button == tea.MouseWheelUp {
 				delta = -delta
 			}
-			c.lists[c.tab].scrollBy(delta)
+			c.lists[c.tab].ScrollBy(delta)
 			return tea.Batch(cmds...)
 		}
 		m := msg.Mouse()
@@ -209,7 +209,7 @@ func (c *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 		return c.copyField(env)
 	}
 	if c.tab == tabDetails || c.tab == tabEnv {
-		c.lists[c.tab].do(a.ID)
+		c.lists[c.tab].Do(a.ID)
 	}
 	return nil
 }
@@ -217,15 +217,15 @@ func (c *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 // copyField copies the value under the cursor of the Details or Env tab
 // (OSC 52).
 func (c *Pane) copyField(env *ui.Env) tea.Cmd {
-	f, ok := c.lists[c.tab].current()
-	if c.tab != tabDetails && c.tab != tabEnv || !ok || f.copy == "" {
+	f, ok := c.lists[c.tab].Current()
+	if c.tab != tabDetails && c.tab != tabEnv || !ok || f.Copy == "" {
 		return ui.Notice(ui.LevelInfo, "nothing to copy here")
 	}
-	what := viewfmt.PlainText(f.label)
+	what := viewfmt.PlainText(f.Label)
 	if !f.secret {
-		what += " " + clip(viewfmt.PlainText(strings.ReplaceAll(f.copy, "\n", " ")), env.Glyphs.Ellipsis, 40)
+		what += " " + clip(viewfmt.PlainText(strings.ReplaceAll(f.Copy, "\n", " ")), env.Glyphs.Ellipsis, 40)
 	}
-	return tea.Batch(tea.SetClipboard(f.copy), ui.Notice(ui.LevelSuccess, "copied "+what))
+	return tea.Batch(tea.SetClipboard(f.Copy), ui.Notice(ui.LevelSuccess, "copied "+what))
 }
 
 // copyFact copies the shown server's URL, as it opens from here, or its
@@ -289,7 +289,7 @@ func (c *Pane) content(env *ui.Env, v api.View, ok bool, cw, ch int, focused boo
 	case tabMetrics:
 		return Metrics(env, v, supervisor.SampleInterval, cw, ch), ""
 	case tabDetails:
-		return c.fieldRows(env, detailFields(env, v), detailsLayout, cw, ch, focused)
+		return c.lists[c.tab].View(env, detailFields(env, v), cw, ch, focused)
 	}
 	st := c.spec
 	if st.server != c.shown {
@@ -297,12 +297,12 @@ func (c *Pane) content(env *ui.Env, v api.View, ok bool, cw, ch int, focused boo
 	}
 	switch {
 	case st.loaded:
-		var fields []field
+		var fields []Fact
 		if st.err != "" {
-			fields = append(fields, field{value: "Refresh failed: " + st.err, style: s.Error, info: true})
+			fields = append(fields, Fact{Value: "Refresh failed: " + st.err, Style: s.Error, Note: true})
 		}
 		fields = append(fields, envFields(env, st.spec, false, c.source(env, st))...)
-		return c.fieldRows(env, fields, envLayout(st.spec), cw, ch, focused)
+		return c.lists[c.tab].view(env, fields, envLayout(st.spec), cw, ch, focused)
 	case st.err != "":
 		return []string{note(env, st.err, s.Error, cw)}, ""
 	}
@@ -330,9 +330,4 @@ func (c *Pane) source(env *ui.Env, st specState) string {
 		parts = append(parts, "updating")
 	}
 	return strings.Join(parts, sep)
-}
-
-// fieldRows lays out a Details or Env tab (fieldList.view).
-func (c *Pane) fieldRows(env *ui.Env, fields []field, l layout, cw, ch int, focused bool) ([]string, string) {
-	return c.lists[c.tab].view(env, fields, l, cw, ch, focused)
 }

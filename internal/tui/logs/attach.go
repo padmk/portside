@@ -254,9 +254,10 @@ func sessionStatus(data []byte) error {
 // container (GET /api/containers/{ref}/shell, the same terminal protocol
 // as attach) until ctrl-], the shell's end, a lost connection or the end
 // of ctx; the daemon ends the shell's processes when the session goes.
-func ContainerShell(ctx context.Context, env *ui.Env, name string) tea.Cmd {
+func ContainerShell(ctx context.Context, env *ui.Env, item ui.Selection) tea.Cmd {
+	name := item.Name
 	s := &session{ctx: ctx, client: env.Client, server: name, stdin: os.Stdin, stdout: os.Stdout,
-		path:   "/api/containers/" + url.PathEscape(name) + "/shell",
+		path:   "/api/containers/" + url.PathEscape(item.ID) + "/shell",
 		banner: "Shell in container " + name + ". Press ctrl-] to detach."}
 	return ui.Exec(s, func(err error) tea.Msg {
 		n := ui.NoticeMsg{Text: "back from the shell in " + name, Level: ui.LevelInfo}
