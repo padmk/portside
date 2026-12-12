@@ -341,6 +341,8 @@ func TestContainerRouteWaitsForFirstListing(t *testing.T) {
 			_, _ = io.WriteString(w, `[{"Id":"abc"}]`)
 		case "/containers/abc/json", "/containers/demo/json":
 			_, _ = io.WriteString(w, `{"Id":"abc","Name":"/demo","State":{"Status":"exited"},"Config":{}}`)
+		case "/containers/abc/start":
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"No such container"}`)
@@ -363,23 +365,31 @@ func TestContainerRouteWaitsForFirstListing(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	s := &Server{opt: Options{Docker: m}}
-	get := func(ref string) (int, string) {
-		r := httptest.NewRequest(http.MethodGet, "/api/containers/"+ref, nil)
-		r.SetPathValue("ref", ref)
+	mux := http.NewServeMux()
+	s.containerRoutes(mux)
+	call := func(method, path string) (int, string) {
+		r := httptest.NewRequest(method, "/api/containers/"+path, nil)
 		w := httptest.NewRecorder()
-		s.containerDetails(w, r)
+		mux.ServeHTTP(w, r)
 		return w.Code, w.Body.String()
 	}
 
-	if code, body := get("nosuch"); code != http.StatusNotFound {
-		t.Errorf("unknown container: %d %s", code, body)
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "nosuch"}, {http.MethodGet, "nosuch/shell"}, {http.MethodPost, "nosuch/start"},
+	} {
+		if code, body := call(route.method, route.path); code != http.StatusNotFound || !strings.Contains(body, "nosuch") {
+			t.Errorf("%s: unknown container: %d %s", route.path, code, body)
+		}
 	}
 	if _, ok := m.Find("demo"); ok {
 		t.Fatal("the monitor listed containers before the engine answered")
 	}
 	time.AfterFunc(200*time.Millisecond, func() { close(release) })
-	if code, body := get("demo"); code != http.StatusOK || !strings.Contains(body, `"name":"demo"`) {
+	if code, body := call(http.MethodGet, "demo"); code != http.StatusOK || !strings.Contains(body, `"name":"demo"`) {
 		t.Errorf("container not listed yet: %d %s", code, body)
+	}
+	if code, body := call(http.MethodPost, "demo/start"); code != http.StatusOK {
+		t.Errorf("start by resolved ID: %d %s", code, body)
 	}
 
 	idle := &Server{opt: Options{Docker: docker.NewMonitor(containerTestHost{}, time.Second, func() string { return "" })}}

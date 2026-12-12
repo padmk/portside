@@ -126,6 +126,21 @@ func (s *Server) containerRef(w http.ResponseWriter, r *http.Request) (docker.Co
 	return c, found
 }
 
+// containerClient resolves the target before acquiring the engine client.
+// A nil client means the route has already replied.
+func (s *Server) containerClient(w http.ResponseWriter, r *http.Request) (docker.Container, *docker.Client) {
+	c, ok := s.containerRef(w, r)
+	if !ok {
+		return docker.Container{}, nil
+	}
+	cl, err := s.opt.Docker.Client()
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, err)
+		return docker.Container{}, nil
+	}
+	return c, cl
+}
+
 // findContainer looks ref up in the monitor. One it has not listed, while
 // it connects to the engine or before its first listing, is waited for up
 // to wait: when the engine answers that it has no such container, found is
@@ -179,17 +194,13 @@ func (s *Server) startEngine(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) containerAction(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		c, ok := s.containerRef(w, r)
-		if !ok {
-			return
-		}
-		cl, err := s.opt.Docker.Client()
-		if err != nil {
-			fail(w, http.StatusServiceUnavailable, err)
+		c, cl := s.containerClient(w, r)
+		if cl == nil {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
+		var err error
 		switch kind {
 		case "start":
 			err = cl.Start(ctx, c.ID)
@@ -224,7 +235,7 @@ func (s *Server) recreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	job, err := s.opt.Docker.Recreate(c.Name, body.Build, body.Pull)
+	job, err := s.opt.Docker.Recreate(r.Context(), c.ID, body.Build, body.Pull)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
@@ -253,7 +264,7 @@ func (s *Server) containerProjectAction(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	job, err := s.opt.Docker.ProjectAction(c.Name, action)
+	job, err := s.opt.Docker.ProjectAction(r.Context(), c.ID, action)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
@@ -285,13 +296,8 @@ func (s *Server) jobTerminal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) containerDetails(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.containerRef(w, r)
-	if !ok {
-		return
-	}
-	cl, err := s.opt.Docker.Client()
-	if err != nil {
-		fail(w, http.StatusServiceUnavailable, err)
+	c, cl := s.containerClient(w, r)
+	if cl == nil {
 		return
 	}
 	in, err := cl.Inspect(r.Context(), c.ID)
@@ -670,13 +676,8 @@ func endShell(cl *docker.Client, containerID, execID, token string) {
 // containerShell runs an interactive shell in a running container and
 // bridges its TTY to a terminal over the WebSocket.
 func (s *Server) containerShell(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.containerRef(w, r)
-	if !ok {
-		return
-	}
-	cl, err := s.opt.Docker.Client()
-	if err != nil {
-		fail(w, http.StatusServiceUnavailable, err)
+	c, cl := s.containerClient(w, r)
+	if cl == nil {
 		return
 	}
 	ws, ok := acceptTerminal(w, r)

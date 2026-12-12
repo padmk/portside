@@ -54,16 +54,35 @@ func (s scope) holds(dir string) bool {
 	return slices.ContainsFunc(s.dirs, func(root string) bool { return inside(d, root) })
 }
 
+// The daemon can show a replacement and a retiring run under one name.
+// A scoped request addresses a name, so neither record can authorize it.
+func uniqueServers(views []api.View) map[string]api.View {
+	byName := make(map[string]api.View, len(views))
+	for _, v := range views {
+		if _, seen := byName[v.Name]; seen {
+			v.Removed = true
+		}
+		byName[v.Name] = v
+	}
+	for name, v := range byName {
+		if v.Removed {
+			delete(byName, name)
+		}
+	}
+	return byName
+}
+
 // servers returns the names of the servers in scope among views: those
 // whose directory is in it, and temporary copies of those.
 func (s scope) servers(views []api.View) map[string]bool {
+	byName := uniqueServers(views)
 	in := map[string]bool{}
-	for _, v := range views {
+	for _, v := range byName {
 		if !v.Temporary && s.holds(v.Dir) {
 			in[v.Name] = true
 		}
 	}
-	for _, v := range views {
+	for _, v := range byName {
 		if v.Temporary && (in[v.Origin] || s.holds(v.Dir)) {
 			in[v.Name] = true
 		}
@@ -161,10 +180,7 @@ func (t *tools) checkStart(ctx context.Context, g target, name string, reuse boo
 // temporary server's view carries its origin's dependencies, which name
 // configured servers, as the daemon resolves them.
 func outsideDeps(in map[string]bool, views []api.View, name string) error {
-	byName := map[string]api.View{}
-	for _, v := range views {
-		byName[v.Name] = v
-	}
+	byName := uniqueServers(views)
 	seen := map[string]bool{name: true}
 	var visit func(n string, via []string) error
 	visit = func(n string, via []string) error {
@@ -198,15 +214,16 @@ func outsideDeps(in map[string]bool, views []api.View, name string) error {
 	return visit(name, nil)
 }
 
-// checkContainer refuses a container (by name or ID) that no server in
-// scope owns, with the daemon's own error for an unknown container. One
+// containerRef pins a scoped request to the ID it checked, even if a
+// replacement takes the same name before dispatch. It refuses a container
+// outside the scope with the daemon's error for an unknown container. One
 // the state does not list yet, as right after the daemon starts, is looked
 // up through the daemon's container route, which waits for the listing and
 // answers whether the engine has it, and is then checked in the new state.
-func (t *tools) checkContainer(ctx context.Context, g target, ref string) error {
+func (t *tools) containerRef(ctx context.Context, g target, ref string) (string, error) {
 	st, in, err := t.stateInScope(ctx, g)
 	if err != nil || in == nil {
-		return err
+		return ref, err
 	}
 	find := func(st api.State) (docker.Container, bool) {
 		i := slices.IndexFunc(st.Docker.Containers, func(c docker.Container) bool { return c.ID == ref || c.Name == ref })
@@ -218,18 +235,18 @@ func (t *tools) checkContainer(ctx context.Context, g target, ref string) error 
 	c, ok := find(st)
 	if !ok {
 		if err := g.c.Do(ctx, http.MethodGet, "/api/containers/"+url.PathEscape(ref), nil, nil); err != nil {
-			return err
+			return "", err
 		}
 		if st, err = g.state(ctx); err != nil {
-			return err
+			return "", err
 		}
 		in = t.scope.servers(st.Servers)
 		c, ok = find(st)
 	}
-	if ok && t.scope.owns(in, c) {
-		return nil
+	if ok && c.ID != "" && t.scope.owns(in, c) {
+		return c.ID, nil
 	}
-	return fmt.Errorf("no container %q", ref)
+	return "", fmt.Errorf("no container %q", ref)
 }
 
 // listener reports whether a listener is in scope: its process belongs to

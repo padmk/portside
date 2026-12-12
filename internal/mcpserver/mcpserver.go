@@ -630,25 +630,30 @@ type containerLogsIn struct {
 }
 
 func (t *tools) logs(ctx context.Context, _ *mcp.CallToolRequest, in logsIn) (*mcp.CallToolResult, any, error) {
-	check := func(ctx context.Context, g target) error { return t.checkServer(ctx, g, in.Name) }
-	return t.text(ctx, in.Computer, check, "/api/servers/"+url.PathEscape(in.Name)+"/logs", in.Lines, in.Match, in.Context, in.Since)
-}
-
-func (t *tools) containerLogs(ctx context.Context, _ *mcp.CallToolRequest, in containerLogsIn) (*mcp.CallToolResult, any, error) {
-	check := func(ctx context.Context, g target) error { return t.checkContainer(ctx, g, in.Name) }
-	return t.text(ctx, in.Computer, check, "/api/containers/"+url.PathEscape(in.Name)+"/logs", in.Lines, in.Match, in.Context, in.Since)
-}
-
-// text fetches plain log lines from path, each with its local time, on
-// computer ("" for this one), after check allows it.
-func (t *tools) text(ctx context.Context, computer string, check func(context.Context, target) error, path string, lines int, match string, around int, since string) (*mcp.CallToolResult, any, error) {
-	g, err := t.on(ctx, computer)
+	g, err := t.on(ctx, in.Computer)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := check(ctx, g); err != nil {
+	if err := t.checkServer(ctx, g, in.Name); err != nil {
 		return nil, nil, err
 	}
+	return g.text(ctx, "/api/servers/"+url.PathEscape(in.Name)+"/logs", in.Lines, in.Match, in.Context, in.Since)
+}
+
+func (t *tools) containerLogs(ctx context.Context, _ *mcp.CallToolRequest, in containerLogsIn) (*mcp.CallToolResult, any, error) {
+	g, err := t.on(ctx, in.Computer)
+	if err != nil {
+		return nil, nil, err
+	}
+	ref, err := t.containerRef(ctx, g, in.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return g.text(ctx, "/api/containers/"+url.PathEscape(ref)+"/logs", in.Lines, in.Match, in.Context, in.Since)
+}
+
+// text fetches plain log lines with their local time from a checked path.
+func (g target) text(ctx context.Context, path string, lines int, match string, around int, since string) (*mcp.CallToolResult, any, error) {
 	n := lines
 	if n <= 0 {
 		n = 150
@@ -780,10 +785,11 @@ func (t *tools) containerAction(ctx context.Context, _ *mcp.CallToolRequest, in 
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := t.checkContainer(ctx, g, in.Name); err != nil {
+	ref, err := t.containerRef(ctx, g, in.Name)
+	if err != nil {
 		return nil, nil, err
 	}
-	result, err := g.c.ContainerAction(ctx, in.Name, in.Action, in.Build, in.Pull)
+	result, err := g.c.ContainerAction(ctx, ref, in.Action, in.Build, in.Pull)
 	if r, ok := refused(err); ok {
 		return errorResult(err.Error()), r, nil
 	}

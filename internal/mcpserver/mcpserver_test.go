@@ -271,7 +271,14 @@ func startFake(t *testing.T, state string, f *fakeDaemon) int {
 				replyJSON(w, r, http.StatusOK, sv)
 			}
 		case len(parts) == 3 && parts[0] == "containers" && parts[2] == "logs":
-			reply(w, r, http.StatusOK, []byte("log of "+parts[1]+"\n"))
+			name := parts[1]
+			for _, c := range f.state.Docker.Containers {
+				if c.ID == name {
+					name = c.Name
+					break
+				}
+			}
+			reply(w, r, http.StatusOK, []byte("log of "+name+"\n"))
 		default:
 			replyJSON(w, r, http.StatusNotFound, map[string]string{"error": "not found"})
 		}
@@ -345,6 +352,34 @@ func structured[T any](t *testing.T, cs *mcp.ClientSession, name string, args ma
 	return out
 }
 
+// A reload can publish a replacement while the old process still exits.
+// A name alone cannot identify either project during that overlap.
+func TestScopeRejectsReusedNames(t *testing.T) {
+	f, port, dir := scoped(t)
+	web, other := f.state.Servers[0].Dir, f.state.Servers[2].Dir
+	f.state.Servers = append(f.state.Servers,
+		api.View{Name: "web", Dir: other, Removed: true, Status: api.Stopping},
+		api.View{Name: "api", Dir: web, Removed: true, Status: api.Stopping},
+	)
+	cs := connect(t, port, Options{Mode: Full, Dirs: []string{dir}})
+	list := structured[listOut](t, cs, "list_servers", map[string]any{})
+	if len(list.Servers) != 0 {
+		t.Errorf("listed ambiguous servers or their copies: %v", list.Servers)
+	}
+	for _, name := range []string{"web", "api", "web-wt", "api-wt"} {
+		for _, tool := range []string{"server_logs", "ensure_server", "restart_server", "stop_server"} {
+			if text, failed := call(t, cs, tool, map[string]any{"name": name}); !failed || !strings.Contains(text, "unknown server") {
+				t.Errorf("%s %s: %q, want unknown server", tool, name, text)
+			}
+		}
+	}
+	for _, path := range f.paths() {
+		if path != "GET /api/state" {
+			t.Fatalf("unexpected request %s", path)
+		}
+	}
+}
+
 func TestScopeServers(t *testing.T) {
 	f, port, dir := scoped(t)
 	cs := connect(t, port, Options{Mode: Full, Dirs: []string{dir}})
@@ -386,6 +421,30 @@ func TestScopeServers(t *testing.T) {
 
 	if text, failed := call(t, cs, "list_servers", map[string]any{"computer": "laptop"}); !failed || !strings.Contains(text, "computer is not available") {
 		t.Errorf("list_servers on another computer = %q (error %v), want a refusal", text, failed)
+	}
+}
+
+// The name may already point at another project's container when the
+// request reaches the daemon. Only c1 was checked against the scope.
+func TestScopedContainerRequestsUseTheCheckedID(t *testing.T) {
+	f, port, dir := scoped(t)
+	f.replies = map[string]fakeReply{
+		"GET /api/containers/web-db/logs": {http.StatusNotFound, api.Error{Error: "name reassigned"}},
+		"POST /api/containers/c1/restart": {http.StatusOK, struct{}{}},
+	}
+	cs := connect(t, port, Options{Mode: Full, Dirs: []string{dir}})
+	for _, tool := range []string{"container_logs", "container_action"} {
+		args := map[string]any{"name": "web-db"}
+		if tool == "container_action" {
+			args["action"] = "restart"
+		}
+		if text, failed := call(t, cs, tool, args); failed {
+			t.Errorf("%s failed: %s", tool, text)
+		}
+	}
+	paths := f.paths()
+	if !slices.Contains(paths, "GET /api/containers/c1/logs") || !slices.Contains(paths, "POST /api/containers/c1/restart") {
+		t.Errorf("expected both requests by checked ID, got %v", paths)
 	}
 }
 

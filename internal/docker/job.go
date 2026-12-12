@@ -55,7 +55,7 @@ func (j *Job) view() JobView {
 }
 
 // Recreate runs a compose service job, optionally building or pulling its image.
-func (m *Monitor) Recreate(name string, rebuild, pull bool) (*Job, error) {
+func (m *Monitor) Recreate(ctx context.Context, name string, rebuild, pull bool) (*Job, error) {
 	c, ok := m.Find(name)
 	if !ok {
 		return nil, fmt.Errorf("no container %q", name)
@@ -76,12 +76,12 @@ func (m *Monitor) Recreate(name string, rebuild, pull bool) (*Job, error) {
 	if pull {
 		kind = JobPull
 	}
-	return m.runCompose(c, kind)
+	return m.runCompose(ctx, c, kind)
 }
 
 // ProjectAction starts, stops or removes an existing compose project's containers.
 // Removal never asks compose to remove volumes.
-func (m *Monitor) ProjectAction(ref, action string) (*Job, error) {
+func (m *Monitor) ProjectAction(ctx context.Context, ref, action string) (*Job, error) {
 	c, ok := m.Find(ref)
 	if !ok {
 		return nil, fmt.Errorf("no container %q", ref)
@@ -94,7 +94,7 @@ func (m *Monitor) ProjectAction(ref, action string) (*Job, error) {
 	default:
 		return nil, errors.New("invalid project action")
 	}
-	return m.runCompose(c, action)
+	return m.runCompose(ctx, c, action)
 }
 
 func composeArgs(c Container, kind string) []string {
@@ -123,7 +123,7 @@ func composeArgs(c Container, kind string) []string {
 // with "compose": the docker CLI plugin, the standalone docker-compose,
 // podman compose or podman-compose. A docker or podman CLI without a
 // working compose subcommand is skipped.
-func (m *Monitor) composeCommand(args []string) (string, []string, error) {
+func (m *Monitor) composeCommand(ctx context.Context, args []string) (string, []string, error) {
 	for _, alt := range []struct {
 		bin    string
 		subcmd bool
@@ -133,7 +133,7 @@ func (m *Monitor) composeCommand(args []string) (string, []string, error) {
 		case p == "":
 		case !alt.subcmd:
 			return p, args[1:], nil
-		case m.hasComposeSubcommand(p):
+		case m.hasComposeSubcommand(ctx, p):
 			return p, args, nil
 		}
 	}
@@ -143,14 +143,14 @@ func (m *Monitor) composeCommand(args []string) (string, []string, error) {
 // hasComposeSubcommand reports whether `bin compose version` succeeds. A
 // success is remembered per binary; a failure is checked again next time,
 // as the plugin may be installed meanwhile.
-func (m *Monitor) hasComposeSubcommand(bin string) bool {
+func (m *Monitor) hasComposeSubcommand(ctx context.Context, bin string) bool {
 	m.mu.Lock()
 	ok := m.composeOK[bin]
 	m.mu.Unlock()
 	if ok {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "compose", "version")
 	cmd.Env = m.host.Environ()
@@ -166,7 +166,7 @@ func (m *Monitor) hasComposeSubcommand(bin string) bool {
 	return true
 }
 
-func (m *Monitor) runCompose(c Container, kind string) (*Job, error) {
+func (m *Monitor) runCompose(ctx context.Context, c Container, kind string) (*Job, error) {
 	cl, err := m.Client()
 	if err != nil {
 		return nil, err
@@ -175,7 +175,10 @@ func (m *Monitor) runCompose(c Container, kind string) (*Job, error) {
 		m.Kick()
 		return nil, errors.New("the Docker context changed; try again in a moment")
 	}
-	bin, args, err := m.composeCommand(composeArgs(c, kind))
+	bin, args, err := m.composeCommand(ctx, composeArgs(c, kind))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +187,11 @@ func (m *Monitor) runCompose(c Container, kind string) (*Job, error) {
 		service = ""
 	}
 	m.mu.Lock()
+	// The Compose probe may have yielded to a monitor refresh.
+	if m.client != cl || m.status != Ready || m.entries[c.ID] == nil {
+		m.mu.Unlock()
+		return nil, errors.New("the Docker context or container changed, try again")
+	}
 	// One compose up per service: it recreates every replica.
 	for _, j := range m.jobs {
 		if j.running && j.project == c.Project && (j.service == service || j.service == "" || service == "") {
@@ -203,6 +211,7 @@ func (m *Monitor) runCompose(c Container, kind string) (*Job, error) {
 	m.changedLocked()
 	m.mu.Unlock()
 
+	// Once admitted, the job outlives the HTTP request.
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = c.WorkingDir
 	// Pin the CLI to the engine the dashboard shows instead of the context
