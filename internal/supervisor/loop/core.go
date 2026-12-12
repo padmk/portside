@@ -273,17 +273,16 @@ func (s *State) attach(x runview.Recorded) *Server {
 }
 
 // recorded applies an inventory run's verdict. A run that cannot be
-// attached is a dropped record of its own. A verdict that is not pending
-// (a helper that did not answer within the reply wait, of another level,
-// or with an unreadable spec) answers the starts waiting for the run busy:
-// the run view probes it again, and they may retry.
+// attached is a dropped record of its own. A silent helper can be
+// exiting between the lock probe and the dial. Keep waiting for proof,
+// the run's end or the caller's deadline.
 func (s *State) recorded(x runview.Recorded) {
 	r := s.runs[x.Run]
 	if r == nil {
 		r = s.introduce(x)
 	}
 	r.Held = false
-	if x.Why != runview.WhyPending {
+	if x.Why != runview.WhyPending && x.Why != runview.WhySilent {
 		s.answerStarts(r, Outcome{Kind: Busy, Err: ErrBusy})
 	}
 }

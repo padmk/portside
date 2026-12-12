@@ -3,6 +3,7 @@ package check
 import (
 	"strings"
 
+	"github.com/padmk/portside/internal/shim/core"
 	"github.com/padmk/portside/internal/supervisor/loop"
 	rv "github.com/padmk/portside/internal/supervisor/runview"
 )
@@ -78,6 +79,33 @@ func behaveProvenStart(w *world) {
 // behaveTaskSuccess: a task that exits 0 before anything else is a success.
 func behaveTaskSuccess(w *world) {
 	start := w.request("start", "t")
+	w.runAll(nil)
+	w.expect(start, loop.OK)
+}
+
+// The helper held its lock at the probe but exited before the dial.
+// Only the next probe can tell how the task ended.
+func behaveTaskDisconnect(w *world) {
+	start := w.request("start", "t")
+	w.runAll(runEffectOf[rv.Dial](""))
+	d := w.runOf("t")
+	if d == nil {
+		w.fail("script: task was not launched")
+		return
+	}
+	// The first hello already reports the exit. The helper is draining
+	// output and still holds the lock when the connection closes.
+	dial := runEffectOf[rv.Dial](d.id)
+	w.take(dial, 0)
+	c := w.conns[w.nextConn]
+	hello := c.frames[0].(rv.StatusFrame)
+	hello.Status.Phase, hello.Status.HasExit = core.Exited, true
+	c.frames[0] = hello
+	w.dropConn(d.id)
+	w.runAll(dial)
+	w.childEnds(d, 0, 1)
+	w.runAll(nil)
+	w.fire(loop.ProbeBackoff)
 	w.runAll(nil)
 	w.expect(start, loop.OK)
 }

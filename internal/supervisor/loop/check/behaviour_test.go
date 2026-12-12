@@ -55,6 +55,7 @@ func TestBehaviour(t *testing.T) {
 		{"restart: a fresh run that ends before running is proven fails the Restart with that run's exit", []loop.ServerDef{onFailure("a", 1)}, behaveFirstFailureRestart},
 		{"start: a run proven running succeeds and is not answered again", []loop.ServerDef{onFailure("a", 1)}, behaveProvenStart},
 		{"start: a task that exits 0 stays a success", []loop.ServerDef{task("t")}, behaveTaskSuccess},
+		{"start: a task exits between the lock probe and the dial", []loop.ServerDef{task("t")}, behaveTaskDisconnect},
 		{"dependencies: a start fails after waiting for readiness too long", []loop.ServerDef{srv("db", 1), srv("app", 2, "db")}, behaveDeadline},
 		{"dependencies: a port another server holds fails the start", []loop.ServerDef{srv("a", 1), srv("c", 1)}, behavePortBusy},
 		{"reload: a start of a removed server ends Removed", []loop.ServerDef{srv("app", 1, "db"), srv("db", 2)}, behaveRemoved},

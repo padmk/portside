@@ -174,7 +174,7 @@ At the daemon's start, under `daemon.lock` and before the daemon chooses any por
 - **R1.** A `Held` run of a wanted record is attached as that record's run. No signal.
 - **R2.** A `Held` run its record does not want, or of a dropped record, is stopped through the ladder from the shim's `LastKind`.
 - **R5.** A wanted record with no run gets a start when `restore` allows (a saved intent ends otherwise), also again when its last run is released while it is still wanted (`resume`).
-- A `Recorded` run blocks its name and port; it is never signalled; it is classified again until it is held, ended or released. A run whose spec cannot be read is never proven, so it is never signalled; stop-all and `portside doctor` list it (known limit L35).
+- A `Recorded` run blocks its name and port; it is never signalled; it is classified again until it is held, ended or released. If the helper goes silent between the lock probe and the connection attempt, a pending start waits for proof, the run's end or the caller's deadline. A short task may already have finished. A run whose spec cannot be read is never proven, so it is never signalled; stop-all and `portside doctor` list it (known limit L35).
 
 ### 4.5 Signals
 
