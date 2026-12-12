@@ -61,6 +61,8 @@ Desktop notifications need a desktop. On a server, set `on_crash`, `on_unready` 
 
 A crash of the daemon itself is systemd's to report: `systemctl --user status portside`. While systemd runs the daemon, its output is in the user journal, which `portside daemon logs` reads then.
 
+If the user journal is empty, try `journalctl --user-unit=portside.service -n 100`. On Debian a service account can have its entries in the system journal only. This command can show those entries when the account has permission to read them.
+
 ## Reading state from scripts
 
 - `portside check` tells monitors and timers whether everything that should run is running, and never starts a daemon. It exits:

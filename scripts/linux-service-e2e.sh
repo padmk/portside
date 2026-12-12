@@ -62,6 +62,7 @@ restart = "on-failure"
 [servers.failing]
 cmd = "echo boom >&2; exit 2"
 port = 0
+ready_log = "Never ready"
 restart = "on-failure"
 
 # Stops answering after 4 s and answers again 10 s later.
@@ -89,11 +90,17 @@ portside doctor > "$work/doctor" || true
 grep -q "on_crash reports crashes of 5 of 5 servers" "$work/doctor" || { cat "$work/doctor"; fail "doctor did not count the crash commands"; }
 
 step "servers, restarts and on_crash"
-portside up web worker failing > /dev/null
+portside up web worker > /dev/null
 sleep 1
 is worker starting || fail "worker running before its ready_log line: $(field worker status)"
 wait_for 10 is worker running || fail "worker not running after its ready_log line: $(field worker status)"
 wait_for 15 is web running || fail "web not running: $(field web note)"
+# An immediate exit can reach a plain up before or after its reply.
+# Wait for the first run's verdict, then check the automatic retries.
+if portside up --wait failing > "$work/start-failing" 2>&1; then
+	fail "failing was reported ready"
+fi
+grep -q "exited with code 2" "$work/start-failing" || { cat "$work/start-failing"; fail "wrong startup failure"; }
 wait_for 50 grep -q "^failing 2 5$" "$work/calls" || fail "on_crash for failing: $(cat "$work/calls" 2>/dev/null)"
 [ "$(field failing restarts)" = 5 ] || fail "failing restarts: $(field failing restarts)"
 set +e
