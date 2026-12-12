@@ -112,7 +112,7 @@ func (s *Server) appsView() appsView {
 	if a := d.autoEditor(); a != nil {
 		v.AutoEditor = a.Name
 	}
-	if a := d.autoTerminal(); a != nil {
+	if a := d.firstInstalled(terminalApps); a != nil {
 		v.AutoTerminal = a.Name
 	}
 	return v
@@ -250,11 +250,7 @@ var editorApps = []desktopApp{
 // that take the directory only as a command-line flag.
 func openNew(args ...string) func(path, dir string) []string {
 	return func(path, dir string) []string {
-		out := []string{"open", "-n", "-a", path, "--args"}
-		for _, a := range args {
-			out = append(out, strings.ReplaceAll(a, "{DIR}", dir))
-		}
-		return out
+		return append([]string{"open", "-n", "-a", path, "--args"}, flags(args...)(dir)...)
 	}
 }
 
@@ -350,10 +346,7 @@ func (d desktop) options(list []desktopApp) []appOption {
 // named finds the app a setting names by its app name or one of its commands.
 func named(list []desktopApp, setting string) *desktopApp {
 	for i, a := range list {
-		if strings.EqualFold(a.Name, setting) {
-			return &list[i]
-		}
-		if slices.Contains(a.Cmds, setting) {
+		if strings.EqualFold(a.Name, setting) || slices.Contains(a.Cmds, setting) {
 			return &list[i]
 		}
 	}
@@ -393,10 +386,8 @@ func (d desktop) guiEditor() *desktopApp {
 		if len(f) == 0 {
 			continue
 		}
-		if a := named(editorApps, filepath.Base(f[0])); a != nil {
-			if p, c := d.available(*a); p != "" || c != "" {
-				return a
-			}
+		if a := named(editorApps, filepath.Base(f[0])); a != nil && d.installed(*a) {
+			return a
 		}
 	}
 	return nil
@@ -406,9 +397,18 @@ func (d desktop) autoEditor() *desktopApp {
 	if a := d.guiEditor(); a != nil {
 		return a
 	}
-	for i, a := range editorApps {
-		if p, c := d.available(a); p != "" || c != "" {
-			return &editorApps[i]
+	return d.firstInstalled(editorApps)
+}
+
+func (d desktop) installed(a desktopApp) bool {
+	p, c := d.available(a)
+	return p != "" || c != ""
+}
+
+func (d desktop) firstInstalled(list []desktopApp) *desktopApp {
+	for i, a := range list {
+		if d.installed(a) {
+			return &list[i]
 		}
 	}
 	return nil
@@ -445,15 +445,6 @@ func (d desktop) editorCommand(setting, target string) (*exec.Cmd, error) {
 	return exec.Command("xdg-open", target), nil
 }
 
-func (d desktop) autoTerminal() *desktopApp {
-	for i, a := range terminalApps {
-		if p, c := d.available(a); p != "" || c != "" {
-			return &terminalApps[i]
-		}
-	}
-	return nil
-}
-
 // terminalCommand opens a terminal in dir: the configured app or command,
 // else on Linux $TERMINAL or x-terminal-emulator, else the first installed
 // known terminal, with Terminal as the macOS fallback.
@@ -472,14 +463,8 @@ func (d desktop) terminalCommand(setting, dir string) (*exec.Cmd, error) {
 		if p == "" {
 			return nil, fmt.Errorf("terminal command %q not found", parts[0])
 		}
-		args, placeholder := parts[1:], false
-		for i, arg := range args {
-			if strings.Contains(arg, "{DIR}") {
-				placeholder = true
-				args[i] = strings.ReplaceAll(arg, "{DIR}", dir)
-			}
-		}
-		if !placeholder {
+		args := flags(parts[1:]...)(dir)
+		if !strings.Contains(strings.Join(parts[1:], " "), "{DIR}") {
 			args = append(args, dir)
 		}
 		c := exec.Command(p, args...)
@@ -505,7 +490,7 @@ func (d desktop) terminalCommand(setting, dir string) (*exec.Cmd, error) {
 			return c, nil
 		}
 	}
-	if a := d.autoTerminal(); a != nil {
+	if a := d.firstInstalled(terminalApps); a != nil {
 		return d.appCommand(*a, dir, true), nil
 	}
 	if d.goos == "darwin" {

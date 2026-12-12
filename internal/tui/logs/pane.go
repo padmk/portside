@@ -18,8 +18,6 @@ import (
 const (
 	// maxLines is how many lines the pane keeps.
 	maxLines = 10000
-	// wheelRows is how far one wheel step scrolls.
-	wheelRows = 3
 	// scrollStep is how far J and K scroll.
 	scrollStep = 3
 	// gutterWidth is the time column with its space.
@@ -186,13 +184,13 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 		}
 	case ui.LogsClearedMsg:
 		if msg.Err != nil {
-			return notice("clear logs of "+msg.Server+": "+msg.Err.Error(), ui.LevelError)
+			return ui.Notice(ui.LevelError, "clear logs of "+msg.Server+": "+msg.Err.Error())
 		}
 		if msg.Server == p.server {
 			p.leaveModes(env)
 			p.resetLines()
 		}
-		return notice("cleared the logs of "+msg.Server, ui.LevelSuccess)
+		return ui.Notice(ui.LevelSuccess, "cleared the logs of "+msg.Server)
 	case tea.KeyPressMsg:
 		switch {
 		case p.editing:
@@ -203,9 +201,9 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 	case tea.MouseWheelMsg:
 		switch msg.Mouse().Button {
 		case tea.MouseWheelUp:
-			p.scroll(-wheelRows)
+			p.scroll(-ui.WheelRows)
 		case tea.MouseWheelDown:
-			p.scroll(wheelRows)
+			p.scroll(ui.WheelRows)
 		case tea.MouseWheelLeft:
 			p.scrollLeft(-1)
 		case tea.MouseWheelRight:
@@ -435,19 +433,14 @@ func (p *Pane) dots() string {
 // are, space in the servers list (the pane is not focused) or its command
 // line here, where space does nothing; "" else.
 func (p *Pane) emptyContext(env *ui.Env, focused bool) string {
-	if env.State == nil {
+	if v, ok := env.Server(p.server); !ok || v.Display() != supervisor.Display(supervisor.Stopped) {
 		return ""
 	}
-	for _, v := range env.State.Servers {
-		if v.Name == p.server && v.Display() == supervisor.Display(supervisor.Stopped) {
-			how := "space starts it"
-			if focused {
-				how = ":start " + keymap.Quote(p.server)
-			}
-			return "stopped" + env.Glyphs.Separator + how
-		}
+	how := "space starts it"
+	if focused {
+		how = ":start " + keymap.Quote(p.server)
 	}
-	return ""
+	return "stopped" + env.Glyphs.Separator + how
 }
 
 // centered is text in the middle of w x h, and under it context when
@@ -474,8 +467,4 @@ func centered(env *ui.Env, text string, w, h int, context ...string) []string {
 		}
 	}
 	return out
-}
-
-func notice(text string, l ui.Level) tea.Cmd {
-	return func() tea.Msg { return ui.NoticeMsg{Text: text, Level: l} }
 }

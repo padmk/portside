@@ -7,7 +7,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
@@ -81,21 +80,21 @@ func (s *Server) remoteConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := s.opt.Remote.Connect(r.Context(), body.Peer)
-	if err != nil {
-		failRemote(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, info)
+	replyRemote(w, info, err)
 }
 
-// failRemote answers with a remote.Error's status and machine-readable code.
-func failRemote(w http.ResponseWriter, err error) {
+// replyRemote answers with info, or with err: a remote.Error's status and
+// machine-readable code.
+func replyRemote(w http.ResponseWriter, info remote.Info, err error) {
 	var e *remote.Error
-	if !errors.As(err, &e) {
+	switch {
+	case errors.As(err, &e):
+		writeJSON(w, e.Status, apiError{Error: e.Msg, Code: e.Code})
+	case err != nil:
 		fail(w, http.StatusBadGateway, err)
-		return
+	default:
+		writeJSON(w, http.StatusOK, info)
 	}
-	writeJSON(w, e.Status, apiError{Error: e.Msg, Code: e.Code})
 }
 
 // remotePair redeems a pairing code shown on another device, then connects.
@@ -113,11 +112,7 @@ func (s *Server) remotePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := s.opt.Remote.Pair(r.Context(), body.Peer, body.Code)
-	if err != nil {
-		failRemote(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, info)
+	replyRemote(w, info, err)
 }
 
 // remotePort forwards a port of the connected computer to another local
@@ -132,11 +127,7 @@ func (s *Server) remotePort(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := s.opt.Remote.SetLocalPort(body.Port, body.Local)
-	if err != nil {
-		failRemote(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, info)
+	replyRemote(w, info, err)
 }
 
 // remoteForwarding turns forwarding of a port of the connected computer
@@ -155,11 +146,7 @@ func (s *Server) remoteForwarding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := s.opt.Remote.SetForwarding(body.Port, *body.On)
-	if err != nil {
-		failRemote(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, info)
+	replyRemote(w, info, err)
 }
 
 func (s *Server) shareCode(w http.ResponseWriter, r *http.Request) {
@@ -401,18 +388,6 @@ func (s *Server) proxyRemote(w http.ResponseWriter, r *http.Request, name, label
 	}
 	r, release := remote.Bind(r, rt.Done)
 	defer release()
-	target := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(rt.Port)}
-	rp := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(target)
-			pr.SetXForwarded()
-			pr.Out.Host = pr.In.Host
-		},
-		Transport: rt.Transport,
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			s.proxyError(w, name, http.StatusBadGateway, name+" on "+rt.Peer+" is not responding on port "+strconv.Itoa(rt.Port)+".")
-		},
-	}
-	rp.ServeHTTP(w, r)
+	s.forward(w, r, "127.0.0.1:"+strconv.Itoa(rt.Port), rt.Transport, name, name+" on "+rt.Peer+" is not responding on port "+strconv.Itoa(rt.Port)+".")
 	return true
 }

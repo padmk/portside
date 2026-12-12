@@ -156,12 +156,9 @@ func (d *devices) Pair(code string, node Device) (id, key string, err error) {
 	node.PairedAt = time.Now().UTC()
 	node.LastSeen = node.PairedAt
 	// One pairing per daemon instance: pairing again replaces its old key.
-	next := []Device{}
-	for _, dev := range d.list {
-		if !strings.EqualFold(dev.DNSName, node.DNSName) || dev.Instance != node.Instance {
-			next = append(next, dev)
-		}
-	}
+	next := slices.DeleteFunc(slices.Clone(d.list), func(dev Device) bool {
+		return strings.EqualFold(dev.DNSName, node.DNSName) && dev.Instance == node.Instance
+	})
 	if err := d.saveLocked(append(next, node)); err != nil {
 		return "", "", err
 	}
@@ -191,16 +188,8 @@ func (d *devices) Revoke(ref string) (bool, error) {
 		}
 		match = func(dev Device) bool { return strings.EqualFold(dev.Name, ref) }
 	}
-	next := []Device{}
-	found := false
-	for _, dev := range d.list {
-		if match(dev) {
-			found = true
-			continue
-		}
-		next = append(next, dev)
-	}
-	if !found {
+	next := slices.DeleteFunc(slices.Clone(d.list), match)
+	if len(next) == len(d.list) {
 		return false, nil
 	}
 	return true, d.saveLocked(next)

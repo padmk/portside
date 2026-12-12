@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -57,7 +58,13 @@ func DefaultSettings(path string) Settings {
 	}
 }
 
-func settingsOf(raw rawConfig) Settings {
+// settingsOf returns the settings written in the config text of the file
+// at path.
+func settingsOf(path, text string) (Settings, error) {
+	var raw rawConfig
+	if _, err := toml.Decode(text, &raw); err != nil {
+		return Settings{}, fmt.Errorf("%s: %w", path, err)
+	}
 	orTrue := func(b *bool) bool { return b == nil || *b }
 	s := Settings{
 		Root: raw.Root, Port: raw.Port, Path: raw.Path, Env: raw.Env, Restore: orTrue(raw.Restore), Notify: orTrue(raw.Notify),
@@ -69,7 +76,7 @@ func settingsOf(raw rawConfig) Settings {
 	if raw.MemoryLimit != nil {
 		s.MemoryLimit = *raw.MemoryLimit
 	}
-	return s
+	return s, nil
 }
 
 // ReadSettings returns the settings written in the file at path and the
@@ -79,11 +86,11 @@ func ReadSettings(path string) (Settings, string, error) {
 	if err != nil {
 		return Settings{}, "", err
 	}
-	var raw rawConfig
-	if _, err := toml.Decode(string(data), &raw); err != nil {
-		return Settings{}, "", fmt.Errorf("%s: %w", path, err)
+	s, err := settingsOf(path, string(data))
+	if err != nil {
+		return Settings{}, "", err
 	}
-	return settingsOf(raw), Revision(data), nil
+	return s, Revision(data), nil
 }
 
 // settingLiterals returns the TOML literal of every key s sets to something
@@ -132,11 +139,10 @@ func settingLiterals(s, def Settings) map[string]string {
 func UpdateSettingsIfUnchanged(path string, s Settings, rev string) error {
 	def := DefaultSettings(path)
 	return editIfUnchanged(path, rev, func(d *doc) ([]string, error) {
-		var raw rawConfig
-		if _, err := toml.Decode(strings.Join(d.lines, "\n"), &raw); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+		written, err := settingsOf(path, strings.Join(d.lines, "\n"))
+		if err != nil {
+			return nil, err
 		}
-		written := settingsOf(raw)
 		// Changes are found on the values themselves, so clearing a default
 		// written in the file removes it; what is written leaves defaults out.
 		before, after := settingLiterals(written, Settings{}), settingLiterals(s, Settings{})
@@ -171,25 +177,14 @@ var commentedTableRe = regexp.MustCompile(`^\s*#\s*\[`)
 // after the last top-level key, else before the first table and the
 // comments that introduce it.
 func setTopLevel(lines []string, k, literal string) []string {
-	for _, a := range assignments(lines) {
-		if samePath(a.path, []string{k}) {
-			return patchValue(lines, []string{k}, literal)
-		}
-	}
-	if literal == "" {
-		return lines
-	}
 	d := newDoc(lines)
-	firstTable := len(lines)
-	for i := range lines {
-		if d.isTable(i) {
-			firstTable = i
-			break
-		}
+	if _, ok := d.assignment([]string{k}); ok || literal == "" {
+		return patchValue(lines, []string{k}, literal)
 	}
+	firstTable := d.nextTable(0)
 	line := k + " = " + literal
 	insert := func(at int, ins ...string) []string {
-		return append(append(append([]string{}, lines[:at]...), ins...), lines[at:]...)
+		return slices.Concat(lines[:at], ins, lines[at:])
 	}
 	example := regexp.MustCompile(`^\s*#\s*` + regexp.QuoteMeta(k) + `\s*=`)
 	for i := 0; i < firstTable; i++ {
@@ -208,7 +203,7 @@ func setTopLevel(lines []string, k, literal string) []string {
 		}
 	}
 	last := -1
-	for _, a := range assignments(lines) {
+	for _, a := range d.entries {
 		if a.start < firstTable {
 			last = a.end
 		}

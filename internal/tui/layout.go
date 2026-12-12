@@ -126,7 +126,7 @@ func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
 		return nil
 	case m.help != nil || m.messages != nil:
 		if _, ok := msg.(tea.MouseWheelMsg); ok {
-			m.scrollOverlay(map[tea.MouseButton]int{tea.MouseWheelDown: 3, tea.MouseWheelUp: -3}[ms.Button])
+			m.scrollOverlay(map[tea.MouseButton]int{tea.MouseWheelDown: ui.WheelRows, tea.MouseWheelUp: -ui.WheelRows}[ms.Button])
 		}
 		return nil
 	case m.menu != nil:

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -91,30 +93,43 @@ func visible(in map[string]bool, c Container) Container {
 	return c
 }
 
-// inScope returns the servers in scope from the current state, or nil
-// when the scope is every project.
-func (t *tools) inScope(ctx context.Context, g target) (map[string]bool, error) {
+// containers passes each of st's containers in scope to add, with its
+// brief narrowed to the servers in scope.
+func (s scope) containers(st server.State, add func(c docker.Container, b Container)) {
+	var in map[string]bool
+	if !s.all() {
+		in = s.servers(st.Servers)
+	}
+	for _, c := range st.Docker.Containers {
+		switch {
+		case in == nil:
+			add(c, brief(c))
+		case s.owns(in, c):
+			add(c, visible(in, brief(c)))
+		}
+	}
+}
+
+// stateInScope returns the current state and the servers in scope; in is
+// nil, and no state is read, when the scope is every project.
+func (t *tools) stateInScope(ctx context.Context, g target) (st server.State, in map[string]bool, err error) {
 	if t.scope.all() {
-		return nil, nil
+		return st, nil, nil
 	}
-	st, err := g.state(ctx)
-	if err != nil {
-		return nil, err
+	if st, err = g.state(ctx); err != nil {
+		return st, nil, err
 	}
-	return t.scope.servers(st.Servers), nil
+	return st, t.scope.servers(st.Servers), nil
 }
 
 // checkServer refuses a server outside the scope with the daemon's own
 // error for an unknown name.
 func (t *tools) checkServer(ctx context.Context, g target, name string) error {
-	in, err := t.inScope(ctx, g)
-	if err != nil || in == nil {
-		return err
+	_, in, err := t.stateInScope(ctx, g)
+	if err == nil && in != nil && !in[name] {
+		err = fmt.Errorf("unknown server %q", name)
 	}
-	if !in[name] {
-		return fmt.Errorf("unknown server %q", name)
-	}
-	return nil
+	return err
 }
 
 // checkStart refuses what checkServer refuses, and a start that would
@@ -124,14 +139,10 @@ func (t *tools) checkServer(ctx context.Context, g target, name string) error {
 // worktree), a server that runs or starts already is reused as it is and
 // the daemon starts none of its dependencies, so nothing is refused.
 func (t *tools) checkStart(ctx context.Context, g target, name string, reuse bool) error {
-	if t.scope.all() {
-		return nil
-	}
-	st, err := g.state(ctx)
-	if err != nil {
+	st, in, err := t.stateInScope(ctx, g)
+	if err != nil || in == nil {
 		return err
 	}
-	in := t.scope.servers(st.Servers)
 	if !in[name] {
 		return fmt.Errorf("unknown server %q", name)
 	}
@@ -188,20 +199,35 @@ func outsideDeps(in map[string]bool, views []supervisor.View, name string) error
 }
 
 // checkContainer refuses a container (by name or ID) that no server in
-// scope owns, with the daemon's own error for an unknown container.
+// scope owns, with the daemon's own error for an unknown container. One
+// the state does not list yet, as right after the daemon starts, is looked
+// up through the daemon's container route, which waits for the listing and
+// answers whether the engine has it, and is then checked in the new state.
 func (t *tools) checkContainer(ctx context.Context, g target, ref string) error {
-	if t.scope.all() {
-		return nil
-	}
-	st, err := g.state(ctx)
-	if err != nil {
+	st, in, err := t.stateInScope(ctx, g)
+	if err != nil || in == nil {
 		return err
 	}
-	in := t.scope.servers(st.Servers)
-	for _, c := range st.Docker.Containers {
-		if (c.ID == ref || c.Name == ref) && t.scope.owns(in, c) {
-			return nil
+	find := func(st server.State) (docker.Container, bool) {
+		i := slices.IndexFunc(st.Docker.Containers, func(c docker.Container) bool { return c.ID == ref || c.Name == ref })
+		if i < 0 {
+			return docker.Container{}, false
 		}
+		return st.Docker.Containers[i], true
+	}
+	c, ok := find(st)
+	if !ok {
+		if err := g.c.Do(ctx, http.MethodGet, "/api/containers/"+url.PathEscape(ref), nil, nil); err != nil {
+			return err
+		}
+		if st, err = g.state(ctx); err != nil {
+			return err
+		}
+		in = t.scope.servers(st.Servers)
+		c, ok = find(st)
+	}
+	if ok && t.scope.owns(in, c) {
+		return nil
 	}
 	return fmt.Errorf("no container %q", ref)
 }

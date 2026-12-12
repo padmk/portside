@@ -77,38 +77,28 @@ func (m *model) openMessages() {
 
 // scrollKey handles a key while the help overlay is open.
 func (m *model) scrollKey(k string) {
-	half := max(1, (m.height-4)/2)
-	n := 0
-	switch k {
-	case "j", "down":
-		n = 1
-	case "k", "up":
-		n = -1
-	case "ctrl+d":
-		n = half
-	case "ctrl+u":
-		n = -half
-	case "esc", "q", "?":
+	if k == "esc" || k == "q" || k == "?" {
 		m.help = nil
 		return
 	}
-	m.scrollOverlay(n)
+	m.scrollOverlay(m.overlayStep(k))
+}
+
+// overlayStep is how far a key moves the help or the messages: j/k a
+// line, ctrl+d/ctrl+u half a screen; 0 for other keys.
+func (m *model) overlayStep(k string) int {
+	half := max(1, (m.height-4)/2)
+	return map[string]int{"j": 1, "down": 1, "k": -1, "up": -1, "ctrl+d": half, "ctrl+u": -half}[k]
 }
 
 // messagesKey handles a key while the messages overlay is open: j/k move,
 // enter selects the server the highlighted message is about.
 func (m *model) messagesKey(k string) tea.Cmd {
-	l := m.messages
-	half := max(1, (m.height-4)/2)
+	if n := m.overlayStep(k); n != 0 {
+		m.scrollOverlay(n)
+		return nil
+	}
 	switch k {
-	case "j", "down":
-		l.move(1, len(m.history))
-	case "k", "up":
-		l.move(-1, len(m.history))
-	case "ctrl+d":
-		l.move(half, len(m.history))
-	case "ctrl+u":
-		l.move(-half, len(m.history))
 	case "esc", "q":
 		m.messages = nil
 	case "enter":
@@ -192,7 +182,6 @@ var menuLabels = map[string]string{
 	"Open folder in editor":                              "Open in editor",
 	"Open a terminal app there":                          "Open in terminal app",
 	"Disable (skipped by --all and restore)":             "Disable",
-	"Start and take over the port":                       "Take over the port",
 	"Clear the daemon's scrollback":                      "Clear scrollback",
 	"Shell in the container":                             "Shell",
 	"Open the first published port in the browser":       "Open in browser",
@@ -205,7 +194,6 @@ var menuLabels = map[string]string{
 	"Remove the project's containers (volumes are kept)": "Remove project",
 	"Dismiss the finished compose job":                   "Dismiss job",
 	"Kill the process":                                   "Kill process",
-	"Start the blocked server, taking over the port":     "Take over the port",
 	"Copy the address":                                   "Copy address",
 	"Only matching lines":                                "Only matching",
 	"Follow new output":                                  "Follow",
@@ -235,7 +223,7 @@ func (m *model) menuSection(t ui.Selection, id string) string {
 		if !bulk {
 			return "Server"
 		}
-		v, _ := m.server(t.Name)
+		v, _ := m.env.Server(t.Name)
 		if v.Group == "" {
 			return "Group other"
 		}

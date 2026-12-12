@@ -79,21 +79,11 @@ func (s *Server) updateServer(w http.ResponseWriter, r *http.Request) {
 		// start is reserved as the new name appears, so a Stop of it from
 		// then on wins.
 		start := ""
-		if spec.Name != old && s.wantedRunning(old) {
+		if v := s.view(old); v != nil && v.Wanted && spec.Name != old {
 			start = spec.Name
 		}
 		return start, config.UpdateServerIfUnchanged(s.opt.ConfigPath, old, spec, body.Revision)
 	}, directoryWarnings(s.sup.Config().Root, spec.Dir))
-}
-
-// wantedRunning reports whether the user wants name running now.
-func (s *Server) wantedRunning(name string) bool {
-	for _, v := range s.sup.Snapshot(s.opt.Port) {
-		if v.Name == name {
-			return v.Wanted
-		}
-	}
-	return false
 }
 
 func directoryWarnings(root, dir string) []string {

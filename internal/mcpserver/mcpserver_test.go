@@ -197,6 +197,8 @@ type fakeDaemon struct {
 	asked     []string
 	// replies answers requests by method and path before the routes above.
 	replies map[string]fakeReply
+	// onRequest, when set, sees each request's method and path first.
+	onRequest func(method, path string)
 }
 
 type fakeReply struct {
@@ -246,6 +248,9 @@ func startFake(t *testing.T, state string, f *fakeDaemon) int {
 		}
 		f.mu.Lock()
 		f.asked = append(f.asked, r.Method+" "+r.URL.Path)
+		if f.onRequest != nil {
+			f.onRequest(r.Method, r.URL.Path)
+		}
 		f.mu.Unlock()
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/"), "/")
 		if fr, ok := f.replies[r.Method+" "+r.URL.Path]; ok {
@@ -428,6 +433,45 @@ func TestScopeContainersAndPorts(t *testing.T) {
 
 	if text, failed := call(t, cs, "container_logs", map[string]any{"name": "web-db", "computer": "laptop"}); !failed || !strings.Contains(text, "computer is not available") {
 		t.Errorf("container_logs on another computer = %q (error %v), want a refusal", text, failed)
+	}
+}
+
+// TestScopeContainerListedLate checks that a scoped session reaches a
+// container in scope that the daemon has not listed yet, as right after it
+// starts: the daemon's container route waits for the listing, a container
+// outside the scope is still refused once listed, and an unknown one gets
+// the daemon's own answer.
+func TestScopeContainerListedLate(t *testing.T) {
+	f, port, dir := scoped(t)
+	listed := f.state.Docker
+	f.state.Docker = docker.State{Status: docker.Connecting}
+	f.onRequest = func(method, path string) {
+		if method == http.MethodGet && strings.HasPrefix(path, "/api/containers/") && strings.Count(path, "/") == 3 {
+			f.state.Docker = listed
+		}
+	}
+	f.replies = map[string]fakeReply{
+		"GET /api/containers/web-db":    {http.StatusOK, map[string]string{"name": "web-db"}},
+		"GET /api/containers/api-cache": {http.StatusOK, map[string]string{"name": "api-cache"}},
+		"GET /api/containers/gone":      {http.StatusNotFound, map[string]string{"error": `no container "gone"`}},
+	}
+	cs := connect(t, port, Options{Mode: Full, Dirs: []string{dir}})
+
+	if text, failed := call(t, cs, "container_logs", map[string]any{"name": "web-db"}); failed || !strings.Contains(text, "log of web-db") {
+		t.Errorf("container_logs web-db before its listing = %q (error %v)", text, failed)
+	}
+	for _, ref := range []string{"api-cache", "gone"} {
+		f.mu.Lock()
+		f.state.Docker = docker.State{Status: docker.Connecting}
+		f.mu.Unlock()
+		if text, failed := call(t, cs, "container_logs", map[string]any{"name": ref}); !failed || text != fmt.Sprintf("no container %q", ref) {
+			t.Errorf("container_logs %s = %q (error %v), want a refusal", ref, text, failed)
+		}
+	}
+	for _, p := range f.paths() {
+		if strings.HasSuffix(p, "/api-cache/logs") || strings.HasSuffix(p, "/gone/logs") {
+			t.Errorf("the daemon was asked for %s", p)
+		}
 	}
 }
 

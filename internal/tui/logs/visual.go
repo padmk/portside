@@ -87,11 +87,11 @@ func (p *Pane) copyLines(a, b int) tea.Cmd {
 		lines = append(lines, p.line(abs).Plain)
 	}
 	if len(lines) == 0 {
-		return notice("nothing to copy", ui.LevelWarn)
+		return ui.Notice(ui.LevelWarn, "nothing to copy")
 	}
 	text := "sent 1 line to the terminal's clipboard"
 	if len(lines) > 1 {
 		text = "sent " + strconv.Itoa(len(lines)) + " lines to the terminal's clipboard"
 	}
-	return tea.Batch(tea.SetClipboard(strings.Join(lines, "\n")), notice(text, ui.LevelSuccess))
+	return tea.Batch(tea.SetClipboard(strings.Join(lines, "\n")), ui.Notice(ui.LevelSuccess, text))
 }

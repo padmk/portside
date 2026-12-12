@@ -75,9 +75,9 @@ func (l *fieldList) do(id string) bool {
 	case "bottom":
 		l.move(len(l.fields))
 	case "scroll-down":
-		l.scrollBy(wheelRows)
+		l.scrollBy(ui.WheelRows)
 	case "scroll-up":
-		l.scrollBy(-wheelRows)
+		l.scrollBy(-ui.WheelRows)
 	case "half-down":
 		l.scrollBy(max(1, page/2))
 	case "half-up":
@@ -212,7 +212,7 @@ func (f *Facts) Do(id string) bool { return f.list.do(id) }
 func (f *Facts) Click(y int) { f.list.click(y) }
 
 // Wheel scrolls by the wheel's step, up for a negative direction.
-func (f *Facts) Wheel(dir int) { f.list.scrollBy(dir * wheelRows) }
+func (f *Facts) Wheel(dir int) { f.list.scrollBy(dir * ui.WheelRows) }
 
 // Reset goes back to the first fact, for another item.
 func (f *Facts) Reset() { f.list = fieldList{} }

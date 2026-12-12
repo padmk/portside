@@ -249,16 +249,12 @@ func (lb *LogBuffer) Close() {
 	lb.mu.Unlock()
 }
 
-// Tail returns the last n non-empty plain lines, each cut to max runes. It
+// Tail returns the last n non-empty plain lines, each cut to width runes. It
 // only looks at the end of the scrollback, so it is cheap enough to call on
 // every state broadcast.
-func (lb *LogBuffer) Tail(n, max int) []string {
+func (lb *LogBuffer) Tail(n, width int) []string {
 	lb.mu.Lock()
-	start := len(lb.buf) - 16<<10
-	if start < 0 {
-		start = 0
-	}
-	raw := append([]byte(nil), lb.buf[start:]...)
+	raw := append([]byte(nil), lb.buf[max(len(lb.buf)-16<<10, 0):]...)
 	lb.mu.Unlock()
 	lines := PlainLines(raw, 0)
 	out := make([]string, 0, n)
@@ -267,14 +263,12 @@ func (lb *LogBuffer) Tail(n, max int) []string {
 		if strings.TrimSpace(l) == "" {
 			continue
 		}
-		if r := []rune(l); len(r) > max {
-			l = string(r[:max-1]) + "…"
+		if r := []rune(l); len(r) > width {
+			l = string(r[:width-1]) + "…"
 		}
 		out = append(out, l)
 	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
+	slices.Reverse(out)
 	return out
 }
 
@@ -300,19 +294,16 @@ func (lb *LogBuffer) TimedLines() []Line {
 	return plainRows(raw, marks)
 }
 
-// ansiRe matches one terminal escape sequence: CSI, OSC (ended by BEL or
-// ST), a DCS, SOS, PM or APC string, an nF sequence (intermediates such as
-// the charset designators "(" and ")" or "#", then a final byte), or any
+// ANSIPattern matches one terminal escape sequence: CSI, OSC (ended by BEL
+// or ST), a DCS, SOS, PM or APC string, an nF sequence (intermediates such
+// as the charset designators "(" and ")" or "#", then a final byte), or any
 // other two-byte escape ESC 0x30..0x7E, which covers DECSC "ESC 7", DECRC
 // "ESC 8", keypad modes "ESC =" and "ESC >", "ESC c", "ESC D" and "ESC M".
-var ansiRe = regexp.MustCompile(`\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]+[0-~]|[0-~])`)
-
-// ANSIPattern is the pattern of one terminal escape sequence, for clients
-// that clean raw terminal output themselves.
-var ANSIPattern = ansiRe
+// Clients that clean raw terminal output themselves use it too.
+var ANSIPattern = regexp.MustCompile(`\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]+[0-~]|[0-~])`)
 
 // StripANSI removes terminal escape sequences.
-func StripANSI(s string) string { return ansiRe.ReplaceAllString(s, "") }
+func StripANSI(s string) string { return ANSIPattern.ReplaceAllString(s, "") }
 
 // PlainLines converts raw terminal output to readable lines.
 func PlainLines(raw []byte, n int) []string {
@@ -377,7 +368,7 @@ func CursorUp(l string) int {
 	}
 	up := 0
 	saved := false
-	for _, loc := range ansiRe.FindAllStringIndex(l, -1) {
+	for _, loc := range ANSIPattern.FindAllStringIndex(l, -1) {
 		seq := l[loc[0]:loc[1]]
 		switch seq {
 		case "\x1b7", "\x1b[s":
@@ -467,7 +458,7 @@ func RedrawLine(l string, keep func(seq string) bool) string {
 	}
 	var ln termLine
 	for len(l) > 0 {
-		loc := ansiRe.FindStringIndex(l)
+		loc := ANSIPattern.FindStringIndex(l)
 		part := l
 		if loc != nil {
 			part = l[:loc[0]]
@@ -489,7 +480,7 @@ func RedrawLine(l string, keep func(seq string) bool) string {
 func stripLine(l string, keep func(string) bool) (string, bool) {
 	var b strings.Builder
 	for len(l) > 0 {
-		loc := ansiRe.FindStringIndex(l)
+		loc := ANSIPattern.FindStringIndex(l)
 		part := l
 		if loc != nil {
 			part = l[:loc[0]]
@@ -683,7 +674,7 @@ func CompactSequences(s string) string {
 		return s
 	}
 	link, style := "", ""
-	for _, loc := range ansiRe.FindAllStringIndex(s, -1) {
+	for _, loc := range ANSIPattern.FindAllStringIndex(s, -1) {
 		seq := s[loc[0]:loc[1]]
 		switch {
 		case strings.HasPrefix(seq, "\x1b]8;"):

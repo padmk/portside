@@ -63,14 +63,14 @@ func lampGlyph(env *ui.Env, v supervisor.View) (string, bool) {
 
 // markGlyph is what stands next to the lamp whatever the width: disabled,
 // else a live process on an edited config; "" for neither.
-func markGlyph(env *ui.Env, s theme.Styles, v supervisor.View) seg {
+func markGlyph(env *ui.Env, s theme.Styles, v supervisor.View) ui.Seg {
 	switch {
 	case !v.Enabled:
-		return seg{env.Glyphs.Disabled, s.Muted}
+		return ui.Seg{Text: env.Glyphs.Disabled, Style: s.Muted}
 	case v.Stale && v.HasProcess():
-		return seg{env.Glyphs.Stale, s.Warn}
+		return ui.Seg{Text: env.Glyphs.Stale, Style: s.Warn}
 	}
-	return seg{}
+	return ui.Seg{}
 }
 
 // layout sizes the columns for the rows at width w. The lamp, the state
@@ -88,7 +88,7 @@ func layout(env *ui.Env, rows []row, w int) columns {
 		v := r.view
 		lamp, _ := lampGlyph(env, v)
 		c.lamp = max(c.lamp, ansi.StringWidth(lamp))
-		if markGlyph(env, env.Styles, v).text != "" {
+		if markGlyph(env, env.Styles, v).Text != "" {
 			c.mark = true
 		}
 		nameW = max(nameW, ansi.StringWidth(viewfmt.PlainText(v.Name)))
@@ -102,7 +102,7 @@ func layout(env *ui.Env, rows []row, w int) columns {
 		if len(env.Glyphs.Kind) > 0 {
 			c.icon = 2
 		}
-		badgeW = max(badgeW, segsWidth(badgeSegs(env, env.Styles, v)))
+		badgeW = max(badgeW, ui.SegsWidth(badgeSegs(env, env.Styles, v)))
 	}
 	gap := func(n int) int {
 		if n > 0 {
@@ -169,40 +169,10 @@ func tailWidth(env *ui.Env, v supervisor.View, c columns) int {
 	return n
 }
 
-// seg is a piece of a row and its style.
-type seg struct {
-	text  string
-	style lipgloss.Style
-}
-
-func segsWidth(segs []seg) int {
-	n := 0
-	for _, s := range segs {
-		n += ansi.StringWidth(s.text)
-	}
-	return n
-}
-
-// paint joins segs, cut to w cells with the ellipsis.
-func paint(env *ui.Env, segs []seg, w int) string {
-	var b strings.Builder
-	used := 0
-	for _, s := range segs {
-		if s.text == "" || used >= w {
-			continue
-		}
-		t := s.text
-		if used+ansi.StringWidth(t) > w {
-			t = ansi.Truncate(t, w-used, env.Glyphs.Ellipsis)
-		}
-		used += ansi.StringWidth(t)
-		b.WriteString(s.style.Render(t))
-	}
-	return b.String()
-}
-
 // pad is n spaces on the row's background.
-func pad(s theme.Styles, n int) seg { return seg{strings.Repeat(" ", max(0, n)), s.Surface} }
+func pad(s theme.Styles, n int) ui.Seg {
+	return ui.Seg{Text: strings.Repeat(" ", max(0, n)), Style: s.Surface}
+}
 
 // renderRow draws row r in w cells with styles s (OnSelected for the
 // selected row); the caller fills the background.
@@ -218,7 +188,7 @@ func renderRow(env *ui.Env, s theme.Styles, r row, c columns, w int) string {
 // done/tasks for the tasks (a finished task is not a missing service).
 // The long form names the services' count ("1/3 up"), the short one
 // leaves the word out.
-func groupCount(env *ui.Env, s theme.Styles, servers []supervisor.View, long bool) []seg {
+func groupCount(env *ui.Env, s theme.Styles, servers []supervisor.View, long bool) []ui.Seg {
 	g := env.Glyphs
 	services, up, tasks, done, crashed := 0, 0, 0, 0, 0
 	for _, v := range servers {
@@ -237,12 +207,12 @@ func groupCount(env *ui.Env, s theme.Styles, servers []supervisor.View, long boo
 			crashed++
 		}
 	}
-	var out []seg
+	var out []ui.Seg
 	add := func(text string, style lipgloss.Style) {
 		if len(out) > 0 {
-			out = append(out, seg{g.Separator, s.Muted})
+			out = append(out, ui.Seg{Text: g.Separator, Style: s.Muted})
 		}
-		out = append(out, seg{text, style})
+		out = append(out, ui.Seg{Text: text, Style: style})
 	}
 	if crashed > 0 {
 		add(fmt.Sprintf("%s %d", g.Crashed, crashed), s.Crashed)
@@ -280,21 +250,21 @@ func renderHeader(env *ui.Env, s theme.Styles, r row, w int) string {
 	if r.group == "" {
 		name, nameStyle, dir = "other", s.Muted, ""
 	}
-	left := []seg{{arrow, s.Muted}, {" ", s.Surface}, {name, nameStyle}}
+	left := []ui.Seg{{Text: arrow, Style: s.Muted}, {Text: " ", Style: s.Surface}, {Text: name, Style: nameStyle}}
 	count := groupCount(env, s, r.servers, true)
-	if segsWidth(left)+1+segsWidth(count) > w {
+	if ui.SegsWidth(left)+1+ui.SegsWidth(count) > w {
 		count = groupCount(env, s, r.servers, false)
 	}
-	cw := segsWidth(count)
+	cw := ui.SegsWidth(count)
 	room := w - cw - 1
-	if dir != "" && segsWidth(left)+2+ansi.StringWidth(viewfmt.PlainText(dir)) <= room {
-		left = append(left, pad(s, 2), seg{viewfmt.PlainText(dir), s.Muted})
+	if dir != "" && ui.SegsWidth(left)+2+ansi.StringWidth(viewfmt.PlainText(dir)) <= room {
+		left = append(left, pad(s, 2), ui.Seg{Text: viewfmt.PlainText(dir), Style: s.Muted})
 	}
-	lw := segsWidth(left)
+	lw := ui.SegsWidth(left)
 	if lw+1+cw > w {
-		return paint(env, left, w)
+		return ui.Paint(env, left, w)
 	}
-	return paint(env, append(append(left, pad(s, w-lw-cw)), count...), w)
+	return ui.Paint(env, append(append(left, pad(s, w-lw-cw)), count...), w)
 }
 
 // renderServer is the signature row: lamp and mark, tool icon, name, port,
@@ -308,10 +278,10 @@ func renderServer(env *ui.Env, s theme.Styles, v supervisor.View, c columns, w i
 	if pending {
 		lampStyle = s.State("starting").Bold(true)
 	}
-	segs := []seg{pad(s, c.indent), {glyph, lampStyle}, pad(s, c.lamp-ansi.StringWidth(glyph))}
+	segs := []ui.Seg{pad(s, c.indent), {Text: glyph, Style: lampStyle}, pad(s, c.lamp-ansi.StringWidth(glyph))}
 	if c.mark {
 		m := markGlyph(env, s, v)
-		if m.text == "" {
+		if m.Text == "" {
 			m = pad(s, 1)
 		}
 		segs = append(segs, m)
@@ -322,22 +292,22 @@ func renderServer(env *ui.Env, s theme.Styles, v supervisor.View, c columns, w i
 		if k := g.Kind[v.Kind]; k != "" {
 			icon = k
 		}
-		segs = append(segs, seg{icon + " ", s.Text2})
+		segs = append(segs, ui.Seg{Text: icon + " ", Style: s.Text2})
 	}
 	name := ansi.Truncate(viewfmt.PlainText(v.Name), c.name, g.Ellipsis)
-	segs = append(segs, seg{name, s.Text}, pad(s, c.name-ansi.StringWidth(name)))
-	used := segsWidth(segs)
+	segs = append(segs, ui.Seg{Text: name, Style: s.Text}, pad(s, c.name-ansi.StringWidth(name)))
+	used := ui.SegsWidth(segs)
 
-	var badges []seg
+	var badges []ui.Seg
 	if c.badges > 0 {
 		badges = badgeSegs(env, s, v)
 	}
-	bw := segsWidth(badges)
+	bw := ui.SegsWidth(badges)
 	if bw > 0 {
 		bw++
 	}
 	// The tail is everything between the name and the badges.
-	var tail []seg
+	var tail []ui.Seg
 	// A row without a port that shows its last exit starts it in the port
 	// column, so "exit 1" keeps its code in narrow rows.
 	if c.port > 0 && (v.Port > 0 || running(v)) {
@@ -345,33 +315,33 @@ func renderServer(env *ui.Env, s theme.Styles, v supervisor.View, c columns, w i
 		if v.Port > 0 {
 			port = ":" + strconv.Itoa(v.Port)
 		}
-		tail = append(tail, pad(s, 1+c.port-len(port)), seg{port, s.Port})
+		tail = append(tail, pad(s, 1+c.port-len(port)), ui.Seg{Text: port, Style: s.Port})
 	}
 	if running(v) {
 		if c.spark > 0 {
-			tail = append(tail, pad(s, 1), seg{sparkline(g.Spark, v.CPUHistory, c.spark, theme.CPUFloor), state})
+			tail = append(tail, pad(s, 1), ui.Seg{Text: sparkline(g.Spark, v.CPUHistory, c.spark, theme.CPUFloor), Style: state})
 		}
 		if c.mem > 0 {
 			mem := viewfmt.HumanBytes(v.Mem)
-			tail = append(tail, pad(s, 1+c.mem-len(mem)), seg{mem, s.Text2})
+			tail = append(tail, pad(s, 1+c.mem-len(mem)), ui.Seg{Text: mem, Style: s.Text2})
 		}
 	} else if long, short, style := lastExit(env, s, v); long != "" {
-		room := w - used - bw - segsWidth(tail) - 1
+		room := w - used - bw - ui.SegsWidth(tail) - 1
 		word := long
 		if ansi.StringWidth(long) > room {
 			word = ansi.Truncate(short, room, g.Ellipsis)
 		}
 		if word != "" && room > 0 {
-			tail = append(tail, pad(s, 1), seg{word, style})
+			tail = append(tail, pad(s, 1), ui.Seg{Text: word, Style: style})
 		}
 	}
 	segs = append(segs, tail...)
 	if bw > 0 {
 		at := min(w-bw+1, used+c.tail+1)
-		segs = append(segs, pad(s, max(1, at-segsWidth(segs))))
+		segs = append(segs, pad(s, max(1, at-ui.SegsWidth(segs))))
 		segs = append(segs, badges...)
 	}
-	return paint(env, segs, w)
+	return ui.Paint(env, segs, w)
 }
 
 // sparkline draws the last samples of vals in width cells, scaled to their
@@ -442,7 +412,7 @@ func ago(t, now time.Time) string {
 // badgeSegs are the row's badges, state first (unready, config changed,
 // disabled), then network exposure, task, schedule, watch and temporary
 // copy: icons in a set that has them, else words.
-func badgeSegs(env *ui.Env, s theme.Styles, v supervisor.View) []seg {
+func badgeSegs(env *ui.Env, s theme.Styles, v supervisor.View) []ui.Seg {
 	g := env.Glyphs
 	icons := g.Task != ""
 	badge := func(icon, word string) string {
@@ -451,12 +421,12 @@ func badgeSegs(env *ui.Env, s theme.Styles, v supervisor.View) []seg {
 		}
 		return word
 	}
-	var out []seg
+	var out []ui.Seg
 	add := func(text string, style lipgloss.Style) {
 		if len(out) > 0 {
 			out = append(out, pad(s, 1))
 		}
-		out = append(out, seg{text, style})
+		out = append(out, ui.Seg{Text: text, Style: style})
 	}
 	if v.Unready {
 		add("unready", s.Starting)

@@ -74,17 +74,45 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 	}
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		var e struct {
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(data, &e)
-		if e.Message == "" {
-			e.Message = fmt.Sprintf("%s %s: %s", method, path, resp.Status)
-		}
-		return nil, &APIError{Status: resp.StatusCode, Message: e.Message}
+		return nil, apiError(resp, fmt.Sprintf("%s %s: %s", method, path, resp.Status))
 	}
 	return resp, nil
+}
+
+// apiError reads the engine's error answer, or fallback when it has no message.
+func apiError(resp *http.Response, fallback string) *APIError {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var e struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(data, &e)
+	if e.Message == "" {
+		e.Message = fallback
+	}
+	return &APIError{Status: resp.StatusCode, Message: e.Message}
+}
+
+// stream decodes a stream of JSON messages from path until ctx ends or the
+// engine closes it.
+func stream[T any](ctx context.Context, c *Client, path string, q url.Values, fn func(*T)) error {
+	resp, err := c.do(ctx, http.MethodGet, path, q, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var v T
+		if err := dec.Decode(&v); err != nil {
+			return err
+		}
+		fn(&v)
+	}
+}
+
+// containerPath is the API path of a container's endpoint, e.g. "/json".
+func containerPath(id, endpoint string) string {
+	return "/containers/" + url.PathEscape(id) + endpoint
 }
 
 func (c *Client) call(ctx context.Context, method, path string, q url.Values, body, out any) error {
@@ -194,7 +222,7 @@ type Inspect struct {
 // Inspect returns the full description of one container.
 func (c *Client) Inspect(ctx context.Context, id string) (*Inspect, error) {
 	var out Inspect
-	if err := c.call(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil, nil, &out); err != nil {
+	if err := c.call(ctx, http.MethodGet, containerPath(id, "/json"), nil, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -202,15 +230,15 @@ func (c *Client) Inspect(ctx context.Context, id string) (*Inspect, error) {
 
 // Start, Stop and Restart change a container's state.
 func (c *Client) Start(ctx context.Context, id string) error {
-	return c.call(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/start", nil, nil, nil)
+	return c.call(ctx, http.MethodPost, containerPath(id, "/start"), nil, nil, nil)
 }
 
 func (c *Client) Stop(ctx context.Context, id string) error {
-	return c.call(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/stop", nil, nil, nil)
+	return c.call(ctx, http.MethodPost, containerPath(id, "/stop"), nil, nil, nil)
 }
 
 func (c *Client) Restart(ctx context.Context, id string) error {
-	return c.call(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/restart", nil, nil, nil)
+	return c.call(ctx, http.MethodPost, containerPath(id, "/restart"), nil, nil, nil)
 }
 
 // event is one message of GET /events.
@@ -224,21 +252,9 @@ type event struct {
 }
 
 // events streams container events until ctx ends or the engine goes away.
-func (c *Client) events(ctx context.Context, fn func(event)) error {
+func (c *Client) events(ctx context.Context, fn func(*event)) error {
 	filters, _ := json.Marshal(map[string][]string{"type": {"container"}})
-	resp, err := c.do(ctx, http.MethodGet, "/events", url.Values{"filters": {string(filters)}}, nil)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	dec := json.NewDecoder(resp.Body)
-	for {
-		var ev event
-		if err := dec.Decode(&ev); err != nil {
-			return err
-		}
-		fn(ev)
-	}
+	return stream(ctx, c, "/events", url.Values{"filters": {string(filters)}}, fn)
 }
 
 // statsSample is the part of a stats message used for CPU and memory.
@@ -291,19 +307,7 @@ func (s *statsSample) memBytes() int64 {
 // stats streams usage samples (about one per second) until ctx ends or the
 // container stops.
 func (c *Client) stats(ctx context.Context, id string, fn func(*statsSample)) error {
-	resp, err := c.do(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/stats", url.Values{"stream": {"1"}}, nil)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	dec := json.NewDecoder(resp.Body)
-	for {
-		var s statsSample
-		if err := dec.Decode(&s); err != nil {
-			return err
-		}
-		fn(&s)
-	}
+	return stream(ctx, c, containerPath(id, "/stats"), url.Values{"stream": {"1"}}, fn)
 }
 
 // statsOnce returns one usage sample without waiting for the engine's second
@@ -312,7 +316,7 @@ func (c *Client) stats(ctx context.Context, id string, fn func(*statsSample)) er
 // against its previous sample.
 func (c *Client) statsOnce(ctx context.Context, id string) (*statsSample, error) {
 	var s statsSample
-	if err := c.call(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/stats", url.Values{"stream": {"0"}, "one-shot": {"1"}}, nil, &s); err != nil {
+	if err := c.call(ctx, http.MethodGet, containerPath(id, "/stats"), url.Values{"stream": {"0"}, "one-shot": {"1"}}, nil, &s); err != nil {
 		return nil, err
 	}
 	return &s, nil
@@ -333,7 +337,7 @@ func (c *Client) Logs(ctx context.Context, id string, tty bool, tail string, sin
 	if !since.IsZero() {
 		q.Set("since", strconv.FormatFloat(float64(since.UnixNano())/1e9, 'f', 9, 64))
 	}
-	resp, err := c.do(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/logs", q, nil) //nolint:bodyclose // the body is returned, or closed by the demultiplexer
+	resp, err := c.do(ctx, http.MethodGet, containerPath(id, "/logs"), q, nil) //nolint:bodyclose // the body is returned, or closed by the demultiplexer
 	if err != nil {
 		return nil, err
 	}
@@ -368,17 +372,18 @@ func demux(dst io.Writer, src io.Reader) error {
 
 // ExecCreate prepares an interactive command with a TTY in a running container.
 func (c *Client) ExecCreate(ctx context.Context, id string, cmd []string, env []string) (string, error) {
-	body := map[string]any{
+	return c.execCreate(ctx, id, map[string]any{
 		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true,
 		"Tty": true, "Cmd": cmd, "Env": env,
-	}
+	})
+}
+
+func (c *Client) execCreate(ctx context.Context, id string, body map[string]any) (string, error) {
 	var out struct {
 		ID string `json:"Id"`
 	}
-	if err := c.call(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/exec", nil, body, &out); err != nil {
-		return "", err
-	}
-	return out.ID, nil
+	err := c.call(ctx, http.MethodPost, containerPath(id, "/exec"), nil, body, &out)
+	return out.ID, err
 }
 
 // ExecRunning reports whether an exec instance's command is still running.
@@ -395,13 +400,11 @@ func (c *Client) ExecRunning(ctx context.Context, execID string) (bool, error) {
 // ExecDetached runs a command in a running container without waiting for it
 // or reading its output.
 func (c *Client) ExecDetached(ctx context.Context, id string, cmd []string) error {
-	var out struct {
-		ID string `json:"Id"`
-	}
-	if err := c.call(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/exec", nil, map[string]any{"Cmd": cmd}, &out); err != nil {
+	execID, err := c.execCreate(ctx, id, map[string]any{"Cmd": cmd})
+	if err != nil {
 		return err
 	}
-	return c.call(ctx, http.MethodPost, "/exec/"+url.PathEscape(out.ID)+"/start", nil, map[string]any{"Detach": true}, nil)
+	return c.call(ctx, http.MethodPost, "/exec/"+url.PathEscape(execID)+"/start", nil, map[string]any{"Detach": true}, nil)
 }
 
 // ExecAttach starts an exec instance and returns the raw, bidirectional
@@ -432,16 +435,9 @@ func (c *Client) ExecAttach(ctx context.Context, execID string) (net.Conn, io.Re
 		return nil, nil, err
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols && resp.StatusCode != http.StatusOK {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		err := apiError(resp, "exec: "+resp.Status)
 		conn.Close()
-		var e struct {
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(data, &e)
-		if e.Message == "" {
-			e.Message = "exec: " + resp.Status
-		}
-		return nil, nil, &APIError{Status: resp.StatusCode, Message: e.Message}
+		return nil, nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, br, nil

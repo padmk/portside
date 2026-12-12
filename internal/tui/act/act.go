@@ -23,17 +23,15 @@ import (
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
-func request(c *client.Client, method, path string, body, out any) error {
+// Request sends one API request bounded by the terminal UI's request
+// timeout; out, when set, decodes the reply.
+func Request(c *client.Client, method, path string, body, out any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return c.Do(ctx, method, path, body, out)
 }
 
 func msg(m tea.Msg) tea.Cmd { return func() tea.Msg { return m } }
-
-func notice(level ui.Level, text string) tea.Cmd {
-	return msg(ui.NoticeMsg{Level: level, Text: text})
-}
 
 // Progressive is an operation's verb while its request runs.
 func Progressive(verb string) string {
@@ -52,7 +50,7 @@ func Progressive(verb string) string {
 // result comes when the request returns.
 func Server(c *client.Client, id int, verb, name string) tea.Cmd {
 	return func() tea.Msg {
-		err := request(c, http.MethodPost, "/api/servers/"+url.PathEscape(name)+"/"+verb, struct{}{}, nil)
+		err := Request(c, http.MethodPost, "/api/servers/"+url.PathEscape(name)+"/"+verb, struct{}{}, nil)
 		return ui.OpDoneMsg{ID: id, Label: verb + " " + name, Items: []ui.Selection{ui.ServerItem(name)}, Err: err}
 	}
 }
@@ -74,7 +72,7 @@ func Group(c *client.Client, id int, verb, group string) tea.Cmd {
 			Action string   `json:"action"`
 			Groups []string `json:"groups"`
 		}{Action: verb, Groups: []string{group}}
-		err := request(c, http.MethodPost, "/api/bulk", body, &result)
+		err := Request(c, http.MethodPost, "/api/bulk", body, &result)
 		var errs []string
 		for _, r := range result.Results {
 			if r.Error != "" {
@@ -87,7 +85,7 @@ func Group(c *client.Client, id int, verb, group string) tea.Cmd {
 
 func noticeRequest(c *client.Client, method, path string, body any, verb, name, success string) tea.Cmd {
 	return func() tea.Msg {
-		if err := request(c, method, path, body, nil); err != nil {
+		if err := Request(c, method, path, body, nil); err != nil {
 			return ui.NoticeMsg{Level: ui.LevelError, Text: fmt.Sprintf("%s %s: %v", verb, name, err)}
 		}
 		return ui.NoticeMsg{Level: ui.LevelSuccess, Text: success}
@@ -115,7 +113,7 @@ func Delete(env *ui.Env, name string) tea.Cmd {
 // remoteOnly is the notice for an action that would open something on the
 // wrong computer.
 func remoteOnly(env *ui.Env, what string) tea.Cmd {
-	return notice(ui.LevelWarn, what+" works only on this computer; this session is on "+env.Session.Computer)
+	return ui.Notice(ui.LevelWarn, what+" works only on this computer; this session is on "+env.Session.Computer)
 }
 
 // OpenOnDesktop asks the daemon to open the server's folder in the editor
@@ -146,10 +144,10 @@ func Shell(env *ui.Env, v supervisor.View) tea.Cmd {
 		return remoteOnly(env, "the shell")
 	}
 	if v.Dir == "" {
-		return notice(ui.LevelError, v.Name+" has no directory")
+		return ui.Notice(ui.LevelError, v.Name+" has no directory")
 	}
 	if st, err := os.Stat(v.Dir); err != nil || !st.IsDir() {
-		return notice(ui.LevelError, "shell: "+v.DirDisplay+" is not a directory here")
+		return ui.Notice(ui.LevelError, "shell: "+v.DirDisplay+" is not a directory here")
 	}
 	sh := os.Getenv("SHELL")
 	if sh == "" {
@@ -172,40 +170,30 @@ func ShellResult(m ShellDoneMsg) ui.NoticeMsg {
 	return ui.NoticeMsg{Level: ui.LevelInfo, Text: "back from the shell in " + m.Server}
 }
 
-// CopyURL copies the server's URL, as it opens from here, to the
-// clipboard (OSC 52) with a notice.
-func CopyURL(env *ui.Env, v supervisor.View) tea.Cmd {
-	return copyURL(env.Session.URL(v.Name, v.URL))
+// Copy copies an address (a server's, container's or port's, as it opens
+// from here) to the clipboard (OSC 52) with a notice.
+func Copy(u string) tea.Cmd {
+	if u == "" {
+		return ui.Notice(ui.LevelError, "no address available")
+	}
+	return tea.Batch(tea.SetClipboard(u), ui.Notice(ui.LevelSuccess, "copied "+u))
 }
 
-func copyURL(u string) tea.Cmd {
+// Open opens the address of what in a browser of this session; without
+// one it copies the address instead.
+func Open(what, u string) tea.Cmd {
 	if u == "" {
-		return notice(ui.LevelError, "no URL available")
-	}
-	return tea.Batch(tea.SetClipboard(u), notice(ui.LevelSuccess, "copied "+u))
-}
-
-// OpenURL opens the server's URL, or its alias, as it opens from here in a
-// browser of this session; without one it copies the address instead.
-func OpenURL(env *ui.Env, v supervisor.View, alias bool) tea.Cmd {
-	u := v.URL
-	if alias {
-		u = v.Alias
-	}
-	u = env.Session.URL(v.Name, u)
-	if u == "" {
-		return notice(ui.LevelError, "open "+v.Name+": no URL available")
+		return ui.Notice(ui.LevelError, "open "+what+": no address available")
 	}
 	args := browser.Command(runtime.GOOS, os.Getenv, u)
 	if len(args) == 0 {
-		return copyURL(u)
+		return Copy(u)
 	}
-	name := v.Name
 	return func() tea.Msg {
 		if err := browser.Open(args); err != nil {
-			return ui.NoticeMsg{Level: ui.LevelError, Text: fmt.Sprintf("open %s: %v", name, err)}
+			return ui.NoticeMsg{Level: ui.LevelError, Text: fmt.Sprintf("open %s: %v", what, err)}
 		}
-		return ui.NoticeMsg{Level: ui.LevelSuccess, Text: "opened " + name + " in the browser"}
+		return ui.NoticeMsg{Level: ui.LevelSuccess, Text: "opened " + u + " in the browser"}
 	}
 }
 
@@ -214,7 +202,7 @@ func OpenURL(env *ui.Env, v supervisor.View, alias bool) tea.Cmd {
 // the config, gets a hint instead.
 func ConfirmDelete(env *ui.Env, v supervisor.View) tea.Cmd {
 	if v.Temporary {
-		return notice(ui.LevelWarn, v.Name+" is a temporary copy, not in the config; stop it to remove it.")
+		return ui.Notice(ui.LevelWarn, v.Name+" is a temporary copy, not in the config; stop it to remove it.")
 	}
 	body := "Remove " + v.Name + " from the config?"
 	if v.CanStop() {
@@ -233,7 +221,7 @@ func ConfirmDelete(env *ui.Env, v supervisor.View) tea.Cmd {
 func ConfirmClearLogs(env *ui.Env, name string) tea.Cmd {
 	c := env.Client
 	yes := func() tea.Msg {
-		return ui.LogsClearedMsg{Server: name, Err: request(c, http.MethodDelete, "/api/servers/"+url.PathEscape(name)+"/logs", nil, nil)}
+		return ui.LogsClearedMsg{Server: name, Err: Request(c, http.MethodDelete, "/api/servers/"+url.PathEscape(name)+"/logs", nil, nil)}
 	}
 	return msg(ui.ConfirmMsg{
 		Title:   "Clear logs",

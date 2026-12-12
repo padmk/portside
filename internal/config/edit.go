@@ -5,10 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -190,11 +191,7 @@ func quoteList(items []string) string {
 
 // inlineTable renders a string map as a TOML inline table, keys sorted.
 func inlineTable(m map[string]string) string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(m))
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = key(k) + " = " + Quote(m[k])
@@ -248,13 +245,13 @@ func writtenSpec(name string, r rawServer, restart string) Spec {
 	}
 }
 
-var headerRe = regexp.MustCompile(`^\s*\[\s*servers\s*\.\s*"?([A-Za-z0-9_-]+)"?\s*(\.[^\]]*)?\]\s*(#.*)?$`)
-
-// doc is a config file split into lines, with the lines that continue a
-// multi-line string marked so that text inside a command (a heredoc, say)
-// is never mistaken for a table header, key or comment.
+// doc is a config file split into lines, with its table headers and
+// assignments (entries), the lines that continue a multi-line string and
+// the column of each line's comment, so that text inside a command (a
+// heredoc, say) is never mistaken for a table header, key or comment.
 type doc struct {
 	lines    []string
+	entries  []entry
 	cont     []bool
 	comments []int
 }
@@ -265,7 +262,7 @@ const (
 )
 
 func newDoc(lines []string) *doc {
-	d := &doc{lines: lines, cont: make([]bool, len(lines)), comments: make([]int, len(lines))}
+	d := &doc{lines: lines, entries: scanEntries(lines), cont: make([]bool, len(lines)), comments: make([]int, len(lines))}
 	state := 0 // 0 outside strings, 1 inside a basic triple string, 2 inside a literal one
 	for i, l := range lines {
 		d.comments[i] = -1
@@ -342,39 +339,30 @@ func closingTriple(s, q string, escapes bool) int {
 }
 
 func (d *doc) trimmed(i int) string { return strings.TrimSpace(d.lines[i]) }
-func (d *doc) isTable(i int) bool   { return !d.cont[i] && strings.HasPrefix(d.trimmed(i), "[") }
 func (d *doc) isComment(i int) bool {
 	return !d.cont[i] && strings.HasPrefix(d.trimmed(i), "#")
-}
-func (d *doc) header(i int) []string {
-	if d.cont[i] {
-		return nil
-	}
-	return headerRe.FindStringSubmatch(d.lines[i])
 }
 
 // block locates a server table: [start, end) line indexes including the
 // comment lines directly above the header; head is the header line.
 func (d *doc) block(name string) (start, head, end int, ok bool) {
-	head = -1
-	for i := range d.lines {
-		if m := d.header(i); m != nil && m[1] == name && m[2] == "" {
-			head = i
+	own := []string{"servers", name}
+	head, end = -1, len(d.lines)
+	for _, e := range d.entries {
+		if !e.table {
+			continue
+		}
+		if head < 0 {
+			if slices.Equal(e.path, own) {
+				head = e.start
+			}
+		} else if !hasPrefix(e.path, own) { // not a sub-table such as [servers.web.env]
+			end = e.start
 			break
 		}
 	}
 	if head < 0 {
 		return 0, 0, 0, false
-	}
-	end = len(d.lines)
-	for i := head + 1; i < len(d.lines); i++ {
-		if d.isTable(i) {
-			if m := d.header(i); m != nil && m[1] == name && m[2] != "" {
-				continue // sub-table of this server, e.g. [servers.web.env]
-			}
-			end = i
-			break
-		}
 	}
 	// Trailing comments and blank lines belong to whatever follows.
 	for end > head+1 && !d.cont[end-1] && (d.trimmed(end-1) == "" || d.isComment(end-1)) {
@@ -385,14 +373,6 @@ func (d *doc) block(name string) (start, head, end int, ok bool) {
 		start--
 	}
 	return start, head, end, true
-}
-
-func readLines(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return splitLines(data), nil
 }
 
 // splitLines splits the file's text into lines for an edit.
@@ -407,12 +387,17 @@ func splitLines(data []byte) []string {
 }
 
 // writeValidated parses the new text first so that a bad edit never reaches disk.
-func writeValidated(path string, lines []string) error {
+// It returns the configuration written.
+func writeValidated(path string, lines []string) (*Config, error) {
 	text := strings.Join(lines, "\n") + "\n"
-	if _, err := Parse(path, []byte(text)); err != nil {
-		return err
+	cfg, err := Parse(path, []byte(text))
+	if err != nil {
+		return nil, err
 	}
-	return writeFile(path, []byte(text))
+	if err := writeFile(path, []byte(text)); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // realPath follows a symlinked config (e.g. into a dotfiles repository) so
@@ -470,6 +455,20 @@ func edit(path string, fn func(d *doc) ([]string, error)) error {
 // editIfUnchanged is edit that first returns ErrConflict, under the same
 // lock, when the file no longer has revision rev ("" skips the check).
 func editIfUnchanged(path, rev string, fn func(d *doc) ([]string, error)) error {
+	return locked(path, func(data []byte) error {
+		if rev != "" && rev != Revision(data) {
+			return ErrConflict
+		}
+		out, err := fn(newDoc(splitLines(data)))
+		if err == nil {
+			_, err = writeValidated(path, out)
+		}
+		return err
+	})
+}
+
+// locked runs fn on the file's current text under the lock.
+func locked(path string, fn func(data []byte) error) error {
 	unlock, err := lock(path)
 	if err != nil {
 		return err
@@ -479,14 +478,7 @@ func editIfUnchanged(path, rev string, fn func(d *doc) ([]string, error)) error 
 	if err != nil {
 		return err
 	}
-	if rev != "" && rev != Revision(data) {
-		return ErrConflict
-	}
-	out, err := fn(newDoc(splitLines(data)))
-	if err != nil {
-		return err
-	}
-	return writeValidated(path, out)
+	return fn(data)
 }
 
 // WriteAtomic replaces the file at path (or its symlink target) under the lock.
@@ -510,25 +502,7 @@ func writeFile(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), paths.DirMode); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	// Gone after the rename; otherwise the temporary file is left behind
-	// only when its directory refuses the removal too.
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return paths.WriteFileMode(path, data, mode)
 }
 
 // Revision identifies a version of the file's text for optimistic saves.
@@ -545,19 +519,12 @@ func ReplaceIfUnchanged(path string, text []byte, rev string) error {
 	if _, err := Parse(path, text); err != nil {
 		return err
 	}
-	unlock, err := lock(path)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	cur, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	if rev != Revision(cur) {
-		return ErrConflict
-	}
-	return writeFile(path, text)
+	return locked(path, func(cur []byte) error {
+		if rev != Revision(cur) {
+			return ErrConflict
+		}
+		return writeFile(path, text)
+	})
 }
 
 // AddServer appends a new server table.
@@ -577,15 +544,11 @@ func AddServer(path string, s Spec) error {
 	})
 }
 
-// UpdateServer patches changed fields of name with s (which may carry a new name).
-// Comment lines directly above the table are kept unless s.Comment is set.
-func UpdateServer(path, name string, s Spec) error {
-	return UpdateServerIfUnchanged(path, name, s, "")
-}
-
-// UpdateServerIfUnchanged is UpdateServer for an edit made from a form that
-// showed revision rev of the file: it returns ErrConflict when the file has
-// changed since ("" skips the check).
+// UpdateServerIfUnchanged patches changed fields of name with s (which may
+// carry a new name). Comment lines directly above the table are kept unless
+// s.Comment is set. The edit is made from a form that showed revision rev of
+// the file: it returns ErrConflict when the file has changed since ("" skips
+// the check).
 func UpdateServerIfUnchanged(path, name string, s Spec, rev string) error {
 	if s.Name != name || name != app.ID {
 		if err := ValidName(s.Name); err != nil {
@@ -634,14 +597,7 @@ func UpdateServerIfUnchanged(path, name string, s Spec, rev string) error {
 			out = append(append(append([]string{}, out[:start]...), comments[:len(comments)-2]...), out[head:]...)
 		}
 		if s.Name != name {
-			renamed := newDoc(out)
-			prefix := regexp.MustCompile(`^(\s*\[\s*servers\s*\.\s*)"?` + regexp.QuoteMeta(name) + `"?`)
-			for i, line := range out {
-				if m := renamed.header(i); m != nil && m[1] == name {
-					out[i] = prefix.ReplaceAllString(line, "${1}"+s.Name)
-				}
-			}
-			out = renameDependency(newDoc(out), name, s.Name)
+			out = rename(newDoc(out), name, s.Name)
 		}
 		return out, nil
 	})
@@ -650,19 +606,9 @@ func UpdateServerIfUnchanged(path, name string, s Spec, rev string) error {
 // patchEntries patches the entries of the string table at path (env) one
 // by one from old to new, so each keeps its line and comment.
 func patchEntries(lines, table []string, old, new map[string]string) []string {
-	keys := map[string]bool{}
-	for k := range old {
-		keys[k] = true
-	}
-	for k := range new {
-		keys[k] = true
-	}
-	ordered := make([]string, 0, len(keys))
-	for k := range keys {
-		ordered = append(ordered, k)
-	}
-	sort.Strings(ordered)
-	for _, k := range ordered {
+	keys := slices.AppendSeq(slices.Collect(maps.Keys(old)), maps.Keys(new))
+	slices.Sort(keys)
+	for _, k := range slices.Compact(keys) {
 		v, exists := new[k]
 		if ov, ok := old[k]; ok == exists && ov == v {
 			continue
@@ -676,12 +622,17 @@ func patchEntries(lines, table []string, old, new map[string]string) []string {
 	return lines
 }
 
-// renameDependency rewrites depends_on entries of other servers so that a
-// rename keeps the file valid. Arrays may span several lines.
-func renameDependency(d *doc, from, to string) []string {
+// rename renames server from in its table headers and in the depends_on
+// entries of other servers, so that the file stays valid. Arrays may span
+// several lines.
+func rename(d *doc, from, to string) []string {
+	prefix := regexp.MustCompile(`^(\s*\[\s*servers\s*\.\s*)["']?` + regexp.QuoteMeta(from) + `["']?`)
 	quoted := regexp.MustCompile(`(["'])` + regexp.QuoteMeta(from) + `(["'])`)
-	for _, a := range assignments(d.lines) {
-		if len(a.path) != 3 || a.path[0] != "servers" || a.path[2] != "depends_on" {
+	for _, a := range d.entries {
+		if a.table && hasPrefix(a.path, []string{"servers", from}) {
+			d.lines[a.start] = prefix.ReplaceAllString(d.lines[a.start], "${1}"+to)
+		}
+		if a.table || len(a.path) != 3 || a.path[0] != "servers" || a.path[2] != "depends_on" {
 			continue
 		}
 		for i := a.start; i < a.end; i++ {
@@ -745,43 +696,27 @@ func LoadAssignedPorts(path string, avoid func(port int) bool) (*Config, error) 
 	if err != nil {
 		return nil, err
 	}
-	needsWrite := false
-	for _, sv := range cfg.Servers {
-		needsWrite = needsWrite || sv.PortAuto
-	}
-	if !needsWrite {
+	portAuto := func(s Server) bool { return s.PortAuto }
+	if !slices.ContainsFunc(cfg.Servers, portAuto) {
 		return cfg, nil
 	}
-	unlock, err := lock(path)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	if cfg, err = parse(path, data, avoid); err != nil {
-		return nil, err
-	}
-	var lines []string
-	for _, sv := range cfg.Servers {
-		if !sv.PortAuto {
-			continue
+	err = locked(path, func(data []byte) error {
+		cur, err := parse(path, data, avoid)
+		if err != nil || !slices.ContainsFunc(cur.Servers, portAuto) {
+			cfg = cur
+			return err
 		}
-		if lines == nil {
-			lines, err = readLines(path)
-			if err != nil {
-				return nil, err
+		lines := splitLines(data)
+		for _, sv := range cur.Servers {
+			if sv.PortAuto {
+				lines = patchValue(lines, []string{"servers", sv.Name, "port"}, strconv.Itoa(sv.Port))
 			}
 		}
-		lines = patchValue(lines, []string{"servers", sv.Name, "port"}, strconv.Itoa(sv.Port))
-	}
-	if lines == nil {
-		return cfg, nil
-	}
-	if err := writeValidated(path, lines); err != nil {
+		cfg, err = writeValidated(path, lines)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
-	return Parse(path, []byte(strings.Join(lines, "\n")))
+	return cfg, nil
 }

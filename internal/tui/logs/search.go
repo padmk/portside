@@ -105,7 +105,7 @@ func (p *Pane) searchKey(env *ui.Env, k tea.KeyPressMsg) tea.Cmd {
 	switch k.String() {
 	case "enter":
 		if p.search.err != "" {
-			return notice("invalid regular expression: "+p.search.err, ui.LevelError)
+			return ui.Notice(ui.LevelError, "invalid regular expression: "+p.search.err)
 		}
 		p.editing = false
 		env.EnterMode(ui.ModeNormal)
@@ -154,10 +154,10 @@ func printable(r rune) rune {
 func (p *Pane) jumpMatch(dir int) tea.Cmd {
 	s := &p.search
 	if s.re == nil {
-		return notice("no search; press / to search", ui.LevelInfo)
+		return ui.Notice(ui.LevelInfo, "no search; press / to search")
 	}
 	if len(s.matches) == 0 {
-		return notice("no lines match "+s.query, ui.LevelWarn)
+		return ui.Notice(ui.LevelWarn, "no lines match "+s.query)
 	}
 	n := len(s.matches)
 	var i int
@@ -175,7 +175,7 @@ func (p *Pane) jumpMatch(dir int) tea.Cmd {
 // toggleFilter shows only the matching lines, or all of them again.
 func (p *Pane) toggleFilter() tea.Cmd {
 	if p.search.re == nil && !p.search.only {
-		return notice("no search; press / to search first", ui.LevelInfo)
+		return ui.Notice(ui.LevelInfo, "no search; press / to search first")
 	}
 	q := p.anchorAbs()
 	p.search.only = !p.search.only

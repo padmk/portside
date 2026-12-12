@@ -304,7 +304,7 @@ func (m *model) takes(a keymap.Action, t ui.Selection) bool {
 		return (verb || a.ID == "toggle") && !strings.HasSuffix(a.ID, "-group")
 	case ui.SelectServer:
 		if strings.HasSuffix(a.ID, "-group") {
-			v, _ := m.server(t.Name)
+			v, _ := m.env.Server(t.Name)
 			return v.Group != ""
 		}
 		return true
@@ -318,28 +318,20 @@ func (m *model) takes(a keymap.Action, t ui.Selection) bool {
 // action.
 func (m *model) actionLabel(a keymap.Action, t ui.Selection) string {
 	if t.Kind == ui.SelectGroup {
-		verb := a.ID
-		if a.ID == "toggle" {
-			verb = m.toggleVerb(t.Name)
-		}
-		return m.groupLabelNamed(verb, t.Name)
+		verb, _ := m.groupVerb(a.ID, t.Name)
+		return m.groupLabel(verb, t.Name, true)
 	}
-	v, _ := m.server(t.Name)
+	v, _ := m.env.Server(t.Name)
 	switch a.ID {
-	case "toggle":
-		if v.CanStop() {
-			return "Stop " + v.Name
-		}
-		return "Start " + v.Name
+	case "toggle", "start", "stop", "restart":
+		return capitalize(serverVerb(a.ID, v)) + " " + v.Name
 	case "toggle-enabled":
 		if v.Enabled {
 			return "Disable " + v.Name
 		}
 		return "Enable " + v.Name
-	case "start", "stop", "restart":
-		return strings.ToUpper(a.ID[:1]) + a.ID[1:] + " " + v.Name
 	case "start-group", "stop-group", "restart-group":
-		return m.groupLabelNamed(groupVerbs[a.ID], v.Group)
+		return m.groupLabel(groupVerbs[a.ID], v.Group, true)
 	}
 	return a.Help + ": " + v.Name
 }

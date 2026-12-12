@@ -7,14 +7,12 @@
 package edit
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -22,6 +20,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/server"
+	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/form"
 	"github.com/padmk/portside/internal/tui/overlay"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -78,22 +77,12 @@ func (e *Editor) close() {
 }
 
 type (
-	specMsg struct {
-		seq      int
-		name     string
-		revision string
-		spec     config.Spec
-		err      error
-	}
-	discoverMsg struct {
-		seq   int
-		reply discoverReply
-		err   error
-	}
-	settingsMsg struct {
-		seq  int
-		view settingsView
-		err  error
+	// loadedMsg is the reply to load: on success open shows it.
+	loadedMsg struct {
+		seq    int
+		failed string
+		err    error
+		open   func(e *Editor)
 	}
 	savedMsg struct {
 		seq   int
@@ -109,46 +98,47 @@ type (
 
 // EditServer opens the form of a server's config entry.
 func (e *Editor) EditServer(env *ui.Env, name string) tea.Cmd {
-	e.close()
-	e.loading = "Loading " + name + env.Glyphs.Ellipsis
-	c, seq := env.Client, e.seq
 	revision := ""
 	if env.State != nil {
 		revision = env.State.Config.Revision
 	}
-	return func() tea.Msg {
-		var sp config.Spec
-		err := request(c, http.MethodGet, "/api/servers/"+url.PathEscape(name)+"/spec", nil, &sp)
-		return specMsg{seq: seq, name: name, revision: revision, spec: sp, err: err}
-	}
+	return load(e, env, "Loading "+name, "edit "+name, "/api/servers/"+url.PathEscape(name)+"/spec", func(e *Editor, sp config.Spec) {
+		e.sheet = &sheet{kind: editServer, name: name, base: sp, revision: revision,
+			form: form.New("Edit "+name, specFields(sp, false))}
+		e.sheet.form.Move(1)
+	})
 }
 
 // NewServer opens the scan proposals of root ("" for the projects
 // folder), from which a form opens prefilled or empty.
 func (e *Editor) NewServer(env *ui.Env, root string) tea.Cmd {
-	e.close()
-	e.loading = "Looking for projects" + env.Glyphs.Ellipsis
-	c, seq := env.Client, e.seq
 	path := "/api/discover"
 	if root != "" {
 		path += "?" + url.Values{"root": {root}}.Encode()
 	}
-	return func() tea.Msg {
-		var r discoverReply
-		err := request(c, http.MethodGet, path, nil, &r)
-		return discoverMsg{seq: seq, reply: r, err: err}
-	}
+	return load(e, env, "Looking for projects", "scan", path, func(e *Editor, r discoverReply) {
+		e.picker = &picker{root: r.Root, items: r.Suggestions}
+	})
 }
 
 // Settings opens the form of the top-level settings.
 func (e *Editor) Settings(env *ui.Env) tea.Cmd {
+	return load(e, env, "Loading the settings", "settings", "/api/settings", func(e *Editor, v settingsView) {
+		e.sheet = &sheet{kind: settingsSheet, settings: v, revision: v.Revision, form: form.New("Settings", settingsFields(v))}
+	})
+}
+
+// load closes what is open, says loading while it gets path, and then
+// opens what the reply shows; a failure closes the editor with failed and
+// the error.
+func load[T any](e *Editor, env *ui.Env, loading, failed, path string, open func(*Editor, T)) tea.Cmd {
 	e.close()
-	e.loading = "Loading the settings" + env.Glyphs.Ellipsis
+	e.loading = loading + env.Glyphs.Ellipsis
 	c, seq := env.Client, e.seq
 	return func() tea.Msg {
-		var v settingsView
-		err := request(c, http.MethodGet, "/api/settings", nil, &v)
-		return settingsMsg{seq: seq, view: v, err: err}
+		var v T
+		err := act.Request(c, http.MethodGet, path, nil, &v)
+		return loadedMsg{seq: seq, failed: failed, err: err, open: func(e *Editor) { open(e, v) }}
 	}
 }
 
@@ -159,38 +149,16 @@ func (e *Editor) Update(env *ui.Env, msg tea.Msg) (tea.Cmd, bool) {
 		return cmd, true
 	}
 	switch msg := msg.(type) {
-	case specMsg:
+	case loadedMsg:
 		if msg.seq != e.seq {
 			return nil, true
 		}
 		if msg.err != nil {
 			e.close()
-			return notice(ui.LevelError, "edit "+msg.name+": "+msg.err.Error()), true
+			return ui.Notice(ui.LevelError, msg.failed+": "+msg.err.Error()), true
 		}
 		e.loading = ""
-		e.sheet = &sheet{kind: editServer, name: msg.name, base: msg.spec, revision: msg.revision,
-			form: form.New("Edit "+msg.name, specFields(msg.spec, false))}
-		e.sheet.form.Move(1)
-	case discoverMsg:
-		if msg.seq != e.seq {
-			return nil, true
-		}
-		if msg.err != nil {
-			e.close()
-			return notice(ui.LevelError, "scan: "+msg.err.Error()), true
-		}
-		e.loading = ""
-		e.picker = &picker{root: msg.reply.Root, items: msg.reply.Suggestions}
-	case settingsMsg:
-		if msg.seq != e.seq {
-			return nil, true
-		}
-		if msg.err != nil {
-			e.close()
-			return notice(ui.LevelError, "settings: "+msg.err.Error()), true
-		}
-		e.loading = ""
-		e.sheet = &sheet{kind: settingsSheet, settings: msg.view, revision: msg.view.Revision, form: form.New("Settings", settingsFields(msg.view))}
+		msg.open(e)
 	case savedMsg:
 		if msg.seq != e.seq || e.sheet == nil {
 			return nil, true
@@ -313,7 +281,7 @@ func (e *Editor) openProposal(env *ui.Env, p *picker) tea.Cmd {
 		var r struct {
 			Port int `json:"port"`
 		}
-		if err := request(c, http.MethodGet, "/api/free-port", nil, &r); err != nil || r.Port <= 0 {
+		if err := act.Request(c, http.MethodGet, "/api/free-port", nil, &r); err != nil || r.Port <= 0 {
 			// The field stays empty: automatic, which the daemon resolves.
 			return nil
 		}
@@ -377,7 +345,7 @@ func (e *Editor) save(env *ui.Env) tea.Cmd {
 	f.Busy = "Saving" + env.Glyphs.Ellipsis
 	return func() tea.Msg {
 		var st server.State
-		if err := request(c, method, path, body, &st); err != nil {
+		if err := act.Request(c, method, path, body, &st); err != nil {
 			return savedMsg{seq: seq, err: err}
 		}
 		return savedMsg{seq: seq, state: &st}
@@ -495,7 +463,7 @@ func savedNotice(what string, st *server.State, skip []string) tea.Cmd {
 		}
 		text += "; " + strings.Join(stale, ", ") + " " + verb + " with the old settings until restarted"
 	}
-	return notice(level, text)
+	return ui.Notice(level, text)
 }
 
 // Hints are the footer's key hints while the overlay is open: none for
@@ -558,16 +526,6 @@ func (e *Editor) Mouse(env *ui.Env, msg tea.MouseMsg) tea.Cmd {
 		}
 	}
 	return nil
-}
-
-func request(c *client.Client, method, path string, body, out any) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return c.Do(ctx, method, path, body, out)
-}
-
-func notice(level ui.Level, text string) tea.Cmd {
-	return func() tea.Msg { return ui.NoticeMsg{Level: level, Text: text} }
 }
 
 func confirm(c ui.ConfirmMsg) tea.Cmd { return func() tea.Msg { return c } }

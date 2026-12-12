@@ -45,25 +45,14 @@ func Attach(env *ui.Env, server string) tea.Cmd {
 // program's lifetime. The client and the process attached to are taken
 // from env now; the session never reads env.
 func AttachContext(ctx context.Context, env *ui.Env, server string) tea.Cmd {
-	s := &session{ctx: ctx, client: env.Client, server: server, pid: serverPID(env, server),
+	v, _ := env.Server(server)
+	s := &session{ctx: ctx, client: env.Client, server: server, pid: v.PID,
 		stdin: os.Stdin, stdout: os.Stdout}
 	return ui.Exec(s, func(err error) tea.Msg {
 		n := endNotice(server, err)
 		// The session wrote over the screen, so the whole frame is drawn again.
 		return tea.BatchMsg{tea.ClearScreen, func() tea.Msg { return n }}
 	})
-}
-
-func serverPID(env *ui.Env, name string) int {
-	if env.State == nil {
-		return 0
-	}
-	for _, v := range env.State.Servers {
-		if v.Name == name {
-			return v.PID
-		}
-	}
-	return 0
 }
 
 // Why a session ended, other than an error of its own.
@@ -121,14 +110,6 @@ func (s *session) SetStdin(r io.Reader)  { s.stdin = r }
 func (s *session) SetStdout(w io.Writer) { s.stdout = w }
 func (s *session) SetStderr(io.Writer)   {}
 
-// termMsg is a client message of the terminal WebSocket.
-type termMsg struct {
-	T    string `json:"t"` // "i" input, "r" resize
-	D    string `json:"d,omitempty"`
-	Cols uint16 `json:"c,omitempty"`
-	Rows uint16 `json:"r,omitempty"`
-}
-
 // Run connects until one of the session's ends; every goroutine it starts
 // has returned and the terminal is restored when it returns. The error
 // is why it ended: errDetached, errInputDone, exitedError, lostError,
@@ -169,7 +150,7 @@ func (s *session) Run() (err error) {
 	}
 	defer func() { _ = term.Restore(int(in.Fd()), old) }()
 
-	send := func(m termMsg) {
+	send := func(m server.TermMsg) {
 		data, _ := json.Marshal(m)
 		if err := ws.Write(ctx, websocket.MessageText, data); err != nil && ctx.Err() == nil {
 			cancel(lostError{err})
@@ -186,7 +167,7 @@ func (s *session) Run() (err error) {
 			fd = int(out.Fd())
 		}
 		if w, h, err := term.GetSize(fd); err == nil {
-			send(termMsg{T: "r", Cols: uint16(w), Rows: uint16(h)})
+			send(server.TermMsg{T: "r", Cols: uint16(w), Rows: uint16(h)})
 		}
 	}
 	resize()
@@ -226,14 +207,14 @@ func (s *session) Run() (err error) {
 			for i := range n {
 				if buf[i] == detachKey {
 					if i > 0 {
-						send(termMsg{T: "i", D: string(buf[:i])})
+						send(server.TermMsg{T: "i", D: string(buf[:i])})
 					}
 					cancel(errDetached)
 					return
 				}
 			}
 			if n > 0 {
-				send(termMsg{T: "i", D: string(buf[:n])})
+				send(server.TermMsg{T: "i", D: string(buf[:n])})
 			}
 			if err != nil {
 				if !errors.Is(err, cancelreader.ErrCanceled) {

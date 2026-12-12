@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -76,10 +77,27 @@ func (m *model) groupCount(verb, group string) int {
 	return 0
 }
 
-// toggleVerb is what space does on a group: stop when a member can stop,
-// else start.
-func (m *model) toggleVerb(group string) string {
+// groupVerb is the group verb action id runs on a group header: space
+// stops when a member can stop, else starts; false for an action a group
+// header does not take.
+func (m *model) groupVerb(id, group string) (string, bool) {
+	if id != "toggle" {
+		verb, ok := groupVerbs[id]
+		return verb, ok
+	}
 	if m.groupCount("stop", group) > 0 {
+		return "stop", true
+	}
+	return "start", true
+}
+
+// serverVerb is the verb action id runs on server v: space stops a server
+// that can stop, else starts it; any other id is its own verb.
+func serverVerb(id string, v supervisor.View) string {
+	switch {
+	case id != "toggle":
+		return id
+	case v.CanStop():
 		return "stop"
 	}
 	return "start"
@@ -93,10 +111,7 @@ func (m *model) off(id string, t ui.Selection) string {
 	}
 	switch t.Kind {
 	case ui.SelectGroup:
-		verb, ok := groupVerbs[id]
-		if id == "toggle" {
-			verb, ok = m.toggleVerb(t.Name), true
-		}
+		verb, ok := m.groupVerb(id, t.Name)
 		if !ok {
 			return "needs a server, not a group header"
 		}
@@ -105,20 +120,13 @@ func (m *model) off(id string, t ui.Selection) string {
 	default:
 		return "nothing selected"
 	}
-	v, ok := m.server(t.Name)
+	v, ok := m.env.Server(t.Name)
 	if !ok {
 		return "no server named " + t.Name
 	}
 	switch id {
 	case "toggle", "start", "stop", "restart", "toggle-enabled", "delete":
-		verb := id
-		if id == "toggle" {
-			verb = "start"
-			if v.CanStop() {
-				verb = "stop"
-			}
-		}
-		if o, busy := m.inProgress(verb, t); busy {
+		if o, busy := m.inProgress(serverVerb(id, v), t); busy {
 			return "already " + o.verb
 		}
 	}
@@ -191,30 +199,21 @@ func (m *model) act(id string, t ui.Selection) tea.Cmd {
 		return cmd
 	}
 	if t.Kind == ui.SelectGroup {
-		verb := groupVerbs[id]
-		if id == "toggle" {
-			verb = m.toggleVerb(t.Name)
-		}
+		verb, _ := m.groupVerb(id, t.Name)
 		return m.groupOp(verb, t.Name)
 	}
-	v, _ := m.server(t.Name)
+	v, _ := m.env.Server(t.Name)
 	switch id {
-	case "toggle":
-		verb := "start"
-		if v.CanStop() {
-			verb = "stop"
-		}
-		return m.serverOp(verb, v.Name)
-	case "start", "stop", "restart":
-		return m.serverOp(id, v.Name)
+	case "toggle", "start", "stop", "restart":
+		return m.serverOp(serverVerb(id, v), v.Name)
 	case "start-group", "stop-group", "restart-group":
 		return m.groupOp(groupVerbs[id], v.Group)
 	case "attach":
 		return logs.AttachContext(m.env.Context, &m.env, v.Name)
 	case "open":
-		return act.OpenURL(&m.env, v, false)
+		return act.Open(v.Name, m.env.Session.URL(v.Name, v.URL))
 	case "copy-url":
-		return act.CopyURL(&m.env, v)
+		return act.Copy(m.env.Session.URL(v.Name, v.URL))
 	case "shell":
 		return act.Shell(&m.env, v)
 	case "editor", "terminal":
@@ -293,14 +292,10 @@ func (m *model) serverOp(verb, name string) tea.Cmd {
 }
 
 // groupOp asks the daemon to run a group verb on the group, which applies
-// it to the members it picks; a group the daemon says it does nothing for
-// gets a notice instead of a request. The operation is the group header's,
-// so the same group verb is not sent twice while one is in progress.
+// it to the members it picks (act checked groupOff first). The operation
+// is the group header's, so the same group verb is not sent twice while
+// one is in progress.
 func (m *model) groupOp(verb, group string) tea.Cmd {
-	if m.groupCount(verb, group) == 0 {
-		what := map[string]string{"start": "to start", "stop": "to stop", "restart": "running to restart"}[verb]
-		return m.show(ui.NoticeMsg{Text: "nothing " + what + " in " + ui.GroupLabel(group), Level: ui.LevelInfo}, noticeTime)
-	}
 	items := []ui.Selection{ui.GroupItem(group)}
 	if cmd := m.busyFor(verb, items); cmd != nil {
 		return cmd
@@ -345,32 +340,26 @@ func (m *model) warn(text string) tea.Cmd {
 }
 
 // groupLabel is a group action's label with how many members it applies
-// to: "Restart group (2)".
-func (m *model) groupLabel(verb, group string) string {
-	n := m.groupCount(verb, group)
-	return fmt.Sprintf("%s group (%d)", strings.ToUpper(verb[:1])+verb[1:], n)
+// to, "Restart group (2)", and with named the group's name too, "Restart
+// group shop (2)".
+func (m *model) groupLabel(verb, group string, named bool) string {
+	what := "group"
+	if named {
+		what += " " + groupName(group)
+	}
+	return fmt.Sprintf("%s %s (%d)", capitalize(verb), what, m.groupCount(verb, group))
 }
 
-// groupLabelNamed is groupLabel with the group's name: "Restart group shop
-// (2)".
-func (m *model) groupLabelNamed(verb, group string) string {
-	n := m.groupCount(verb, group)
-	name := group
-	if name == "" {
-		name = "(ungrouped)"
-	}
-	return fmt.Sprintf("%s group %s (%d)", strings.ToUpper(verb[:1])+verb[1:], name, n)
-}
+// groupName is how labels name a group: "(ungrouped)" for "".
+func groupName(group string) string { return cmp.Or(group, "(ungrouped)") }
+
+func capitalize(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
 
 // targetTitle names a menu's target: "web", "group shop (3)".
 func (m *model) targetTitle(t ui.Selection) string {
 	switch t.Kind {
 	case ui.SelectGroup:
-		name := t.Name
-		if name == "" {
-			name = "(ungrouped)"
-		}
-		return fmt.Sprintf("group %s (%d)", name, len(m.members(t.Name)))
+		return fmt.Sprintf("group %s (%d)", groupName(t.Name), len(m.members(t.Name)))
 	case ui.SelectServer:
 		return t.Name
 	default:
@@ -389,7 +378,7 @@ func (m *model) serverMenu(t ui.Selection) overlay.Menu {
 		for _, it := range menu.Items {
 			switch it.ActionID {
 			case "start", "stop", "restart":
-				it.Label = m.groupLabel(it.ActionID, t.Name)
+				it.Label = m.groupLabel(it.ActionID, t.Name, false)
 				it.Off = m.off(it.ActionID, t)
 				out.Items = append(out.Items, it)
 			}
@@ -399,20 +388,17 @@ func (m *model) serverMenu(t ui.Selection) overlay.Menu {
 	if t.Kind != ui.SelectServer {
 		return out
 	}
-	v, _ := m.server(t.Name)
+	v, _ := m.env.Server(t.Name)
 	for _, it := range menu.Items {
 		if verb, ok := groupVerbs[it.ActionID]; ok && strings.HasSuffix(it.ActionID, "-group") {
 			if v.Group == "" {
 				continue
 			}
-			it.Label = m.groupLabel(verb, v.Group)
+			it.Label = m.groupLabel(verb, v.Group, false)
 		}
 		switch it.ActionID {
 		case "toggle":
-			it.Label = "Start"
-			if v.CanStop() {
-				it.Label = "Stop"
-			}
+			it.Label = capitalize(serverVerb("toggle", v))
 		case "toggle-enabled":
 			it.Label = "Disable (skipped by --all and restore)"
 			if !v.Enabled {
@@ -483,24 +469,16 @@ func (m *model) hintShort(a keymap.Action) string {
 		}
 	}
 	if a.Scope == keymap.ScopeServers && a.ID == "toggle" && t.Kind == ui.SelectServer {
-		if v, ok := m.server(t.Name); ok && v.CanStop() {
-			return "stop"
-		}
-		return "start"
+		v, _ := m.env.Server(t.Name)
+		return serverVerb("toggle", v)
 	}
-	if a.Scope != keymap.ScopeServers || t.Kind != ui.SelectGroup {
+	if a.Scope != keymap.ScopeServers || t.Kind != ui.SelectGroup || strings.HasSuffix(a.ID, "-group") {
 		return a.Short
 	}
-	verb := ""
-	switch a.ID {
-	case "toggle":
-		verb = m.toggleVerb(t.Name)
-	case "start", "stop", "restart":
-		verb = a.ID
-	default:
-		return a.Short
+	if verb, ok := m.groupVerb(a.ID, t.Name); ok {
+		return strings.ToLower(m.groupLabel(verb, t.Name, false))
 	}
-	return fmt.Sprintf("%s group (%d)", verb, m.groupCount(verb, t.Name))
+	return a.Short
 }
 
 // hintOff is why the footer leaves action a out: the rule the menus mark

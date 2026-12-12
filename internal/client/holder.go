@@ -25,17 +25,14 @@ type Holder struct {
 	// this account and its command is this product's binary. A pid claimed
 	// only by what answers on the port, or a process of this account that
 	// forwards the port (such as an ssh tunnel to another computer's
-	// daemon), is not taken for this product.
+	// daemon), is not taken for this product. Such a holder, for example a
+	// daemon with another state directory, never has its port taken over:
+	// moving away would leave two daemons serving one config.
 	Own bool
 	// StateDir is the state directory of such a daemon, when its lock file
 	// can be seen among its open files.
 	StateDir string
 }
-
-// Ours reports whether the holder is this product running for this account,
-// such as a daemon with another state directory. Its port is never taken
-// over: moving away would leave two daemons serving one config.
-func (h Holder) Ours() bool { return h.Own }
 
 // Refusal explains why a daemon does not start on port while h holds it.
 func (h Holder) Refusal(port int) string {

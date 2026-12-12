@@ -41,7 +41,7 @@ func TestHelpListsEachScopeWithItsMeaning(t *testing.T) {
 // description whole, wrapped rather than cut.
 func TestHelpWrapsLongDescriptions(t *testing.T) {
 	r := keymap.Default()
-	view := ansi.Strip((&Help{}).View(theme.New(theme.TerminalFamily.Dark), theme.Unicode, r, keymap.Scopes(), false, 100, 400))
+	view := ansi.Strip((&Help{}).View(theme.New(theme.TerminalFamily.Dark), theme.Unicode, r, []keymap.Scope{keymap.ScopeGlobal, keymap.ScopeServers, keymap.ScopeContainers, keymap.ScopePorts, keymap.ScopeLogs, keymap.ScopeDetail}, false, 100, 400))
 	// Read each column top to bottom: the box's border and padding take
 	// two cells, the columns (96-3)/2 cells with three between them.
 	var left, right []string

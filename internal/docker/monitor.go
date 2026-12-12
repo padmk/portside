@@ -463,7 +463,7 @@ func (m *Monitor) session(ctx context.Context, c *Client) error {
 	}
 	eventsDone := make(chan error, 1)
 	go func() {
-		err := c.events(sctx, func(ev event) {
+		err := c.events(sctx, func(ev *event) {
 			switch {
 			case strings.HasPrefix(ev.Action, "exec_"), ev.Action == "top", ev.Action == "attach", ev.Action == "resize":
 				// Shells and inspections do not change what is shown.

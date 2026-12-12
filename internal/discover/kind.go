@@ -80,26 +80,14 @@ func pythonKind(words []string) string {
 
 // nodeKind recognizes the JavaScript dev servers detection knows.
 func nodeKind(words []string, pkg pkgJSON) string {
-	prog, sub := words[0], ""
-	if len(words) > 1 {
-		sub = words[1]
-	}
-	switch {
-	case prog == "remix-serve", prog == "react-router-serve", prog == "remix" && sub == "dev":
-		return "remix-serve"
-	case prog == "nuxt" && (sub == "" || sub[0] == '-' || sub == "dev" && nuxt2(pkg)):
-		return "nuxt2"
-	}
 	cli := nodeServer(words, pkg)
-	switch cli.kind {
-	case "vite", "next", "astro", "nuxt", "remix", "react-router":
-		return cli.kind
-	case "nest":
+	switch {
+	case cli.label != "":
+		return cli.label
+	case cli.listen == listenSource:
 		return "node"
-	case "node":
-		if cli.listen == listenSource {
-			return "node"
-		}
+	case slices.Contains([]string{"vite", "next", "astro", "nuxt", "remix", "react-router"}, cli.kind):
+		return cli.kind
 	}
 	return ""
 }

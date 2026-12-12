@@ -4,10 +4,11 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -550,11 +551,8 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 			}
 			s.ReadyLog = r.ReadyLog
 		}
-		if r.ReadyAfter != nil {
-			if r.ReadyAfter.Duration < 0 {
-				return nil, fmt.Errorf("%s: [servers.%s]: ready_after must not be negative", path, name)
-			}
-			s.ReadyAfter = r.ReadyAfter.Duration
+		if s.ReadyAfter, err = nonNegative("ready_after", r.ReadyAfter, 0); err != nil {
+			return nil, fmt.Errorf("%s: [servers.%s]: %w", path, name, err)
 		}
 		projects := map[string]bool{}
 		for _, project := range s.Projects {
@@ -723,12 +721,7 @@ func checkDeps(cfg *Config) error {
 		state[n] = 2
 		return nil
 	}
-	names := make([]string, 0, len(byName))
-	for n := range byName {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
+	for _, n := range slices.Sorted(maps.Keys(byName)) {
 		if err := visit(n); err != nil {
 			return err
 		}

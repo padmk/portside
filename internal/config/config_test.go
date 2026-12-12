@@ -372,7 +372,7 @@ func TestReservedDashboardName(t *testing.T) {
 	}
 	spec := SpecOf(cfg.Servers[0])
 	spec.Cmd = "echo edited"
-	if err := UpdateServer(path, app.ID, spec); err != nil {
+	if err := UpdateServerIfUnchanged(path, app.ID, spec, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := AddServer(path, spec); err == nil {

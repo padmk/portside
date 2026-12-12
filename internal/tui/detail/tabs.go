@@ -269,8 +269,3 @@ const previewLabel = "(preview)"
 func previewing(env *ui.Env) bool {
 	return env.Selected.Kind == ui.SelectServer && env.Target != env.Selected
 }
-
-// bottom is the frame's bottom border with status at its right.
-func bottom(env *ui.Env, w int, focused bool, status string) string {
-	return ui.BottomBorder(env, w, focused, status)
-}

@@ -36,9 +36,26 @@ func Locate() (Dirs, error) {
 	}
 	return Dirs{
 		Home:   home,
-		Claude: dir("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude")),
-		Codex:  dir("CODEX_HOME", filepath.Join(home, ".codex")),
+		Claude: dir(DirEnv["claude"], filepath.Join(home, ".claude")),
+		Codex:  dir(DirEnv["codex"], filepath.Join(home, ".codex")),
 	}, nil
+}
+
+// DirEnv names, by agent, the variable that moves its directory from the
+// default, ~/.<agent>.
+var DirEnv = map[string]string{"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+
+// Of returns the directory of agent ("claude" or "codex").
+func (d Dirs) Of(agent string) string {
+	if agent == "claude" {
+		return d.Claude
+	}
+	return d.Codex
+}
+
+// Moved reports whether agent's directory is not its default.
+func (d Dirs) Moved(agent string) bool {
+	return d.Of(agent) != filepath.Join(d.Home, "."+agent)
 }
 
 // Getenv returns key from this process's environment. A process started

@@ -35,3 +35,21 @@ func TestLogsReplaceTextHidingCharacters(t *testing.T) {
 		t.Errorf("logs --raw printed %q, want the bytes unchanged", out)
 	}
 }
+
+// A name that is no server's is a container's, also one the state does not
+// list yet: the daemon's container route looks it up, rather than the
+// server route answering that there is no such server.
+func TestLogsOfContainerNotListedYet(t *testing.T) {
+	cfg, state, port := isolateDaemon(t)
+	serveDaemon(t, state, port, map[string]func([]byte) any{
+		"/api/state":              func([]byte) any { return server.State{Servers: []supervisor.View{{Name: "web"}}} },
+		"/api/containers/db/logs": func([]byte) any { return []byte("ready to accept connections\n") },
+	})
+	e, out, _ := testEnv(cfg)
+	if err := cmdLogs(e, []string{"db"}); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "ready to accept connections\n" {
+		t.Errorf("logs printed %q", out)
+	}
+}

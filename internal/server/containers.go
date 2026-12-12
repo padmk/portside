@@ -105,13 +105,66 @@ func canonicalDir(p string) string {
 	return r
 }
 
-// containerRef resolves {ref} (a container name or ID) or answers 404.
+// containerWait bounds how long a container route waits for the monitor to
+// list a container it does not know yet.
+const containerWait = 5 * time.Second
+
+// containerRef resolves {ref} (a container name or ID), the one way every
+// container route finds its container. It answers 404 only when the engine
+// says it has no such container, and 503 when that cannot be told yet.
 func (s *Server) containerRef(w http.ResponseWriter, r *http.Request) (docker.Container, bool) {
-	c, ok := s.opt.Docker.Find(r.PathValue("ref"))
-	if !ok {
-		fail(w, http.StatusNotFound, fmt.Errorf("no container %q", r.PathValue("ref")))
+	ref := r.PathValue("ref")
+	c, found, err := s.findContainer(r.Context(), ref, containerWait)
+	switch {
+	case err != nil:
+		fail(w, http.StatusServiceUnavailable, err)
+	case !found:
+		fail(w, http.StatusNotFound, fmt.Errorf("no container %q", ref))
 	}
-	return c, ok
+	return c, found
+}
+
+// findContainer looks ref up in the monitor. One it has not listed, while
+// it connects to the engine or before its first listing, is waited for up
+// to wait: when the engine answers that it has no such container, found is
+// false without an error; when the engine has it, the monitor is asked to
+// list it now; an error means it could not be told in time.
+func (s *Server) findContainer(ctx context.Context, ref string, wait time.Duration) (docker.Container, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	changes := s.opt.Docker.Subscribe()
+	defer s.opt.Docker.Unsubscribe(changes)
+	exists := false // the engine has it
+	for {
+		if c, ok := s.opt.Docker.Find(ref); ok {
+			return c, true, nil
+		}
+		if !exists {
+			switch cl, cerr := s.opt.Docker.Client(); {
+			case cerr != nil && s.opt.Docker.Snapshot().Status == docker.Unavailable:
+				return docker.Container{}, false, fmt.Errorf("containers are not known: %w", cerr)
+			case cerr == nil:
+				in, ierr := cl.Inspect(ctx, ref)
+				var apiErr *docker.APIError
+				switch {
+				case errors.As(ierr, &apiErr) && apiErr.Status == http.StatusNotFound,
+					// Find takes names and full IDs, not the prefixes the engine accepts.
+					ierr == nil && in.ID != ref && strings.TrimPrefix(in.Name, "/") != ref:
+					return docker.Container{}, false, nil
+				case ierr == nil:
+					exists = true
+					s.opt.Docker.Kick()
+				case ctx.Err() == nil:
+					return docker.Container{}, false, fmt.Errorf("containers are not known: %w", ierr)
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return docker.Container{}, false, errors.New("containers are not known yet; try again in a moment")
+		case <-changes:
+		}
+	}
 }
 
 func (s *Server) startEngine(w http.ResponseWriter, r *http.Request) {
@@ -376,29 +429,21 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 		initialTail = q.lines
 	}
 	name := first.Name
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-	if err != nil {
+	ws, ok := acceptTerminal(w, r)
+	if !ok {
 		return
 	}
 	defer ws.CloseNow()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	go readTermMsgs(ctx, cancel, ws, nil)
-
-	send := func(b []byte) error {
-		wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
-		defer wcancel()
-		return ws.Write(wctx, websocket.MessageBinary, b)
-	}
-	sendStatus := func(message any) error {
+	sendStatus := func(message map[string]string) error {
 		data, _ := json.Marshal(message)
-		wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
-		defer wcancel()
-		return ws.Write(wctx, websocket.MessageText, data)
+		return writeMessage(ctx, ws, websocket.MessageText, data)
 	}
 	status := func(kind, message string) error { return sendStatus(map[string]string{"t": kind, "d": message}) }
 	marker := func(at time.Time, what string) error {
-		return send([]byte(fmt.Sprintf("\r\n\x1b[2m── %s  %s ──\x1b[0m\r\n", at.Local().Format("15:04:05"), what)))
+		return writeOutput(ctx, ws, []byte(fmt.Sprintf("\r\n\x1b[2m── %s  %s ──\x1b[0m\r\n", at.Local().Format("15:04:05"), what)))
 	}
 	changes := s.opt.Docker.Subscribe()
 	defer s.opt.Docker.Unsubscribe(changes)
@@ -451,7 +496,7 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 				last := opened
 				streamErr := pump(stream, !c.TTY, func(b []byte) error {
 					last = time.Now()
-					if err := send(b); err != nil {
+					if err := writeOutput(ctx, ws, b); err != nil {
 						return err
 					}
 					return sendStatus(map[string]string{"t": "cursor", "d": last.Format(time.RFC3339Nano), "id": c.ID})
@@ -603,22 +648,16 @@ func readTail(rd io.Reader, limit int) ([]byte, bool, error) {
 			buf = append(buf[:0], buf[len(buf)-limit:]...)
 			cut = true
 		}
-		if err == io.EOF {
-			break
-		}
 		if err != nil {
-			return trim(buf, limit, &cut), cut, err
+			if len(buf) > limit {
+				buf, cut = buf[len(buf)-limit:], true
+			}
+			if err == io.EOF {
+				err = nil
+			}
+			return buf, cut, err
 		}
 	}
-	return trim(buf, limit, &cut), cut, nil
-}
-
-func trim(buf []byte, limit int, cut *bool) []byte {
-	if len(buf) > limit {
-		*cut = true
-		buf = buf[len(buf)-limit:]
-	}
-	return buf
 }
 
 // pump copies a log stream to send in chunks, turning bare line feeds into
@@ -685,21 +724,15 @@ func (s *Server) containerShell(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-	if err != nil {
+	ws, ok := acceptTerminal(w, r)
+	if !ok {
 		return
 	}
 	defer ws.CloseNow()
-	ws.SetReadLimit(1 << 16)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	send := func(b []byte) error {
-		wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
-		defer wcancel()
-		return ws.Write(wctx, websocket.MessageBinary, b)
-	}
 	failed := func(msg string) {
-		_ = send([]byte("\x1b[31m" + msg + "\x1b[0m\r\n"))
+		_ = writeOutput(ctx, ws, []byte("\x1b[31m"+msg+"\x1b[0m\r\n"))
 		ws.Close(websocket.StatusNormalClosure, "")
 	}
 	if c.State != "running" {
@@ -722,7 +755,7 @@ func (s *Server) containerShell(w http.ResponseWriter, r *http.Request) {
 		<-ctx.Done()
 		conn.Close()
 	}()
-	go readTermMsgs(ctx, cancel, ws, func(m termMsg) {
+	go readTermMsgs(ctx, cancel, ws, func(m TermMsg) {
 		switch m.T {
 		case "i":
 			_, _ = conn.Write([]byte(m.D))
@@ -734,9 +767,9 @@ func (s *Server) containerShell(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
-	_ = pump(out, false, send)
+	_ = pump(out, false, func(b []byte) error { return writeOutput(ctx, ws, b) })
 	if ctx.Err() == nil {
-		_ = send([]byte("\r\n\x1b[2m── session ended ──\x1b[0m\r\n"))
+		_ = writeOutput(ctx, ws, []byte("\r\n\x1b[2m── session ended ──\x1b[0m\r\n"))
 		ws.Close(websocket.StatusNormalClosure, "")
 		return
 	}

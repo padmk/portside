@@ -112,20 +112,7 @@ func Install(path, content string, force bool) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return false, err
 	}
-	// A fresh temporary file per write: a fixed name could be a planted
-	// symlink or collide with a concurrent refresh.
-	f, err := os.CreateTemp(filepath.Dir(path), ".SKILL-*.md")
-	if err != nil {
-		return false, err
-	}
-	_, werr := f.WriteString(content)
-	cerr := f.Close()
-	if err := errors.Join(werr, cerr, os.Chmod(f.Name(), 0o644)); err != nil {
-		_ = os.Remove(f.Name())
-		return false, err
-	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		_ = os.Remove(f.Name())
+	if err := paths.WriteFileMode(path, []byte(content), 0o644); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -159,8 +146,7 @@ func Refresh(port int, cfgPath string) error {
 	content := Render(port, cfgPath)
 	var errs []error
 	for _, path := range Targets() {
-		old, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(string(old), marker) {
+		if State(path, content) != Outdated {
 			continue
 		}
 		if _, err := Install(path, content, false); err != nil {

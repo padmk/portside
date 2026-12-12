@@ -4,6 +4,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -286,22 +287,11 @@ func (t *tools) withContainers(ctx context.Context, g target, s Server) Server {
 	if err != nil {
 		return s
 	}
-	var in map[string]bool
-	if !t.scope.all() {
-		in = t.scope.servers(st.Servers)
-	}
-	for _, c := range st.Docker.Containers {
-		if in != nil && !t.scope.owns(in, c) {
-			continue
-		}
+	t.scope.containers(st, func(c docker.Container, b Container) {
 		if slices.Contains(c.Servers(), s.Name) {
-			b := brief(c)
-			if in != nil {
-				b = visible(in, b)
-			}
 			s.Containers = append(s.Containers, b)
 		}
-	}
+	})
 	return s
 }
 
@@ -406,18 +396,11 @@ func (t *tools) list(ctx context.Context, _ *mcp.CallToolRequest, in listIn) (*m
 		scoped = t.scope.servers(st.Servers)
 	}
 	byServer := map[string][]Container{}
-	for _, c := range st.Docker.Containers {
-		if scoped != nil && !t.scope.owns(scoped, c) {
-			continue
-		}
+	t.scope.containers(st, func(c docker.Container, b Container) {
 		for _, name := range c.Servers() {
-			b := brief(c)
-			if scoped != nil {
-				b = visible(scoped, b)
-			}
 			byServer[name] = append(byServer[name], b)
 		}
-	}
+	})
 	// Directories on another computer cannot be resolved here.
 	resolve := canonical
 	if g.cn != nil {
@@ -482,10 +465,7 @@ func (t *tools) ensure(ctx context.Context, _ *mcp.CallToolRequest, in ensureSer
 	if err := t.checkStart(ctx, g, in.Name, in.Dir == ""); err != nil {
 		return nil, Server{}, err
 	}
-	timeout := in.Timeout
-	if timeout == "" {
-		timeout = supervisor.ReadyTimeout.String()
-	}
+	timeout := cmp.Or(in.Timeout, supervisor.ReadyTimeout.String())
 	body := map[string]string{"timeout": timeout}
 	if in.Dir != "" {
 		body["dir"] = in.Dir
@@ -539,10 +519,7 @@ func (t *tools) restart(ctx context.Context, _ *mcp.CallToolRequest, in ensureIn
 	if err := t.checkStart(ctx, g, in.Name, false); err != nil {
 		return nil, Server{}, err
 	}
-	timeout := in.Timeout
-	if timeout == "" {
-		timeout = supervisor.ReadyTimeout.String()
-	}
+	timeout := cmp.Or(in.Timeout, supervisor.ReadyTimeout.String())
 	var v supervisor.View
 	if err := g.c.Do(ctx, http.MethodPost, "/api/servers/"+url.PathEscape(in.Name)+"/restart", map[string]string{"timeout": timeout}, &v); err != nil {
 		return nil, Server{}, startFailure(err)
@@ -665,22 +642,11 @@ func (t *tools) containers(ctx context.Context, _ *mcp.CallToolRequest, in conta
 		return nil, containersOut{}, err
 	}
 	out := containersOut{Containers: []Container{}, Docker: engine(st.Docker), Computer: g.computer()}
-	var scoped map[string]bool
-	if !t.scope.all() {
-		scoped = t.scope.servers(st.Servers)
-	}
-	for _, c := range st.Docker.Containers {
-		if scoped != nil && !t.scope.owns(scoped, c) {
-			continue
-		}
+	t.scope.containers(st, func(c docker.Container, b Container) {
 		if in.Server == "" || slices.Contains(c.Servers(), in.Server) {
-			b := brief(c)
-			if scoped != nil {
-				b = visible(scoped, b)
-			}
 			out.Containers = append(out.Containers, b)
 		}
-	}
+	})
 	return nil, out, nil
 }
 
@@ -696,12 +662,11 @@ func (t *tools) ports(ctx context.Context, _ *mcp.CallToolRequest, _ empty) (*mc
 	if err := t.c.Do(ctx, http.MethodGet, "/api/listeners", nil, &out); err != nil {
 		return nil, portsOut{}, err
 	}
-	if !t.scope.all() {
-		st, err := target{c: t.c}.state(ctx)
-		if err != nil {
-			return nil, portsOut{}, err
-		}
-		in := t.scope.servers(st.Servers)
+	st, in, err := t.stateInScope(ctx, target{c: t.c})
+	if err != nil {
+		return nil, portsOut{}, err
+	}
+	if in != nil {
 		out.Listeners = slices.DeleteFunc(out.Listeners, func(l server.ListenerView) bool {
 			return !t.scope.listener(in, st.Docker.Containers, l)
 		})

@@ -3,15 +3,13 @@ package tui
 import (
 	"context"
 	"fmt"
-	"os"
-	"runtime"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/padmk/portside/internal/browser"
 	"github.com/padmk/portside/internal/server"
+	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/containers"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/logs"
@@ -213,9 +211,6 @@ func (m *model) argCommand(a keymap.Action, arg string) (tea.Cmd, bool) {
 	return cmd, true
 }
 
-// focusPorts focuses the ports pane, opening it first (3).
-func (m *model) focusPorts() tea.Cmd { return m.openPorts() }
-
 // itemOff is why action id does nothing on a container, project or port
 // target; false for the other kinds, which off handles.
 func (m *model) itemOff(id string, t ui.Selection) (string, bool) {
@@ -268,14 +263,8 @@ func (m *model) containerAct(id string, t ui.Selection, confirmed bool) tea.Cmd 
 	if t.Kind == ui.SelectProject {
 		id = containers.ProjectVerb(st, id, t.Name)
 		p, _ := containers.FindProject(st, t.Name)
-		ref := ""
-		for _, c := range p.Containers {
-			if c.Compose() {
-				ref = c.Name
-				break
-			}
-		}
-		return m.containerOp(id, t, ref, confirmed)
+		ref, _ := containers.ComposeRef(p)
+		return m.containerOp(id, t, ref.Name, confirmed)
 	}
 	c, _ := containers.Find(st, t)
 	switch id {
@@ -284,9 +273,9 @@ func (m *model) containerAct(id string, t ui.Selection, confirmed bool) tea.Cmd 
 	case "shell":
 		return logs.ContainerShell(m.env.Context, &m.env, c.Name)
 	case "open":
-		return openAddress(c.Name, containers.URL(&m.env, c))
+		return act.Open(c.Name, containers.URL(&m.env, c))
 	case "copy-url":
-		return copyAddress(containers.URL(&m.env, c))
+		return act.Copy(containers.URL(&m.env, c))
 	case "start-project", "stop-project", "down-project":
 		return m.containerOp(id, ui.ProjectItem(c.Project), c.Name, confirmed)
 	}
@@ -350,9 +339,9 @@ func (m *model) listenerAct(id string, t ui.Selection, l ports.Listener) tea.Cmd
 	case "stop-and-start":
 		return m.stopAndStart(l.Server)
 	case "open":
-		return openAddress(fmt.Sprintf("port %d", l.Port), ports.URL(&m.env, l))
+		return act.Open(fmt.Sprintf("port %d", l.Port), ports.URL(&m.env, l))
 	case "copy-url":
-		return copyAddress(ports.URL(&m.env, l))
+		return act.Copy(ports.URL(&m.env, l))
 	case "open-detail":
 		switch ports.RoleOf(l) {
 		case ports.RoleContainer:
@@ -394,7 +383,7 @@ func (m *model) stopAndStart(name string) tea.Cmd {
 	if why := ports.StopAndStartOff(&m.env, name); why != "" {
 		return m.warn("stop-and-start " + name + ": " + why)
 	}
-	v, _ := m.server(name)
+	v, _ := m.env.Server(name)
 	msg := ports.FreeMsg{Holder: *v.External, ThenStart: name}
 	return ports.ConfirmStopAndStart(name, msg.Holder, func() tea.Msg { return msg })
 }
@@ -431,26 +420,6 @@ func (m *model) selectContainer(it ui.Selection) tea.Cmd {
 	return tea.Batch(cmd, m.focusScope(keymap.ScopeContainers))
 }
 
-// openAddress opens an address in a browser of this session; without one
-// it copies the address instead.
-func openAddress(what, u string) tea.Cmd {
-	if u == "" {
-		return func() tea.Msg {
-			return ui.NoticeMsg{Text: "open " + what + ": no address available", Level: ui.LevelError}
-		}
-	}
-	args := browser.Command(runtime.GOOS, os.Getenv, u)
-	if len(args) == 0 {
-		return copyAddress(u)
-	}
-	return func() tea.Msg {
-		if err := browser.Open(args); err != nil {
-			return ui.NoticeMsg{Text: "open " + what + ": " + err.Error(), Level: ui.LevelError}
-		}
-		return ui.NoticeMsg{Text: "opened " + u + " in the browser", Level: ui.LevelSuccess}
-	}
-}
-
 // actMsg runs an action a pane or a confirmation sent: on a container,
 // project or port with the confirmation it may carry, else as act does.
 func (m *model) actMsg(msg ui.ActMsg) tea.Cmd {
@@ -462,14 +431,6 @@ func (m *model) actMsg(msg ui.ActMsg) tea.Cmd {
 	}
 	cmd, _ := m.itemAct(msg.ID, msg.Item, true)
 	return cmd
-}
-
-// copyAddress copies an address to the clipboard (OSC 52) with a notice.
-func copyAddress(u string) tea.Cmd {
-	if u == "" {
-		return func() tea.Msg { return ui.NoticeMsg{Text: "no address available", Level: ui.LevelError} }
-	}
-	return tea.Batch(tea.SetClipboard(u), func() tea.Msg { return ui.NoticeMsg{Text: "copied " + u, Level: ui.LevelSuccess} })
 }
 
 // itemMenu is the menu of the containers or ports pane for target t:

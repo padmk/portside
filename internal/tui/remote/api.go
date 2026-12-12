@@ -65,27 +65,25 @@ type (
 	}
 )
 
-func overview(ctx context.Context, c *client.Client) (server.RemoteOverview, error) {
-	var ov server.RemoteOverview
-	err := c.Do(ctx, http.MethodGet, "/api/remote", nil, &ov)
-	return ov, err
+// get fetches path within requestTimeout.
+func get[T any](c *client.Client, path string) (T, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+	var v T
+	err := c.Do(ctx, http.MethodGet, path, nil, &v)
+	return v, err
 }
 
 func fetchOverview(c *client.Client, seq int) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
-		defer cancel()
-		ov, err := overview(ctx, c)
+		ov, err := get[server.RemoteOverview](c, "/api/remote")
 		return overviewMsg{seq: seq, ov: ov, err: err}
 	}
 }
 
 func fetchPeers(c *client.Client, seq int) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
-		defer cancel()
-		var d Discovery
-		err := c.Do(ctx, http.MethodGet, "/api/remote/peers", nil, &d)
+		d, err := get[Discovery](c, "/api/remote/peers")
 		return peersMsg{seq: seq, disc: d, err: err}
 	}
 }
@@ -115,12 +113,9 @@ func call(c *client.Client, seq int, what, method, path string, body any, into a
 
 func fetchAgents(c *client.Client, seq int) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
-		defer cancel()
-		var v struct {
+		v, err := get[struct {
 			Items []agentsetup.Item `json:"items"`
-		}
-		err := c.Do(ctx, http.MethodGet, "/api/agents", nil, &v)
+		}](c, "/api/agents")
 		return agentsMsg{seq: seq, items: v.Items, err: err}
 	}
 }

@@ -1,6 +1,7 @@
 package ports
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -8,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -21,13 +21,9 @@ import (
 	"github.com/padmk/portside/internal/viewfmt"
 )
 
-const (
-	// refresh is how often the open pane lists the ports again: the list
-	// is not in the daemon's snapshot.
-	refresh   = 3 * time.Second
-	margin    = 2
-	wheelRows = 3
-)
+// refresh is how often the open pane lists the ports again: the list
+// is not in the daemon's snapshot.
+const refresh = 3 * time.Second
 
 // listMsg carries the listeners of fetch gen.
 type listMsg struct {
@@ -49,8 +45,7 @@ type Pane struct {
 	loaded  bool
 	err     string
 	cur     ui.Selection
-	offset  int
-	listH   int
+	scroll  ui.List
 	query   string
 	editing bool
 	// pending is a `:kill` argument waiting for the first list.
@@ -61,7 +56,7 @@ type Pane struct {
 }
 
 // New returns a closed ports pane.
-func New() *Pane { return &Pane{listH: 10} }
+func New() *Pane { return &Pane{scroll: ui.NewList()} }
 
 func (p *Pane) Scope() keymap.Scope { return keymap.ScopePorts }
 
@@ -116,14 +111,12 @@ func (p *Pane) rows() []Listener {
 			out = append(out, l)
 		}
 	}
-	slices.SortStableFunc(out, func(a, b Listener) int {
-		if a.Port != b.Port {
-			return a.Port - b.Port
-		}
-		return a.PID - b.PID
-	})
+	slices.SortStableFunc(out, byPort)
 	return out
 }
+
+// byPort orders listeners by port, then PID.
+func byPort(a, b Listener) int { return cmp.Or(a.Port-b.Port, a.PID-b.PID) }
 
 func (p *Pane) index(rows []Listener) int {
 	for i, l := range rows {
@@ -157,12 +150,7 @@ func (p *Pane) Listeners() []Listener {
 		return nil
 	}
 	out := slices.Clone(p.list)
-	slices.SortStableFunc(out, func(a, b Listener) int {
-		if a.Port != b.Port {
-			return a.Port - b.Port
-		}
-		return a.PID - b.PID
-	})
+	slices.SortStableFunc(out, byPort)
 	return out
 }
 
@@ -216,7 +204,7 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 		if arg := p.pending; arg != "" {
 			p.pending = ""
 			if msg.err != nil {
-				return tea.Batch(notice("kill "+arg+": "+msg.err.Error()), tick)
+				return tea.Batch(ui.Notice(ui.LevelError, "kill "+arg+": "+msg.err.Error()), tick)
 			}
 			return tea.Batch(p.resolveKill(arg), tick)
 		}
@@ -238,12 +226,12 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 		}
 	case tea.MouseClickMsg:
 		rows := p.rows()
-		if i := p.offset + msg.Y - 1; msg.Y >= 1 && msg.Y <= p.listH && i < len(rows) {
+		if i, ok := p.scroll.At(msg.Y, len(rows)); ok {
 			p.moveTo(env, rows, i)
 		}
 	case tea.MouseWheelMsg:
 		rows := p.rows()
-		n := wheelRows
+		n := ui.WheelRows
 		if msg.Button == tea.MouseWheelUp {
 			n = -n
 		}
@@ -269,19 +257,8 @@ func (p *Pane) filterKey(env *ui.Env, msg tea.KeyPressMsg) tea.Cmd {
 			n = -1
 		}
 		p.moveTo(env, rows, p.index(rows)+n)
-	case "backspace":
-		if r := []rune(p.query); len(r) > 0 {
-			p.query = string(r[:len(r)-1])
-		}
-	case "ctrl+u":
-		p.query = ""
-	case "ctrl+w":
-		q := strings.TrimRightFunc(p.query, unicode.IsSpace)
-		p.query = q[:strings.LastIndexFunc(q, unicode.IsSpace)+1]
 	default:
-		if msg.Text != "" {
-			p.query += viewfmt.PlainText(msg.Text)
-		}
+		p.query, _ = ui.EditQuery(p.query, msg)
 	}
 	p.moveTo(env, p.rows(), p.index(p.rows()))
 	return nil
@@ -306,7 +283,7 @@ func (p *Pane) Kill(env *ui.Env, arg string) tea.Cmd {
 func (p *Pane) resolveKill(arg string) tea.Cmd {
 	n, err := strconv.Atoi(strings.TrimPrefix(arg, ":"))
 	if err != nil || n <= 0 {
-		return notice(fmt.Sprintf("kill: %q is not a port or a PID", arg))
+		return ui.Notice(ui.LevelError, fmt.Sprintf("kill: %q is not a port or a PID", arg))
 	}
 	var onPort, ofPID []Listener
 	for _, l := range p.Listeners() {
@@ -326,19 +303,14 @@ func (p *Pane) resolveKill(arg string) tea.Cmd {
 		for i, o := range onPort {
 			pids[i] = fmt.Sprintf("%s %d", o.Command, o.PID)
 		}
-		return notice(fmt.Sprintf("kill %d: several processes listen on port %d (%s); :kill <pid> picks one", n, n, strings.Join(pids, ", ")))
+		return ui.Notice(ui.LevelError, fmt.Sprintf("kill %d: several processes listen on port %d (%s); :kill <pid> picks one", n, n, strings.Join(pids, ", ")))
 	case len(ofPID) > 0:
 		l = ofPID[0]
 	default:
-		return notice(fmt.Sprintf("kill %d: nothing listens on port %d, and no listening process has PID %d", n, n, n))
+		return ui.Notice(ui.LevelError, fmt.Sprintf("kill %d: nothing listens on port %d, and no listening process has PID %d", n, n, n))
 	}
 	act := ui.ActMsg{ID: "kill", Item: Item(l)}
 	return func() tea.Msg { return act }
-}
-
-// notice is an error notice.
-func notice(text string) tea.Cmd {
-	return func() tea.Msg { return ui.NoticeMsg{Text: text, Level: ui.LevelError} }
 }
 
 // Do runs the list's keys; kill, stop-and-start, open and copy-url go to the
@@ -347,19 +319,11 @@ func notice(text string) tea.Cmd {
 func (p *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 	rows := p.rows()
 	cur := p.index(rows)
+	if i, ok := p.scroll.Step(a.ID, cur, len(rows)); ok {
+		p.moveTo(env, rows, i)
+		return nil
+	}
 	switch a.ID {
-	case "down":
-		p.moveTo(env, rows, cur+1)
-	case "up":
-		p.moveTo(env, rows, cur-1)
-	case "next-page":
-		p.moveTo(env, rows, cur+max(1, p.listH-margin))
-	case "prev-page":
-		p.moveTo(env, rows, cur-max(1, p.listH-margin))
-	case "top":
-		p.moveTo(env, rows, 0)
-	case "bottom":
-		p.moveTo(env, rows, len(rows)-1)
 	case "filter":
 		p.editing = true
 		env.EnterMode(ui.ModeFilter)
@@ -371,7 +335,7 @@ func (p *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 		return func() tea.Msg { return ui.HidePaneMsg{Scope: keymap.ScopePorts} }
 	default:
 		if len(rows) == 0 {
-			return func() tea.Msg { return ui.NoticeMsg{Text: a.ID + ": no port here", Level: ui.LevelWarn} }
+			return ui.Notice(ui.LevelWarn, a.ID+": no port here")
 		}
 		act := ui.ActMsg{ID: a.ID, Item: Item(rows[cur])}
 		return func() tea.Msg { return act }
@@ -383,9 +347,9 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 	p.focused = focused
 	s := env.Styles
 	inner := max(0, w-4)
-	p.listH = max(1, h-2)
+	p.scroll.Height = max(1, h-2)
 	if p.editing {
-		p.listH = max(1, p.listH-1)
+		p.scroll.Height = max(1, p.scroll.Height-1)
 	}
 	title, count := p.Title(env)
 	position := ""
@@ -403,13 +367,13 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 		lines = []string{s.Muted.Render("Nothing is listening.")}
 	default:
 		cur := p.index(rows)
-		p.keepVisible(cur, len(rows))
+		p.scroll.Follow(cur, len(rows))
 		pw := 0
 		for _, l := range rows {
 			pw = max(pw, len(strconv.Itoa(l.Port))+1)
 		}
 		sel := s.OnSelected()
-		for i := p.offset; i < len(rows) && i < p.offset+p.listH; i++ {
+		for i := p.scroll.Offset; i < len(rows) && i < p.scroll.Offset+p.scroll.Height; i++ {
 			if i == cur {
 				fill[len(lines)] = s.Selected
 				lines = append(lines, sel.Accent.Render(env.Glyphs.Cursor)+renderRow(env, sel, rows[i], pw, inner-1))
@@ -417,9 +381,7 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 			}
 			lines = append(lines, " "+renderRow(env, s, rows[i], pw, inner-1))
 		}
-		if len(rows) > p.listH {
-			position = fmt.Sprintf("%d/%d", cur+1, len(rows))
-		}
+		position = p.scroll.Position(cur, len(rows))
 	}
 	// The header keeps the count; the refresh state, the filter and the
 	// position go to the bottom border, as in the servers list.
@@ -428,10 +390,10 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 		status = append(status, "refresh failed")
 	}
 	if p.editing {
-		for len(lines) < p.listH {
+		for len(lines) < p.scroll.Height {
 			lines = append(lines, "")
 		}
-		lines = append(lines[:p.listH], s.Accent.Render("/")+s.Text.Render(p.query)+s.Accent.Render(env.Glyphs.Caret))
+		lines = append(lines[:p.scroll.Height], s.Accent.Render("/")+s.Text.Render(p.query)+s.Accent.Render(env.Glyphs.Caret))
 	} else if p.query != "" {
 		status = append(status, "filter: "+p.query)
 	}
@@ -440,17 +402,6 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 	}
 	box := ui.BoxRows(env, w, h, focused, ui.PaneTitle(env, keymap.ScopePorts, title, focused), count, lines, fill)
 	return ui.WithBottom(env, box, w, focused, strings.Join(status, env.Glyphs.Separator))
-}
-
-func (p *Pane) keepVisible(cur, n int) {
-	m := min(margin, max(0, (p.listH-1)/2))
-	if cur < p.offset+m {
-		p.offset = cur - m
-	}
-	if cur > p.offset+p.listH-1-m {
-		p.offset = cur - p.listH + 1 + m
-	}
-	p.offset = max(0, min(p.offset, n-p.listH))
 }
 
 // renderRow is a listener's port, its process and PID, what it is and

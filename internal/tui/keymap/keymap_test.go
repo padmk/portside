@@ -21,10 +21,7 @@ func TestNoKeyRunsTwoActionsInOneScope(t *testing.T) {
 			global[k] = a.ID
 		}
 	}
-	for _, sc := range Scopes() {
-		if sc == ScopeGlobal {
-			continue
-		}
+	for _, sc := range []Scope{ScopeServers, ScopeContainers, ScopePorts, ScopeLogs, ScopeDetail} {
 		seen := map[string]string{}
 		for _, a := range r.InScope(sc) {
 			for _, k := range a.Keys {

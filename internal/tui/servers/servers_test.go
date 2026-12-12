@@ -131,7 +131,7 @@ func TestGroupCountKeepsTasksApart(t *testing.T) {
 	} {
 		var b strings.Builder
 		for _, s := range groupCount(env, env.Styles, c.servers, c.name == "long") {
-			b.WriteString(s.text)
+			b.WriteString(s.Text)
 		}
 		if got := b.String(); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)

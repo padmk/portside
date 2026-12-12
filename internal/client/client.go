@@ -187,10 +187,11 @@ func (c *Client) setEpoch(e string) {
 	c.proved.mu.Unlock()
 }
 
-// hello asks this computer's daemon for its identity with a fresh challenge
-// and checks the proof that it holds the token. The proven epoch is kept
-// for signing.
-func (c *Client) hello(ctx context.Context) (Health, error) {
+// Ping asks this computer's daemon (also for a client made by On) for its
+// identity with a fresh challenge, or fails if none answers. It checks the
+// proof that the daemon holds the token: Verified tells whether what
+// answers proved itself, and the proven epoch is kept for signing.
+func (c *Client) Ping(ctx context.Context) (Health, error) {
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	var h Health
@@ -231,7 +232,7 @@ func (c *Client) proven(ctx context.Context) (string, error) {
 	if e := c.epoch(); e != "" {
 		return e, nil
 	}
-	h, err := c.hello(ctx)
+	h, err := c.Ping(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -246,7 +247,7 @@ func (c *Client) proven(ctx context.Context) (string, error) {
 // the request is worth sending again.
 func (c *Client) renewed(ctx context.Context, epoch string) bool {
 	c.setEpoch("")
-	h, err := c.hello(ctx)
+	h, err := c.Ping(ctx)
 	return err == nil && h.Verified && c.epoch() != epoch
 }
 
@@ -388,7 +389,7 @@ func (c *Client) explainMissingRoute(ctx context.Context, err error) error {
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Msg != "no such endpoint" {
 		return err
 	}
-	h, herr := c.hello(ctx)
+	h, herr := c.Ping(ctx)
 	if herr != nil || h.Version == "" || h.Version == app.Version {
 		return err
 	}
@@ -429,11 +430,6 @@ type Health struct {
 	// only then does the client send it signed requests.
 	Verified bool `json:"-"`
 }
-
-// Ping returns the identity of this computer's daemon (also for a client
-// made by On), or an error if none answers. It repeats the handshake, so
-// Verified tells whether what answers proved itself.
-func (c *Client) Ping(ctx context.Context) (Health, error) { return c.hello(ctx) }
 
 // LivePort returns the port recorded by a running daemon, or 0.
 func LivePort() int {
@@ -545,7 +541,7 @@ func (c *Client) Ensure(ctx context.Context) (Health, error) {
 		}
 		// This product of this account, such as a daemon with another state
 		// directory, keeps its port: a daemon started now would refuse it.
-		if ph := PortHolder(ctx, c.Port); ph.Ours() {
+		if ph := PortHolder(ctx, c.Port); ph.Own {
 			return h, errors.New(ph.Refusal(c.Port))
 		}
 		held = err

@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"context"
 	"encoding/json"
 	"time"
 
@@ -43,9 +42,7 @@ func (h *Host) WatchConnection(env *ui.Env) tea.Cmd {
 
 func fetchConn(c *client.Client, seq int) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
-		defer cancel()
-		ov, err := overview(ctx, c)
+		ov, err := get[server.RemoteOverview](c, "/api/remote")
 		return connMsg{seq: seq, ov: ov, err: err}
 	}
 }

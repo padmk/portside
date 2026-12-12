@@ -20,7 +20,6 @@ import (
 
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/viewfmt"
@@ -94,9 +93,7 @@ func printStatus(e *env, st *server.State, asJSON bool) error {
 	}
 	nameW := 4
 	for _, s := range st.Servers {
-		if len(s.Name) > nameW {
-			nameW = len(s.Name)
-		}
+		nameW = max(nameW, len(s.Name))
 	}
 	// Same order as the dashboard: groups in order of appearance, ungrouped last.
 	ordered := viewfmt.Ordered(st)
@@ -398,7 +395,6 @@ func cmdLogs(e *env, args []string) error {
 		return err
 	}
 	name := names[0]
-	base := "/api/servers/" + url.PathEscape(name)
 	// The output is untrusted program text: characters that reorder or
 	// hide text are replaced, except with --raw, which keeps every byte.
 	out := io.Writer(e.out)
@@ -407,10 +403,27 @@ func cmdLogs(e *env, args []string) error {
 		defer func() { _ = fw.Flush() }()
 		out = fw
 	}
-	if !slices.ContainsFunc(st.Servers, func(v supervisor.View) bool { return v.Name == name }) &&
-		slices.ContainsFunc(st.Docker.Containers, func(d docker.Container) bool { return d.Name == name }) {
-		return containerLogs(e, c, out, name, q, *follow)
+	if !slices.ContainsFunc(st.Servers, func(v supervisor.View) bool { return v.Name == name }) {
+		// Any other name is a container's, which the daemon looks up even
+		// before its container monitor has listed them.
+		path := "/api/containers/" + url.PathEscape(name)
+		if *follow {
+			// A refused WebSocket says nothing of why, so a failed dial asks
+			// the container's details route for the reason.
+			if err = followLogs(e, c, out, path+"/logs?"+q.Encode(), false, 0, true); err != nil {
+				if why := c.Do(e.ctx, http.MethodGet, path, nil, nil); why != nil {
+					err = why
+				}
+			}
+		} else {
+			err = c.Do(e.ctx, http.MethodGet, path+"/logs?"+q.Encode(), nil, out)
+		}
+		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Status == http.StatusNotFound {
+			return fmt.Errorf("unknown server or container %q", name)
+		}
+		return err
 	}
+	base := "/api/servers/" + url.PathEscape(name)
 	if !*follow {
 		if *raw {
 			q.Set("raw", "1")
@@ -418,29 +431,8 @@ func cmdLogs(e *env, args []string) error {
 		return c.Do(e.ctx, http.MethodGet, base+"/logs?"+q.Encode(), nil, out)
 	}
 	// Follow: scrollback and live output come over one subscription, so
-	// nothing printed in between is lost. The first message is the scrollback.
-	ws, err := c.DialWebSocket(e.ctx, "/api/servers/"+url.PathEscape(name)+"/terminal?always=1&readonly=1")
-	if err != nil {
-		return err
-	}
-	defer ws.CloseNow()
-	ws.SetReadLimit(-1)
-	if _, backlog, err := ws.Read(e.ctx); err == nil {
-		for _, l := range supervisor.PlainLines(backlog, *n) {
-			fmt.Fprintln(out, l)
-		}
-	}
-	isTTY := isTerminal(os.Stdout)
-	for {
-		_, data, err := ws.Read(e.ctx)
-		if err != nil {
-			return nil
-		}
-		if !*raw && (!isTTY || !e.color) {
-			data = []byte(supervisor.StripANSI(strings.ReplaceAll(string(data), "\r\n", "\n")))
-		}
-		_, _ = out.Write(data)
-	}
+	// nothing printed in between is lost.
+	return followLogs(e, c, out, base+"/terminal?always=1&readonly=1", true, *n, !*raw)
 }
 
 func cmdOpen(e *env, args []string) error {
@@ -554,9 +546,8 @@ func cmdPorts(e *env, args []string) error {
 }
 
 func truncate(s string, n int) string {
-	if len([]rune(s)) <= n {
-		return s
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
 	}
-	r := []rune(s)
-	return string(r[:n-1]) + "…"
+	return s
 }

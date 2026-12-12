@@ -20,7 +20,7 @@ func fullSpec() Spec {
 	}
 }
 
-// Every field the form sends is written by AddServer and UpdateServer and
+// Every field the form sends is written by AddServer and UpdateServerIfUnchanged and
 // read back as written.
 func TestSpecEveryFieldRoundTrips(t *testing.T) {
 	base := "[servers.db]\ncmd = \"db\"\n"
@@ -35,12 +35,12 @@ func TestSpecEveryFieldRoundTrips(t *testing.T) {
 	}
 
 	path = newConfig(t, base+"\n# web\n[servers.web]\ncmd = \"x\" # command\n")
-	if err := UpdateServer(path, "web", want); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", want, ""); err != nil {
 		t.Fatal(err)
 	}
 	web, _ = mustLoad(t, path).Server("web")
 	if got := SpecOf(web); !reflect.DeepEqual(got, want) {
-		t.Errorf("UpdateServer read back\n%+v\nwant\n%+v", got, want)
+		t.Errorf("UpdateServerIfUnchanged read back\n%+v\nwant\n%+v", got, want)
 	}
 	if text := readConfig(t, path); !strings.Contains(text, "# web\n[servers.web]\ncmd = \"pnpm dev --port {PORT}\" # command\n") {
 		t.Errorf("comments lost:\n%s", text)
@@ -50,7 +50,7 @@ func TestSpecEveryFieldRoundTrips(t *testing.T) {
 	}
 
 	// Clearing every optional field removes its key.
-	if err := UpdateServer(path, "web", Spec{Name: "web", Cmd: "x", Restart: RestartOnFailure}); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", Spec{Name: "web", Cmd: "x", Restart: RestartOnFailure}, ""); err != nil {
 		t.Fatal(err)
 	}
 	wantText(t, path, base+"\n# web\n[servers.web]\ncmd = \"x\" # command\n")
@@ -66,12 +66,12 @@ func TestSpecUnchangedFieldsKeepText(t *testing.T) {
 	if sp.ReadyAfter != "1m0s" || sp.Stop != "90s" || sp.MemoryLimit != "1.5gb" || sp.OnCrash == nil || *sp.OnCrash != "" {
 		t.Errorf("spec = %+v", sp)
 	}
-	if err := UpdateServer(path, "web", sp); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	wantText(t, path, text)
 	sp.Group = "g"
-	if err := UpdateServer(path, "web", sp); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	wantText(t, path, strings.Replace(text, "enabled = true\n", "enabled = true\ngroup = \"g\"\n", 1))
@@ -88,7 +88,7 @@ func TestSpecTaskEdits(t *testing.T) {
 		t.Fatalf("spec = %+v", sp)
 	}
 	sp.Cmd = "y"
-	if err := UpdateServer(path, "migrate", sp); err != nil {
+	if err := UpdateServerIfUnchanged(path, "migrate", sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	wantText(t, path, "[servers.migrate]\ncmd = \"y\"\noneshot = true\n")
@@ -96,13 +96,13 @@ func TestSpecTaskEdits(t *testing.T) {
 		t.Fatal("no longer a task")
 	}
 	sp.Oneshot, sp.Restart = false, RestartOnFailure
-	if err := UpdateServer(path, "migrate", sp); err != nil {
+	if err := UpdateServerIfUnchanged(path, "migrate", sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	wantText(t, path, "[servers.migrate]\ncmd = \"y\"\n")
 	before := readConfig(t, path)
 	sp.Oneshot, sp.Health = true, "/"
-	wantRejected(t, path, before, UpdateServer(path, "migrate", sp))
+	wantRejected(t, path, before, UpdateServerIfUnchanged(path, "migrate", sp, ""))
 }
 
 // Turning a task with an explicit restart into a server, or back, writes the
@@ -111,7 +111,7 @@ func TestSpecTaskConversionRestart(t *testing.T) {
 	path := newConfig(t, "[servers.job]\ncmd = \"x\"\noneshot = true\nrestart = \"no\"\n")
 	sp := SpecOf(func() Server { s, _ := mustLoad(t, path).Server("job"); return s }())
 	sp.Oneshot, sp.Restart = false, RestartOnFailure
-	if err := UpdateServer(path, "job", sp); err != nil {
+	if err := UpdateServerIfUnchanged(path, "job", sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	if s, _ := mustLoad(t, path).Server("job"); s.Oneshot || s.Restart != RestartOnFailure {
@@ -119,7 +119,7 @@ func TestSpecTaskConversionRestart(t *testing.T) {
 	}
 	// A server keeping on-failure as it becomes a task gets it written.
 	sp.Oneshot, sp.Restart, sp.Port = true, RestartOnFailure, nil
-	if err := UpdateServer(path, "job", sp); err != nil {
+	if err := UpdateServerIfUnchanged(path, "job", sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	if s, _ := mustLoad(t, path).Server("job"); !s.Oneshot || s.Restart != RestartOnFailure {

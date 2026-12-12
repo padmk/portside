@@ -16,6 +16,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/server"
+	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/form"
 	"github.com/padmk/portside/internal/tui/overlay"
 	"github.com/padmk/portside/internal/tui/theme"
@@ -132,7 +133,7 @@ func (e *Editor) addMarked(env *ui.Env) tea.Cmd {
 		out := addedMsg{seq: seq}
 		for _, sp := range specs {
 			var st server.State
-			err := request(c, http.MethodPost, "/api/servers", sp, &st)
+			err := act.Request(c, http.MethodPost, "/api/servers", sp, &st)
 			if err == nil {
 				out.state = &st
 			}
@@ -178,7 +179,7 @@ func (e *Editor) added(msg addedMsg) tea.Cmd {
 	if len(ok) > 0 {
 		text = "added " + joinNames(ok) + "; " + text
 	}
-	return tea.Batch(append(cmds, notice(ui.LevelError, text))...)
+	return tea.Batch(append(cmds, ui.Notice(ui.LevelError, text))...)
 }
 
 // view draws the proposals for a screen w x h: name, kind, port and

@@ -22,11 +22,6 @@ var files = regexp.MustCompile(`\b[a-zA-Z0-9_./-]+\.[a-zA-Z0-9_]+:[0-9]+(?::[0-9
 // recognized; tokens longer than that are styled only from the margin on.
 const patternMargin = 256
 
-// Highlight styles recognized text and search matches.
-func Highlight(s theme.Styles, l Line, match *regexp.Regexp) string {
-	return highlight(s, l, match, false, 0, len(l.Plain))
-}
-
 // highlight renders the part of a line from byte from to byte to of its
 // plain text, with recognized text styled, search matches marked and the
 // matches of the current search match's line in reverse. The line's own

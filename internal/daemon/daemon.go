@@ -309,7 +309,7 @@ func Run(cfgPath string) error {
 		}
 		servers, err := sup.PrepareHandoff()
 		if err != nil {
-			closeFiles(files)
+			closeAll(files)
 			return err
 		}
 		hoPath := handoffPath(stateDir)
@@ -333,7 +333,7 @@ func Run(cfgPath string) error {
 			closeOnExec()
 			sup.CancelHandoff()
 			_ = os.Remove(hoPath)
-			closeFiles(files)
+			closeAll(files)
 			return err
 		}
 		fds, err := keepOnExec(files, true)

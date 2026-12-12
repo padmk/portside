@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -16,15 +15,6 @@ import (
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/ui"
 	"github.com/padmk/portside/internal/viewfmt"
-)
-
-const (
-	// margin is how many rows stay visible above and below the cursor.
-	margin = 2
-	// wheelRows is how far one wheel step scrolls.
-	wheelRows = 3
-	// doubleClick is the longest gap between the clicks of a double click.
-	doubleClick = 400 * time.Millisecond
 )
 
 // Pane is the servers list. The cursor is on env.Selected unless it is on a
@@ -44,8 +34,7 @@ type Pane struct {
 	onHeader    bool
 	headerGroup string
 
-	offset int // first list row on screen
-	listH  int // list rows on screen in the last frame
+	list ui.List
 
 	query     string // the filter, kept after enter
 	filtering bool   // the filter is being typed
@@ -53,14 +42,11 @@ type Pane struct {
 	// stateLabel names them.
 	states     []supervisor.Display
 	stateLabel string
-
-	lastClick    time.Time
-	lastClickRow int
 }
 
 // New creates the servers pane.
 func New() *Pane {
-	return &Pane{collapsed: map[string]bool{}, listH: 10, lastClickRow: -1}
+	return &Pane{collapsed: map[string]bool{}, list: ui.NewList()}
 }
 
 func (p *Pane) Scope() keymap.Scope { return keymap.ScopeServers }
@@ -325,9 +311,9 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 	case tea.MouseWheelMsg:
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			return p.scroll(env, -wheelRows)
+			return p.scroll(env, -ui.WheelRows)
 		case tea.MouseWheelDown:
-			return p.scroll(env, wheelRows)
+			return p.scroll(env, ui.WheelRows)
 		}
 	}
 	return nil
@@ -338,8 +324,8 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 // opens the detail. A right click only selects, for the menu it opens.
 func (p *Pane) click(env *ui.Env, m tea.Mouse) tea.Cmd {
 	rows := p.rows(env, false)
-	i := p.offset + m.Y - 1
-	if m.Y < 1 || m.Y > p.listH || i >= len(rows) {
+	i, ok := p.list.At(m.Y, len(rows))
+	if !ok {
 		return nil
 	}
 	if m.Button == tea.MouseRight {
@@ -348,17 +334,14 @@ func (p *Pane) click(env *ui.Env, m tea.Mouse) tea.Cmd {
 	if m.Button != tea.MouseLeft {
 		return nil
 	}
-	now := env.Now()
-	double := i == p.lastClickRow && now.Sub(p.lastClick) <= doubleClick
-	p.lastClick, p.lastClickRow = now, i
+	double := p.list.Click(env.Now(), i)
 	cmd := p.moveTo(env, rows, i)
 	if rows[i].header {
 		p.collapsed[rows[i].group] = !p.collapsed[rows[i].group]
-		p.lastClickRow = -1
+		p.list.ForgetClick()
 		return tea.Batch(cmd, p.keepVisibleTarget(env))
 	}
 	if double {
-		p.lastClickRow = -1
 		return tea.Batch(cmd, p.openDetail(env))
 	}
 	return cmd
@@ -368,20 +351,8 @@ func (p *Pane) click(env *ui.Env, m tea.Mouse) tea.Cmd {
 // would leave it.
 func (p *Pane) scroll(env *ui.Env, n int) tea.Cmd {
 	rows := p.rows(env, false)
-	p.offset = max(0, min(p.offset+n, len(rows)-p.listH))
-	lo, hi := p.offset+margin, p.offset+p.listH-1-margin
-	if p.offset == 0 {
-		lo = 0
-	}
-	if p.offset+p.listH >= len(rows) {
-		hi = len(rows) - 1
-	}
-	cur := p.index(env, rows)
-	switch {
-	case cur < lo:
-		return p.moveTo(env, rows, lo)
-	case cur > hi:
-		return p.moveTo(env, rows, hi)
+	if i, move := p.list.Scroll(n, p.index(env, rows), len(rows)); move {
+		return p.moveTo(env, rows, i)
 	}
 	return nil
 }
@@ -395,25 +366,13 @@ func (p *Pane) openDetail(env *ui.Env) tea.Cmd {
 	return func() tea.Msg { return ui.FocusDetailMsg{} }
 }
 
-// keepVisible scrolls so that the cursor stays margin rows from the edges.
-func (p *Pane) keepVisible(cur, n, h int) {
-	m := min(margin, max(0, (h-1)/2))
-	if cur < p.offset+m {
-		p.offset = cur - m
-	}
-	if cur > p.offset+h-1-m {
-		p.offset = cur - h + 1 + m
-	}
-	p.offset = max(0, min(p.offset, n-h))
-}
-
 func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 	inner, listH := w-2, h-2
 	cw := inner - 2 // one cell of padding each side; the left one holds the cursor
 	if p.filtering {
 		listH--
 	}
-	p.listH = max(1, listH)
+	p.list.Height = max(1, listH)
 	rows := p.rows(env, false)
 	_, right := p.Title(env)
 	s := env.Styles
@@ -428,19 +387,19 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 	position := ""
 	switch {
 	case env.State == nil:
-		text(centered(env, listH, cw, seg{"connecting" + env.Glyphs.Ellipsis, s.Muted}))
+		text(centered(env, listH, cw, ui.Seg{Text: "connecting" + env.Glyphs.Ellipsis, Style: s.Muted}))
 	case len(env.State.Servers) == 0:
 		text(centered(env, listH, cw,
-			seg{"No servers yet", s.Text},
-			seg{"n new server" + env.Glyphs.Separator + ":scan proposals" + env.Glyphs.Separator + ":config", s.Muted}))
+			ui.Seg{Text: "No servers yet", Style: s.Text},
+			ui.Seg{Text: "n new server" + env.Glyphs.Separator + ":scan proposals" + env.Glyphs.Separator + ":config", Style: s.Muted}))
 	case len(rows) == 0:
-		text(centered(env, listH, cw, seg{"no matches", s.Muted}))
+		text(centered(env, listH, cw, ui.Seg{Text: "no matches", Style: s.Muted}))
 	default:
 		cur := p.index(env, rows)
-		p.keepVisible(cur, len(rows), p.listH)
+		p.list.Follow(cur, len(rows))
 		cols := layout(env, rows, cw)
 		sel := s.OnSelected()
-		for i := p.offset; i < len(rows) && i < p.offset+p.listH; i++ {
+		for i := p.list.Offset; i < len(rows) && i < p.list.Offset+p.list.Height; i++ {
 			if i == cur {
 				line := sel.Accent.Render(env.Glyphs.Cursor) + renderRow(env, sel, rows[i], cols, cw)
 				body = append(body, s.SelectedRow(line, inner))
@@ -448,9 +407,7 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 			}
 			body = append(body, s.Row(" "+renderRow(env, s, rows[i], cols, cw), inner))
 		}
-		if len(rows) > p.listH {
-			position = fmt.Sprintf("%d/%d", cur+1, len(rows))
-		}
+		position = p.list.Position(cur, len(rows))
 	}
 	if p.filtering {
 		for len(body) < listH {
@@ -510,17 +467,17 @@ func (p *Pane) filterLabel(env *ui.Env) string {
 
 // centered places lines, wrapped to w columns, in the middle of an area of
 // h rows.
-func centered(env *ui.Env, h, w int, lines ...seg) []string {
-	var wrapped []seg
+func centered(env *ui.Env, h, w int, lines ...ui.Seg) []string {
+	var wrapped []ui.Seg
 	for _, l := range lines {
-		for part := range strings.SplitSeq(ansi.Wordwrap(l.text, w, ""), "\n") {
-			wrapped = append(wrapped, seg{part, l.style})
+		for part := range strings.SplitSeq(ansi.Wordwrap(l.Text, w, ""), "\n") {
+			wrapped = append(wrapped, ui.Seg{Text: part, Style: l.Style})
 		}
 	}
 	out := make([]string, max(0, (h-len(wrapped))/2))
 	for _, l := range wrapped {
-		t := ansi.Truncate(l.text, w, env.Glyphs.Ellipsis)
-		out = append(out, strings.Repeat(" ", max(0, (w-ansi.StringWidth(t))/2))+l.style.Render(t))
+		t := ansi.Truncate(l.Text, w, env.Glyphs.Ellipsis)
+		out = append(out, strings.Repeat(" ", max(0, (w-ansi.StringWidth(t))/2))+l.Style.Render(t))
 	}
 	return out
 }

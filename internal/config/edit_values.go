@@ -1,21 +1,24 @@
 package config
 
 import (
-	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 )
 
-type assignment struct {
+// entry is a table header or a complete key = value assignment, which may
+// span lines [start, end); path is the full key path.
+type entry struct {
 	start, end int
 	path       []string
+	table      bool
 }
 
-// assignments uses the TOML parser to find complete values, including arrays,
-// multiline strings, quoted keys and dotted keys.
-func assignments(lines []string) []assignment {
-	var out []assignment
+// scanEntries uses the TOML parser to find complete values, including
+// arrays, multiline strings, quoted keys and dotted keys.
+func scanEntries(lines []string) []entry {
+	var out []entry
 	var table []string
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
@@ -34,9 +37,9 @@ func assignments(lines []string) []assignment {
 			}
 			if strings.HasPrefix(line, "[") {
 				table = append([]string{}, keys[0]...)
+				out = append(out, entry{i, end, table, true})
 			} else {
-				path := append(append([]string{}, table...), keys[0]...)
-				out = append(out, assignment{i, end, path})
+				out = append(out, entry{i, end, slices.Concat(table, keys[0]), false})
 			}
 			i = end - 1
 			break
@@ -45,23 +48,28 @@ func assignments(lines []string) []assignment {
 	return out
 }
 
+// nextTable returns the line of the first table header at or after line
+// from, or the number of lines when there is none.
+func (d *doc) nextTable(from int) int {
+	for _, e := range d.entries {
+		if e.table && e.start >= from {
+			return e.start
+		}
+	}
+	return len(d.lines)
+}
+
+// hasPrefix reports whether path starts with prefix.
+func hasPrefix(path, prefix []string) bool {
+	return len(path) >= len(prefix) && slices.Equal(path[:len(prefix)], prefix)
+}
+
 // hasEntries reports whether the table at path (such as a server's env) is
 // written as separate entries, dotted keys or a [table], rather than as one
 // inline table.
 func hasEntries(lines []string, table []string) bool {
-	for _, a := range assignments(lines) {
-		if len(a.path) == len(table)+1 && reflect.DeepEqual(a.path[:len(table)], table) {
-			return true
-		}
-	}
-	d := newDoc(lines)
-	for i := range lines {
-		if !d.isTable(i) {
-			continue
-		}
-		var v map[string]any
-		meta, err := toml.Decode(lines[i], &v)
-		if err == nil && len(meta.Keys()) > 0 && reflect.DeepEqual([]string(meta.Keys()[0]), table) {
+	for _, e := range newDoc(lines).entries {
+		if hasPrefix(e.path, table) && (e.table && len(e.path) == len(table) || !e.table && len(e.path) == len(table)+1) {
 			return true
 		}
 	}
@@ -79,14 +87,25 @@ func samePath(have, want []string) bool {
 	if len(have) == 3 && len(want) == 3 && have[0] == "servers" && want[0] == "servers" && have[1] == want[1] {
 		return strings.EqualFold(have[2], want[2])
 	}
-	return reflect.DeepEqual(have, want)
+	return slices.Equal(have, want)
 }
 
-func patchValue(lines []string, path []string, literal string) []string {
-	for _, a := range assignments(lines) {
-		if !samePath(a.path, path) {
-			continue
+// assignment returns the assignment of the key at path.
+func (d *doc) assignment(path []string) (entry, bool) {
+	for _, e := range d.entries {
+		if !e.table && samePath(e.path, path) {
+			return e, true
 		}
+	}
+	return entry{}, false
+}
+
+// patchValue sets the key at path to literal, or removes it for "". An
+// existing key keeps its spelling and comments; a new one goes into the
+// most specific table that holds it.
+func patchValue(lines []string, path []string, literal string) []string {
+	d := newDoc(lines)
+	if a, ok := d.assignment(path); ok {
 		var repl []string
 		if literal != "" {
 			// The key spelling and spacing before the value are unchanged.
@@ -112,7 +131,6 @@ func patchValue(lines []string, path []string, literal string) []string {
 			}
 			repl = append(repl, line[:at]+literal)
 		}
-		d := newDoc(lines)
 		for i := a.start; i < a.end; i++ {
 			if at := d.comments[i]; at >= 0 {
 				if i == a.start && len(repl) > 0 {
@@ -122,30 +140,17 @@ func patchValue(lines []string, path []string, literal string) []string {
 				}
 			}
 		}
-		return append(append(append([]string{}, lines[:a.start]...), repl...), lines[a.end:]...)
+		return slices.Concat(lines[:a.start], repl, lines[a.end:])
 	}
 	if literal == "" {
 		return lines
 	}
 	// Insert into the most specific existing table, before its next subtable.
-	d := newDoc(lines)
 	best, at := 0, len(lines)
-	for i := range lines {
-		if !d.isTable(i) {
-			continue
-		}
-		var v map[string]any
-		meta, err := toml.Decode(lines[i], &v)
-		if err != nil || len(meta.Keys()) == 0 {
-			continue
-		}
-		table := []string(meta.Keys()[0])
-		if len(table) < len(path) && len(table) > best && reflect.DeepEqual(table, path[:len(table)]) {
-			best, at = len(table), i+1
-			for at < len(lines) && !d.isTable(at) {
-				at++
-			}
-			for at > i+1 && (d.trimmed(at-1) == "" || d.isComment(at-1)) {
+	for _, e := range d.entries {
+		if e.table && len(e.path) < len(path) && len(e.path) > best && hasPrefix(path, e.path) {
+			best, at = len(e.path), d.nextTable(e.end)
+			for at > e.end && (d.trimmed(at-1) == "" || d.isComment(at-1)) {
 				at--
 			}
 		}
@@ -154,12 +159,7 @@ func patchValue(lines []string, path []string, literal string) []string {
 		// No table holds the path (it is written with dotted keys at the top
 		// level), so the key goes at the top level: before the first table
 		// and the comments that introduce it.
-		for i := range lines {
-			if d.isTable(i) {
-				at = i
-				break
-			}
-		}
+		at = d.nextTable(0)
 		for at > 0 && d.isComment(at-1) {
 			at--
 		}
@@ -171,5 +171,5 @@ func patchValue(lines []string, path []string, literal string) []string {
 	for i, k := range path[best:] {
 		parts[i] = key(k)
 	}
-	return append(append(append([]string{}, lines[:at]...), strings.Join(parts, ".")+" = "+literal), lines[at:]...)
+	return slices.Concat(lines[:at], []string{strings.Join(parts, ".") + " = " + literal}, lines[at:])
 }

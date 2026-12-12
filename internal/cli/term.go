@@ -15,6 +15,8 @@ import (
 
 	"github.com/coder/websocket"
 	"golang.org/x/term"
+
+	"github.com/padmk/portside/internal/server"
 )
 
 const (
@@ -104,13 +106,13 @@ func cmdAttach(e *env, args []string) error {
 		fmt.Fprintf(os.Stderr, "\r\n\x1b[2mdetached from %s\x1b[0m\n", name)
 	}()
 
-	send := func(m termMsg) {
+	send := func(m server.TermMsg) {
 		data, _ := json.Marshal(m)
 		_ = ws.Write(ctx, websocket.MessageText, data)
 	}
 	resize := func() {
 		if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
-			send(termMsg{T: "r", Cols: uint16(w), Rows: uint16(h)})
+			send(server.TermMsg{T: "r", Cols: uint16(w), Rows: uint16(h)})
 		}
 	}
 	resize()
@@ -134,12 +136,12 @@ func cmdAttach(e *env, args []string) error {
 			for i := range n {
 				if buf[i] == 0x1d { // Ctrl-]
 					if i > 0 {
-						send(termMsg{T: "i", D: string(buf[:i])})
+						send(server.TermMsg{T: "i", D: string(buf[:i])})
 					}
 					return
 				}
 			}
-			send(termMsg{T: "i", D: string(buf[:n])})
+			send(server.TermMsg{T: "i", D: string(buf[:n])})
 		}
 	}()
 	for {
@@ -149,11 +151,4 @@ func cmdAttach(e *env, args []string) error {
 		}
 		_, _ = os.Stdout.Write(data)
 	}
-}
-
-type termMsg struct {
-	T    string `json:"t"`
-	D    string `json:"d,omitempty"`
-	Cols uint16 `json:"c,omitempty"`
-	Rows uint16 `json:"r,omitempty"`
 }

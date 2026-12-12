@@ -74,7 +74,7 @@ func (a *agents) update(msg tea.Msg) (tea.Cmd, bool) {
 		a.loading = false
 		if msg.err != nil {
 			a.err = "coding agents: " + msg.err.Error()
-			return notice(ui.LevelError, a.err), true
+			return ui.Notice(ui.LevelError, a.err), true
 		}
 		a.setItems(msg.items)
 	case appliedMsg:
@@ -84,10 +84,10 @@ func (a *agents) update(msg tea.Msg) (tea.Cmd, bool) {
 		a.busy = false
 		if msg.err != nil {
 			a.err = "set up coding agents: " + msg.err.Error()
-			return notice(ui.LevelError, a.err), true
+			return ui.Notice(ui.LevelError, a.err), true
 		}
 		a.results = msg.results
-		return notice(resultLevel(msg.results), resultSummary(msg.results)), true
+		return ui.Notice(resultLevel(msg.results), resultSummary(msg.results)), true
 	default:
 		return nil, false
 	}
@@ -145,7 +145,7 @@ func (a *agents) key(c *client.Client, msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		}
 		ids := a.ids()
 		if len(ids) == 0 {
-			return notice(ui.LevelInfo, "nothing checked; space checks an item"), false
+			return ui.Notice(ui.LevelInfo, "nothing checked; space checks an item"), false
 		}
 		a.busy = true
 		return applyAgents(c, a.seq, ids), false

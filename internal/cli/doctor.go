@@ -33,17 +33,15 @@ func cmdDoctor(e *env, args []string) error {
 		return err
 	}
 	problems := 0
-	ok := func(msg string, a ...any) {
-		fmt.Fprintf(e.out, "%s %s\n", e.paint(green, "✓"), fmt.Sprintf(msg, a...))
+	mark := func(color, symbol string, problem bool) func(string, ...any) {
+		return func(msg string, a ...any) {
+			if problem {
+				problems++
+			}
+			fmt.Fprintf(e.out, "%s %s\n", e.paint(color, symbol), fmt.Sprintf(msg, a...))
+		}
 	}
-	warn := func(msg string, a ...any) {
-		problems++
-		fmt.Fprintf(e.out, "%s %s\n", e.paint(yellow, "!"), fmt.Sprintf(msg, a...))
-	}
-	bad := func(msg string, a ...any) {
-		problems++
-		fmt.Fprintf(e.out, "%s %s\n", e.paint(red, "✗"), fmt.Sprintf(msg, a...))
-	}
+	ok, warn, bad, note := mark(green, "✓", false), mark(yellow, "!", true), mark(red, "✗", true), mark(dim, "•", false)
 
 	cfg, err := config.Load(e.cfgPath)
 	if err != nil {
@@ -75,10 +73,10 @@ func cmdDoctor(e *env, args []string) error {
 	if taken && !client.DaemonRunning() {
 		ph = client.PortHolder(e.ctx, e.port())
 	}
-	if ph.Ours() {
+	if ph.Own {
 		bad("%s", ph.Refusal(e.port()))
 	} else if taken && movable {
-		fmt.Fprintf(e.out, "%s port %d is taken by another program or another account's daemon; the daemon will listen on a fallback port and keep it in the state directory\n", e.paint(dim, "•"), e.port())
+		note("port %d is taken by another program or another account's daemon; the daemon will listen on a fallback port and keep it in the state directory", e.port())
 	} else if err == nil && !h.Verified {
 		bad("port %d answers as %s %s (pid %d) but cannot prove it is this account's daemon; `%s daemon restart` replaces a daemon from before verified requests", e.port(), app.Name, h.Version, h.PID, app.ID)
 	} else if err == nil {
@@ -109,11 +107,9 @@ func cmdDoctor(e *env, args []string) error {
 			case d.Status == docker.Ready:
 				ok("container engine %s %s on %s", d.Engine, d.Version, d.Host)
 			case d.Error != "":
-				fmt.Fprintf(e.out, "%s container engine unavailable: %s\n", e.paint(dim, "•"), d.Error)
+				note("container engine unavailable: %s", d.Error)
 			}
-			doctorExposure(st, warn, func(msg string, a ...any) {
-				fmt.Fprintf(e.out, "%s %s\n", e.paint(dim, "•"), fmt.Sprintf(msg, a...))
-			})
+			doctorExposure(st, warn, note)
 		}
 		var ov server.RemoteOverview
 		if err := c.Do(e.ctx, http.MethodGet, "/api/remote", nil, &ov); err == nil {
@@ -122,9 +118,9 @@ func cmdDoctor(e *env, args []string) error {
 	} else if ports.Listening(e.port()) {
 		bad("port %d is taken by another program; change `port` in the config", e.port())
 	} else if daemon.Stopped() {
-		fmt.Fprintf(e.out, "%s daemon stopped on request; any command starts it\n", e.paint(dim, "•"))
+		note("daemon stopped on request; any command starts it")
 	} else {
-		fmt.Fprintf(e.out, "%s daemon not running; any command starts it\n", e.paint(dim, "•"))
+		note("daemon not running; any command starts it")
 	}
 
 	svc := service.Query()
@@ -140,9 +136,9 @@ func cmdDoctor(e *env, args []string) error {
 	case service.MenuBarAppStartsDaemon():
 		ok("the %s app opens at login and starts the daemon", app.Name)
 	case !service.Supported():
-		fmt.Fprintf(e.out, "%s no systemd, so no login service; `%s daemon start` in your shell profile starts the daemon at login\n", e.paint(dim, "•"), app.ID)
+		note("no systemd, so no login service; `%s daemon start` in your shell profile starts the daemon at login", app.ID)
 	default:
-		fmt.Fprintf(e.out, "%s login service not installed; `%s service install` starts the daemon at login\n", e.paint(dim, "•"), app.ID)
+		note("login service not installed; `%s service install` starts the daemon at login", app.ID)
 	}
 
 	if _, err := exec.LookPath("ps"); err != nil {

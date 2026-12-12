@@ -5,8 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
 
@@ -93,21 +91,26 @@ func containsAny(names []string, values ...string) bool {
 	return false
 }
 
-// containerLogs prints, searches or follows a container's output for the
-// logs command.
-// containerLogs prints a container's logs to out (cmdLogs's writer).
-func containerLogs(e *env, c *client.Client, out io.Writer, name string, q url.Values, follow bool) error {
-	path := "/api/containers/" + url.PathEscape(name) + "/logs"
-	if !follow {
-		return c.Do(e.ctx, http.MethodGet, path+"?"+q.Encode(), nil, out)
-	}
-	ws, err := c.DialWebSocket(e.ctx, path+"?"+q.Encode())
+// followLogs prints a log WebSocket's output to out until it closes. With
+// scrollback the first message is the scrollback, of which the last n
+// lines are printed. Text messages report errors (a container's stream).
+// strip turns terminal output into plain text when it does not go to a
+// terminal that shows color.
+func followLogs(e *env, c *client.Client, out io.Writer, path string, scrollback bool, n int, strip bool) error {
+	ws, err := c.DialWebSocket(e.ctx, path)
 	if err != nil {
 		return err
 	}
 	defer ws.CloseNow()
 	ws.SetReadLimit(-1)
-	plain := !isTerminal(os.Stdout) || !e.color
+	if scrollback {
+		if _, backlog, err := ws.Read(e.ctx); err == nil {
+			for _, l := range supervisor.PlainLines(backlog, n) {
+				fmt.Fprintln(out, l)
+			}
+		}
+	}
+	strip = strip && (!isTerminal(os.Stdout) || !e.color)
 	for {
 		kind, data, err := ws.Read(e.ctx)
 		if err != nil {
@@ -123,7 +126,7 @@ func containerLogs(e *env, c *client.Client, out io.Writer, name string, q url.V
 			}
 			continue
 		}
-		if plain {
+		if strip {
 			data = []byte(supervisor.StripANSI(strings.ReplaceAll(string(data), "\r\n", "\n")))
 		}
 		_, _ = out.Write(data)

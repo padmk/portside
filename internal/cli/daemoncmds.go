@@ -321,7 +321,7 @@ func shutdown(e *env, c *client.Client, body any) error {
 	// where its open files can be seen.
 	ph := client.PortHolder(e.ctx, c.Port)
 	if !client.DaemonRunning() || (ph.StateDir != "" && !paths.SamePath(ph.StateDir, paths.StateDir())) {
-		if ph.Ours() {
+		if ph.Own {
 			return errors.New(ph.Refusal(c.Port))
 		}
 		return err

@@ -145,7 +145,7 @@ func (c *computers) update(local *client.Client, env *ui.Env, msg tea.Msg) (tea.
 		c.busy = ""
 		if msg.err != nil {
 			c.err = msg.what + ": " + msg.err.Error()
-			return notice(ui.LevelError, c.err), true
+			return ui.Notice(ui.LevelError, c.err), true
 		}
 		c.err = ""
 		if msg.info != nil && c.ov != nil {
@@ -170,7 +170,7 @@ func (c *computers) update(local *client.Client, env *ui.Env, msg tea.Msg) (tea.
 		if msg.switchTo != "" {
 			cmds = append(cmds, Switch(local, msg.switchTo))
 		} else {
-			cmds = append(cmds, notice(ui.LevelSuccess, msg.what+": done"))
+			cmds = append(cmds, ui.Notice(ui.LevelSuccess, msg.what+": done"))
 		}
 		if msg.what == "disconnect" && env.Session.Remote() {
 			cmds = append(cmds, Switch(local, ""))
@@ -215,7 +215,7 @@ func (c *computers) key(local *client.Client, env *ui.Env, msg tea.KeyPressMsg) 
 		switch r.kind {
 		case rowThis:
 			if !env.Session.Remote() {
-				return notice(ui.LevelInfo, "this session is on this computer already"), false
+				return ui.Notice(ui.LevelInfo, "this session is on this computer already"), false
 			}
 			return Switch(local, ""), true
 		case rowPeer:
@@ -230,7 +230,7 @@ func (c *computers) key(local *client.Client, env *ui.Env, msg tea.KeyPressMsg) 
 		}
 	case "c":
 		if r.kind != rowPeer {
-			return notice(ui.LevelInfo, "c connects to the computer under the cursor"), false
+			return ui.Notice(ui.LevelInfo, "c connects to the computer under the cursor"), false
 		}
 		if !r.peer.Paired {
 			c.askCode(r.peer)
@@ -240,24 +240,24 @@ func (c *computers) key(local *client.Client, env *ui.Env, msg tea.KeyPressMsg) 
 			map[string]string{"peer": r.peer.DNSName}, new(remote.Info), ""), false
 	case "p":
 		if r.kind != rowPeer {
-			return notice(ui.LevelInfo, "p pairs with the computer under the cursor"), false
+			return ui.Notice(ui.LevelInfo, "p pairs with the computer under the cursor"), false
 		}
 		c.askCode(r.peer)
 	case "d":
 		if c.conn() == nil {
-			return notice(ui.LevelInfo, "not connected to another computer"), false
+			return ui.Notice(ui.LevelInfo, "not connected to another computer"), false
 		}
 		return c.request(local, "disconnect", http.MethodPost, "/api/remote/disconnect", nil, nil, ""), false
 	case "s":
 		return c.toggleShare(local), false
 	case "n":
 		if c.ov == nil || !c.ov.Share.Enabled {
-			return notice(ui.LevelInfo, "turn sharing on first (s): a pairing code lets another device connect to this computer"), false
+			return ui.Notice(ui.LevelInfo, "turn sharing on first (s): a pairing code lets another device connect to this computer"), false
 		}
 		return c.request(local, "new pairing code", http.MethodPost, "/api/remote/share/code", nil, new(share.Code), ""), false
 	case "f":
 		if r.kind != rowMirror {
-			return notice(ui.LevelInfo, "f turns forwarding of the port under the cursor on or off"), false
+			return ui.Notice(ui.LevelInfo, "f turns forwarding of the port under the cursor on or off"), false
 		}
 		return c.forward(local, r.mirror), false
 	}
@@ -312,7 +312,7 @@ func (c *computers) forward(local *client.Client, m remote.Mirror) tea.Cmd {
 // exposes this daemon to the tailnet.
 func (c *computers) toggleShare(local *client.Client) tea.Cmd {
 	if c.ov == nil {
-		return notice(ui.LevelInfo, "still loading this computer's sharing")
+		return ui.Notice(ui.LevelInfo, "still loading this computer's sharing")
 	}
 	if c.ov.Share.Enabled {
 		return c.request(local, "sharing off", http.MethodPut, "/api/remote/share", map[string]bool{"enabled": false}, new(server.RemoteOverview), "")
@@ -601,8 +601,4 @@ func versionLabel(v string) string {
 		return "v" + v
 	}
 	return v
-}
-
-func notice(l ui.Level, text string) tea.Cmd {
-	return func() tea.Msg { return ui.NoticeMsg{Text: text, Level: l} }
 }

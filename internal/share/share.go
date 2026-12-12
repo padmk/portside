@@ -112,6 +112,12 @@ func (m *Manager) Set(enabled bool) {
 	m.mu.Unlock()
 }
 
+func (m *Manager) isClosed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed
+}
+
 func (m *Manager) wanted() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -177,11 +183,8 @@ func (m *Manager) Apply(ctx context.Context) Status {
 		return m.Status()
 	}
 	defer m.unlockApply()
-	m.mu.Lock()
-	closed := m.closed
-	m.mu.Unlock()
 	switch {
-	case closed:
+	case m.isClosed():
 	case m.wanted():
 		if err := m.enable(ctx); err != nil {
 			m.setStatus(Status{Enabled: true, Error: err.Error(), Problem: tailnet.Problem(err)})
@@ -274,19 +277,13 @@ func (m *Manager) enable(ctx context.Context) error {
 				return err
 			}
 		}
-		m.mu.Lock()
-		closed := m.closed
-		m.mu.Unlock()
-		if closed {
+		if m.isClosed() {
 			return errors.New("shutting down")
 		}
 		if err := tailnet.Serve(ctx, m.port, target); err != nil {
 			return fmt.Errorf("%w (Tailscale needs HTTPS certificates enabled for the tailnet; on Linux also, once, `sudo tailscale set --operator=$USER`)", err)
 		}
-		m.mu.Lock()
-		closed = m.closed
-		m.mu.Unlock()
-		if closed {
+		if m.isClosed() {
 			// Close gave up waiting while the entry was being added: take it
 			// back now rather than leave it behind.
 			if err := tailnet.Unserve(context.WithoutCancel(ctx), m.port, true); err != nil {

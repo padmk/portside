@@ -245,82 +245,37 @@ func IPv6Loopback() bool {
 // address ("127.0.0.1", "::1"), where lsof or ss can see it.
 func LoopbackListeners(ctx context.Context, port int) map[string]int {
 	res := map[string]int{}
-	add := func(addr string, pid int) {
-		host, p, err := net.SplitHostPort(addr)
-		if err != nil || p != strconv.Itoa(port) || pid <= 0 {
-			return
-		}
-		if host == "127.0.0.1" || host == "::1" {
-			if _, seen := res[host]; !seen {
-				res[host] = pid
+	for _, l := range onPort(ctx, port) {
+		for _, a := range l.Addresses {
+			host := strings.TrimSuffix(strings.TrimPrefix(a, "["), "]")
+			if _, seen := res[host]; !seen && l.PID > 0 && (host == "127.0.0.1" || host == "::1") {
+				res[host] = l.PID
 			}
-		}
-	}
-	out, err := run(ctx, "lsof", "-nP", "-w", "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-F", "pn")
-	if err != nil && len(out) == 0 {
-		out, _ = run(ctx, "ss", "-ltnpH", "sport", "=", ":"+strconv.Itoa(port))
-		for line := range strings.SplitSeq(string(out), "\n") {
-			f := strings.Fields(line)
-			if len(f) < 4 {
-				continue
-			}
-			if m := ssPidRe.FindStringSubmatch(line); m != nil {
-				pid, _ := strconv.Atoi(m[1])
-				add(f[3], pid)
-			}
-		}
-		return res
-	}
-	pid := 0
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if line == "" {
-			continue
-		}
-		switch line[0] {
-		case 'p':
-			pid, _ = strconv.Atoi(line[1:])
-		case 'n':
-			add(line[1:], pid)
 		}
 	}
 	return res
 }
 
-var ssPidRe = regexp.MustCompile(`pid=(\d+)`)
-
 // Owner returns the first listener on port, if lsof or ss can see it.
 func Owner(ctx context.Context, port int) (Listener, bool) {
-	out, err := run(ctx, "lsof", "-nP", "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-F", "pc")
-	if err != nil && len(out) == 0 {
-		for _, l := range listSS(ctx) {
-			if l.Port == port {
-				return l, true
-			}
-		}
+	ls := onPort(ctx, port)
+	if len(ls) == 0 || ls[0].PID == 0 {
 		return Listener{}, false
 	}
-	l := Listener{Port: port}
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if line == "" {
-			continue
-		}
-		switch line[0] {
-		case 'p':
-			if l.PID != 0 {
-				break
-			}
-			l.PID, _ = strconv.Atoi(line[1:])
-		case 'c':
-			if l.Command == "" {
-				l.Command = line[1:]
-			}
-		}
-	}
-	if l.PID == 0 {
-		return Listener{}, false
-	}
+	l := ls[0]
 	if c := Cwds(ctx, []int{l.PID}); c[l.PID] != "" {
 		l.Cwd = c[l.PID]
 	}
 	return l, true
+}
+
+// onPort is Sockets for one port, in the same order: by pid, which is also
+// the order lsof lists processes in (observed with lsof 4.91 on macOS).
+func onPort(ctx context.Context, port int) []Listener {
+	out, err := run(ctx, "lsof", "-nP", "-w", "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-F", "pcn")
+	ls := parseLsof(out)
+	if err != nil && len(out) == 0 {
+		ls = listSS(ctx)
+	}
+	return slices.DeleteFunc(ls, func(l Listener) bool { return l.Port != port })
 }

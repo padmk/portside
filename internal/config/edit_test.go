@@ -114,7 +114,7 @@ func TestAddServerRejected(t *testing.T) {
 
 func TestUpdateServerKeepsCommentAboveAndNeighbours(t *testing.T) {
 	path := newConfig(t, fixture)
-	err := UpdateServer(path, "web", Spec{Name: "web", Dir: "web", Cmd: "pnpm dev", Port: new(3100)})
+	err := UpdateServerIfUnchanged(path, "web", Spec{Name: "web", Dir: "web", Cmd: "pnpm dev", Port: new(3100)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestUpdateServerKeepsCommentAboveAndNeighbours(t *testing.T) {
 
 func TestUpdateServerNewComment(t *testing.T) {
 	path := newConfig(t, fixture)
-	if err := UpdateServer(path, "web", Spec{Name: "web", Cmd: "x", Comment: "fresh"}); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", Spec{Name: "web", Cmd: "x", Comment: "fresh"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	wantText(t, path, fixHead+"# fresh\n[servers.web]\n# inside comment\n# trailing\ncmd = \"x\"\n"+fixRest)
@@ -153,7 +153,7 @@ cmd = "db"
 	sp := SpecOf(sv)
 	sp.Name, sp.Cmd = "site", "echo changed"
 	sp.Env = map[string]string{"KEEP": "original", "CHANGE": "new", "ADD": "value"}
-	if err := UpdateServer(path, "web", sp); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	got := readConfig(t, path)
@@ -180,7 +180,7 @@ env.FOO = 'bar' # dotted environment
 `
 	path := newConfig(t, text)
 	sv, _ := mustLoad(t, path).Server("web")
-	if err := UpdateServer(path, "web", SpecOf(sv)); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", SpecOf(sv), ""); err != nil {
 		t.Fatal(err)
 	}
 	wantText(t, path, text)
@@ -191,7 +191,7 @@ func TestUpdateServerDottedEnvironment(t *testing.T) {
 	sv, _ := mustLoad(t, path).Server("web")
 	sp := SpecOf(sv)
 	sp.Env = map[string]string{"FOO": "new", "ADDED": "value"}
-	if err := UpdateServer(path, "web", sp); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	wantText(t, path, "[servers.web]\ncmd = 'web'\nenv.FOO = \"new\" # keep\nenv.ADDED = \"value\"\n")
@@ -276,7 +276,7 @@ func TestLoadAssignedPortsDottedServer(t *testing.T) {
 
 func TestUpdateServerLastTable(t *testing.T) {
 	path := newConfig(t, fixture)
-	if err := UpdateServer(path, "api", Spec{Name: "api", Cmd: "go run ./cmd"}); err != nil {
+	if err := UpdateServerIfUnchanged(path, "api", Spec{Name: "api", Cmd: "go run ./cmd"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	want := strings.Replace(fixture, "[servers.api]\ncmd = \"go run .\"\n", "[servers.api]\ncmd = \"go run ./cmd\"\n", 1)
@@ -305,7 +305,7 @@ depends_on = ["web-ui", "web"]
 cmd = "ui"
 `
 	path := newConfig(t, text)
-	if err := UpdateServer(path, "web", Spec{Name: "site", Cmd: "web"}); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", Spec{Name: "site", Cmd: "web"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	want := strings.Replace(text, "[servers.web]\n", "[servers.site]\n", 1)
@@ -333,7 +333,7 @@ func TestUpdateServerRejected(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			path := newConfig(t, fixture)
-			wantRejected(t, path, fixture, UpdateServer(path, c.name, c.spec))
+			wantRejected(t, path, fixture, UpdateServerIfUnchanged(path, c.name, c.spec, ""))
 		})
 	}
 }
@@ -564,7 +564,7 @@ func TestRemoveFirstServerLeavesNoLeadingBlankLine(t *testing.T) {
 
 func TestUpdateServerWithMultilineString(t *testing.T) {
 	path := newConfig(t, heredoc)
-	if err := UpdateServer(path, "web", Spec{Name: "web", Cmd: "x"}); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", Spec{Name: "web", Cmd: "x"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	wantText(t, path, "[servers.web]\ncmd = \"x\"\n\n[servers.api]\ncmd = \"go run .\"\n")
@@ -744,7 +744,7 @@ func TestProjectMappingEdits(t *testing.T) {
 	sv, _ := mustLoad(t, path).Server("web")
 	spec := SpecOf(sv)
 	spec.Projects = []string{"demo_db", "demo-api"}
-	if err := UpdateServer(path, "web", spec); err != nil {
+	if err := UpdateServerIfUnchanged(path, "web", spec, ""); err != nil {
 		t.Fatal(err)
 	}
 	sv, _ = mustLoad(t, path).Server("web")
@@ -754,7 +754,7 @@ func TestProjectMappingEdits(t *testing.T) {
 	before := readConfig(t, path)
 	for _, projects := range [][]string{{""}, {"UPPER"}, {"../other"}, {"same", "same"}} {
 		spec.Projects = projects
-		wantRejected(t, path, before, UpdateServer(path, "web", spec))
+		wantRejected(t, path, before, UpdateServerIfUnchanged(path, "web", spec, ""))
 	}
 	if !strings.Contains(before, "# web comment") || !strings.Contains(before, fixRest) {
 		t.Fatal("mapping edit lost neighboring comments")
@@ -810,13 +810,13 @@ func TestSetKeyMatchesKeyCase(t *testing.T) {
 // edit round trip of a task with no restart key writes nothing.
 func TestUpdateTaskRestart(t *testing.T) {
 	path := newConfig(t, "[servers.migrate]\ncmd = \"x\"\noneshot = true\nport = 0\n")
-	if err := UpdateServer(path, "migrate", Spec{Name: "migrate", Cmd: "x", Oneshot: true, Port: new(0), Restart: RestartNo}); err != nil {
+	if err := UpdateServerIfUnchanged(path, "migrate", Spec{Name: "migrate", Cmd: "x", Oneshot: true, Port: new(0), Restart: RestartNo}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := readConfig(t, path); strings.Contains(got, "restart") {
 		t.Errorf("unchanged task gained a restart key:\n%s", got)
 	}
-	if err := UpdateServer(path, "migrate", Spec{Name: "migrate", Cmd: "x", Oneshot: true, Port: new(0), Restart: RestartOnFailure}); err != nil {
+	if err := UpdateServerIfUnchanged(path, "migrate", Spec{Name: "migrate", Cmd: "x", Oneshot: true, Port: new(0), Restart: RestartOnFailure}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := readConfig(t, path); !strings.Contains(got, `restart = "on-failure"`) {

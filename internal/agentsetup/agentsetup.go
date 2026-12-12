@@ -74,11 +74,6 @@ type agent struct {
 	key  string // item ID prefix; the agent of agentskill.Target
 	name string
 	cli  string
-	// dir is its configuration directory; it exists once the agent ran.
-	dir func(agentskill.Dirs) string
-	// envKey is the variable that moves dir; def is dir's default.
-	envKey string
-	def    func(agentskill.Dirs) string
 	// registered reports whether the MCP server is configured for it.
 	registered func(agentskill.Dirs) bool
 	// add are the arguments that register the MCP server as exe mcp with
@@ -89,9 +84,6 @@ type agent struct {
 
 var agents = []agent{
 	{key: "claude", name: "Claude Code", cli: "claude",
-		dir:    func(d agentskill.Dirs) string { return d.Claude },
-		envKey: "CLAUDE_CONFIG_DIR",
-		def:    func(d agentskill.Dirs) string { return filepath.Join(d.Home, ".claude") },
 		registered: func(d agentskill.Dirs) bool {
 			// The file is in the home directory, or in CLAUDE_CONFIG_DIR
 			// when that is set.
@@ -105,9 +97,6 @@ var agents = []agent{
 		},
 		remove: []string{"mcp", "remove", "--scope", "user", app.ID}},
 	{key: "codex", name: "Codex", cli: "codex",
-		dir:    func(d agentskill.Dirs) string { return d.Codex },
-		envKey: "CODEX_HOME",
-		def:    func(d agentskill.Dirs) string { return filepath.Join(d.Home, ".codex") },
 		registered: func(d agentskill.Dirs) bool {
 			var cfg struct {
 				MCPServers map[string]toml.Primitive `toml:"mcp_servers"`
@@ -187,11 +176,10 @@ func Applicable(items []Item) bool {
 
 func mcpItem(a agent, dirs agentskill.Dirs, exe string, flags []string, t *tools) Item {
 	cli, env := t.find(a.cli)
-	_, dirErr := os.Stat(a.dir(dirs))
 	it := Item{
 		ID:         a.key + "-mcp",
 		Label:      a.name + " MCP server",
-		Applicable: dirErr == nil || cli != "",
+		Applicable: a.installed(dirs) || cli != "",
 		Command:    shellJoin(append([]string{a.cli}, a.add(exe, flags)...)),
 	}
 	switch {
@@ -232,20 +220,26 @@ func mcpItem(a agent, dirs agentskill.Dirs, exe string, flags []string, t *tools
 // is not the default, since it may come only from the login shell's startup
 // files, which a CLI found on this process's PATH does not see.
 func agentEnv(a agent, dirs agentskill.Dirs, env []string) []string {
-	v := a.dir(dirs)
-	if v == a.def(dirs) {
+	if !dirs.Moved(a.key) {
 		return env
 	}
 	if env == nil {
 		env = os.Environ()
 	}
+	key := agentskill.DirEnv[a.key]
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, a.envKey+"=") {
+		if !strings.HasPrefix(kv, key+"=") {
 			out = append(out, kv)
 		}
 	}
-	return append(out, a.envKey+"="+v)
+	return append(out, key+"="+dirs.Of(a.key))
+}
+
+// installed reports whether a's directory exists, as it does once the agent ran.
+func (a agent) installed(dirs agentskill.Dirs) bool {
+	_, err := os.Stat(dirs.Of(a.key))
+	return err == nil
 }
 
 func skillItems(dirs agentskill.Dirs, self, content string) []Item {
@@ -253,14 +247,10 @@ func skillItems(dirs agentskill.Dirs, self, content string) []Item {
 	for _, t := range agentskill.AgentTargets() {
 		targets[t.Agent] = t.Path
 	}
-	installed := func(a agent) bool {
-		_, err := os.Stat(a.dir(dirs))
-		return err == nil
-	}
 	var items []Item
 	for i, a := range agents {
 		path, ok := targets[a.key]
-		if !ok && installed(a) {
+		if !ok && a.installed(dirs) {
 			// Its skills directory is an earlier agent's, so that item covers it.
 			continue
 		}
@@ -268,7 +258,7 @@ func skillItems(dirs agentskill.Dirs, self, content string) []Item {
 		label.WriteString("Skill for ")
 		label.WriteString(a.name)
 		for _, b := range agents[i+1:] {
-			if _, own := targets[b.key]; ok && !own && installed(b) {
+			if _, own := targets[b.key]; ok && !own && b.installed(dirs) {
 				label.WriteString(" and ")
 				label.WriteString(b.name)
 			}

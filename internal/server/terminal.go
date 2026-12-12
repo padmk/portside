@@ -41,7 +41,8 @@ func (s *Server) clearLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-type termMsg struct {
+// TermMsg is a client message of a terminal WebSocket, sent as JSON text.
+type TermMsg struct {
 	T    string `json:"t"` // "i" input, "r" resize
 	D    string `json:"d,omitempty"`
 	Cols uint16 `json:"c,omitempty"`
@@ -58,7 +59,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	readOnly := r.URL.Query().Get("readonly") == "1"
-	streamBuffer(w, r, lb, func(m termMsg) {
+	streamBuffer(w, r, lb, func(m TermMsg) {
 		switch m.T {
 		case "i":
 			if !readOnly {
@@ -72,16 +73,14 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 
 // streamBuffer sends a log buffer over a WebSocket: the scrollback, then
 // live output, coalescing bursts. Text messages from the client go to input.
-func streamBuffer(w http.ResponseWriter, r *http.Request, lb *supervisor.LogBuffer, input func(termMsg)) {
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-	if err != nil {
+func streamBuffer(w http.ResponseWriter, r *http.Request, lb *supervisor.LogBuffer, input func(TermMsg)) {
+	c, ok := acceptTerminal(w, r)
+	if !ok {
 		return
 	}
 	defer c.CloseNow()
-	c.SetReadLimit(1 << 16)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-
 	backlog, ch := lb.Subscribe()
 	defer lb.Unsubscribe(ch)
 	// With always=1 the scrollback is sent even when empty, so a client can
@@ -107,25 +106,46 @@ func streamBuffer(w http.ResponseWriter, r *http.Request, lb *supervisor.LogBuff
 					break drain
 				}
 			}
-			wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
-			err := c.Write(wctx, websocket.MessageBinary, buf)
-			wcancel()
-			if err != nil {
+			if writeOutput(ctx, c, buf) != nil {
 				return
 			}
 		}
 	}
 }
 
-// readTermMsgs decodes client messages until the socket closes, then cancels.
-func readTermMsgs(ctx context.Context, cancel context.CancelFunc, c *websocket.Conn, input func(termMsg)) {
+// acceptTerminal accepts the WebSocket of a terminal stream.
+func acceptTerminal(w http.ResponseWriter, r *http.Request) (*websocket.Conn, bool) {
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return nil, false
+	}
+	c.SetReadLimit(1 << 16)
+	return c, true
+}
+
+// writeMessage writes one message to a terminal stream, giving up after
+// ten seconds.
+func writeMessage(ctx context.Context, c *websocket.Conn, typ websocket.MessageType, b []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return c.Write(ctx, typ, b)
+}
+
+// writeOutput writes terminal output as a binary message.
+func writeOutput(ctx context.Context, c *websocket.Conn, b []byte) error {
+	return writeMessage(ctx, c, websocket.MessageBinary, b)
+}
+
+// readTermMsgs decodes client messages into input (nil drops them) until
+// the socket closes, then cancels.
+func readTermMsgs(ctx context.Context, cancel context.CancelFunc, c *websocket.Conn, input func(TermMsg)) {
 	defer cancel()
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
 			return
 		}
-		var m termMsg
+		var m TermMsg
 		if json.Unmarshal(data, &m) == nil && input != nil {
 			input(m)
 		}

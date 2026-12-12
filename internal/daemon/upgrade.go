@@ -157,7 +157,7 @@ func inheritListeners(fds []int) ([]net.Listener, int) {
 		out = append(out, ln)
 	}
 	if !ok {
-		closeListeners(out)
+		closeAll(out)
 		return nil, 0
 	}
 	return out, port
@@ -177,7 +177,7 @@ func takeOverListeners(ho *handoff, cfg *config.Config) (lns []net.Listener, inh
 	if port != cfg.Port && !cfg.PortAuto {
 		moved, err := listen(cfg.Port)
 		if err == nil {
-			closeListeners(lns)
+			closeAll(lns)
 			log.Printf("handoff: moved from port %d to %d", port, cfg.Port)
 			return moved, false, nil
 		}
@@ -282,12 +282,12 @@ func listenerFiles(lns []net.Listener) ([]*os.File, error) {
 	for _, ln := range lns {
 		tl, ok := ln.(*net.TCPListener)
 		if !ok {
-			closeFiles(files)
+			closeAll(files)
 			return nil, errors.New("not a TCP listener")
 		}
 		f, err := tl.File()
 		if err != nil {
-			closeFiles(files)
+			closeAll(files)
 			return nil, err
 		}
 		files = append(files, f)
@@ -307,12 +307,6 @@ func keepOnExec(files []*os.File, keep bool) ([]int, error) {
 		fds = append(fds, fd)
 	}
 	return fds, nil
-}
-
-func closeFiles(fs []*os.File) {
-	for _, f := range fs {
-		f.Close()
-	}
 }
 
 // upgradeRequest asks the main loop to exec a checked binary; result

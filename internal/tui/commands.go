@@ -215,7 +215,7 @@ func (m *model) checkName(a keymap.Action, arg string) error {
 	}[a.Arg]
 	msg := fmt.Sprintf(what, arg)
 	if a.Arg == keymap.ArgGroup && m.hasServer(arg) {
-		v, _ := m.server(arg)
+		v, _ := m.env.Server(arg)
 		if v.Group != "" {
 			return fmt.Errorf("%s; %s is a server in group %s", msg, arg, v.Group)
 		}
@@ -320,6 +320,11 @@ func (m *model) setTheme(arg string) tea.Cmd {
 	if err != nil {
 		return m.fail(err.Error())
 	}
+	return m.applyTheme(f, variant)
+}
+
+// applyTheme switches to a theme family and variant and saves them.
+func (m *model) applyTheme(f theme.Family, variant string) tea.Cmd {
 	m.family, m.variant = f, variant
 	m.restyle()
 	m.prefs.Theme, m.prefs.Variant = f.ID, variant
@@ -333,22 +338,15 @@ func (m *model) setIcons(arg string) tea.Cmd {
 	if !ok {
 		return m.fail("unknown icons " + arg + "; use unicode, nerd or ascii")
 	}
+	return m.applyIcons(g)
+}
+
+// applyIcons switches to a glyph set and saves it.
+func (m *model) applyIcons(g theme.Glyphs) tea.Cmd {
 	m.env.Glyphs = g
 	m.prefs.Icons = g.ID
 	flash := m.flash(ui.NoticeMsg{Text: "icons " + g.ID, Level: ui.LevelInfo}, noticeTime)
 	return tea.Batch(flash, m.savePrefs())
-}
-
-// server finds a server by name in the latest snapshot.
-func (m *model) server(name string) (supervisor.View, bool) {
-	if m.env.State != nil {
-		for _, v := range m.env.State.Servers {
-			if v.Name == name {
-				return v, true
-			}
-		}
-	}
-	return supervisor.View{}, false
 }
 
 // commandTarget is what a command acts on: the server or group its
@@ -367,7 +365,7 @@ func (m *model) commandTarget(a keymap.Action, name string) ui.Selection {
 }
 
 func (m *model) hasServer(name string) bool {
-	_, ok := m.server(name)
+	_, ok := m.env.Server(name)
 	return ok
 }
 

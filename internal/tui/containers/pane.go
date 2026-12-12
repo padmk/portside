@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -17,12 +16,6 @@ import (
 	"github.com/padmk/portside/internal/viewfmt"
 )
 
-const (
-	margin      = 2
-	wheelRows   = 3
-	doubleClick = 400 * time.Millisecond
-)
-
 // Pane is the containers list in the left column: a header per Compose
 // project, then its containers, and the containers outside any project
 // last. Its cursor is its own; the root model makes the container under
@@ -30,15 +23,11 @@ const (
 type Pane struct {
 	cur       ui.Selection
 	collapsed map[string]bool
-	offset    int
-	listH     int
-
-	lastClick    time.Time
-	lastClickRow int
+	list      ui.List
 }
 
 // New returns an empty containers list.
-func New() *Pane { return &Pane{collapsed: map[string]bool{}, listH: 10, lastClickRow: -1} }
+func New() *Pane { return &Pane{collapsed: map[string]bool{}, list: ui.NewList()} }
 
 func (p *Pane) Scope() keymap.Scope { return keymap.ScopeContainers }
 
@@ -173,9 +162,9 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 	case tea.MouseWheelMsg:
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			return p.scroll(env, -wheelRows)
+			return p.scroll(env, -ui.WheelRows)
 		case tea.MouseWheelDown:
-			return p.scroll(env, wheelRows)
+			return p.scroll(env, ui.WheelRows)
 		}
 	}
 	return nil
@@ -183,8 +172,8 @@ func (p *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 
 func (p *Pane) click(env *ui.Env, m tea.Mouse) tea.Cmd {
 	rows := p.rows(env)
-	i := p.offset + m.Y - 1
-	if m.Y < 1 || m.Y > p.listH || i >= len(rows) {
+	i, ok := p.list.At(m.Y, len(rows))
+	if !ok {
 		return nil
 	}
 	if m.Button == tea.MouseRight {
@@ -193,17 +182,14 @@ func (p *Pane) click(env *ui.Env, m tea.Mouse) tea.Cmd {
 	if m.Button != tea.MouseLeft {
 		return nil
 	}
-	now := env.Now()
-	double := i == p.lastClickRow && now.Sub(p.lastClick) <= doubleClick
-	p.lastClick, p.lastClickRow = now, i
+	double := p.list.Click(env.Now(), i)
 	cmd := p.moveTo(env, rows, i)
 	if rows[i].header {
 		p.collapsed[rows[i].project.Name] = !p.collapsed[rows[i].project.Name]
-		p.lastClickRow = -1
+		p.list.ForgetClick()
 		return cmd
 	}
 	if double {
-		p.lastClickRow = -1
 		return tea.Batch(cmd, func() tea.Msg { return ui.FocusDetailMsg{} })
 	}
 	return cmd
@@ -211,14 +197,8 @@ func (p *Pane) click(env *ui.Env, m tea.Mouse) tea.Cmd {
 
 func (p *Pane) scroll(env *ui.Env, n int) tea.Cmd {
 	rows := p.rows(env)
-	p.offset = max(0, min(p.offset+n, len(rows)-p.listH))
-	cur := p.index(rows)
-	lo, hi := p.offset, p.offset+p.listH-1
-	switch {
-	case cur < lo:
-		return p.moveTo(env, rows, lo)
-	case cur > hi:
-		return p.moveTo(env, rows, hi)
+	if i, move := p.list.Scroll(n, p.index(rows), len(rows)); move {
+		return p.moveTo(env, rows, i)
 	}
 	return nil
 }
@@ -229,19 +209,10 @@ func (p *Pane) scroll(env *ui.Env, n int) tea.Cmd {
 func (p *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 	rows := p.rows(env)
 	cur := p.index(rows)
+	if i, ok := p.list.Step(a.ID, cur, len(rows)); ok {
+		return p.moveTo(env, rows, i)
+	}
 	switch a.ID {
-	case "down":
-		return p.moveTo(env, rows, cur+1)
-	case "up":
-		return p.moveTo(env, rows, cur-1)
-	case "next-page":
-		return p.moveTo(env, rows, cur+max(1, p.listH-margin))
-	case "prev-page":
-		return p.moveTo(env, rows, cur-max(1, p.listH-margin))
-	case "top":
-		return p.moveTo(env, rows, 0)
-	case "bottom":
-		return p.moveTo(env, rows, len(rows)-1)
 	case "open-detail":
 		if len(rows) == 0 {
 			return nil
@@ -253,27 +224,16 @@ func (p *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 		return func() tea.Msg { return ui.FocusDetailMsg{} }
 	}
 	if len(rows) == 0 {
-		return func() tea.Msg { return ui.NoticeMsg{Text: a.ID + ": no container here", Level: ui.LevelWarn} }
+		return ui.Notice(ui.LevelWarn, a.ID+": no container here")
 	}
 	act := ui.ActMsg{ID: a.ID, Item: rows[cur].item()}
 	return func() tea.Msg { return act }
 }
 
-func (p *Pane) keepVisible(cur, n int) {
-	m := min(margin, max(0, (p.listH-1)/2))
-	if cur < p.offset+m {
-		p.offset = cur - m
-	}
-	if cur > p.offset+p.listH-1-m {
-		p.offset = cur - p.listH + 1 + m
-	}
-	p.offset = max(0, min(p.offset, n-p.listH))
-}
-
 func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 	s := env.Styles
 	inner := max(0, w-4)
-	p.listH = max(1, h-2)
+	p.list.Height = max(1, h-2)
 	title, count := p.Title(env)
 	position := ""
 	var lines []string
@@ -288,9 +248,9 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 		lines = []string{s.Muted.Render("No containers")}
 	default:
 		cur := p.index(rows)
-		p.keepVisible(cur, len(rows))
+		p.list.Follow(cur, len(rows))
 		sel := s.OnSelected()
-		for i := p.offset; i < len(rows) && i < p.offset+p.listH; i++ {
+		for i := p.list.Offset; i < len(rows) && i < p.list.Offset+p.list.Height; i++ {
 			if i == cur {
 				fill[len(lines)] = s.Selected
 				lines = append(lines, sel.Accent.Render(env.Glyphs.Cursor)+renderRow(env, sel, rows[i], inner-1))
@@ -298,9 +258,7 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 			}
 			lines = append(lines, " "+renderRow(env, s, rows[i], inner-1))
 		}
-		if len(rows) > p.listH {
-			position = fmt.Sprintf("%d/%d", cur+1, len(rows))
-		}
+		position = p.list.Position(cur, len(rows))
 	}
 	// The header keeps the count; the position goes to the bottom border,
 	// as in the servers list.
@@ -313,77 +271,47 @@ func (p *Pane) View(env *ui.Env, w, h int, focused bool) string {
 func EngineLines(env *ui.Env, w int) []string {
 	s := env.Styles
 	d := env.State.Docker
-	wrap := func(text string, style lipgloss.Style) []string {
-		var out []string
-		for part := range strings.SplitSeq(ansi.Wordwrap(text, max(1, w), ""), "\n") {
-			out = append(out, style.Render(part))
-		}
-		return out
-	}
 	switch {
 	case d.Status == docker.Connecting:
-		return wrap("Connecting to Docker"+env.Glyphs.Ellipsis, s.Muted)
+		return wrapped("Connecting to Docker"+env.Glyphs.Ellipsis, s.Muted, w)
 	case d.Starting:
-		return wrap("Starting Docker"+env.Glyphs.Ellipsis, s.Starting)
+		return wrapped("Starting Docker"+env.Glyphs.Ellipsis, s.Starting, w)
 	}
-	out := wrap("Docker is not running.", s.Warn)
+	out := wrapped("Docker is not running.", s.Warn, w)
 	engine := d.Engine
 	if engine == "" {
 		engine = "Docker"
 	}
-	out = append(out, wrap("Containers show up here once the engine ("+engine+") answers. :start-docker starts it.", s.Muted)...)
+	out = append(out, wrapped("Containers show up here once the engine ("+engine+") answers. :start-docker starts it.", s.Muted, w)...)
 	if d.Error != "" && d.Error != "Docker is not running" {
-		out = append(out, wrap(d.Error, s.Error)...)
+		out = append(out, wrapped(d.Error, s.Error, w)...)
 	}
 	return out
 }
 
-// seg is a styled piece of a row.
-type seg struct {
-	text  string
-	style lipgloss.Style
-}
-
-func width(segs []seg) int {
-	n := 0
-	for _, s := range segs {
-		n += ansi.StringWidth(s.text)
+// wrapped is text word-wrapped to w cells, each row in style.
+func wrapped(text string, style lipgloss.Style, w int) []string {
+	var out []string
+	for part := range strings.SplitSeq(ansi.Wordwrap(text, max(1, w), ""), "\n") {
+		out = append(out, style.Render(part))
 	}
-	return n
-}
-
-// paint joins segs cut to w cells.
-func paint(env *ui.Env, segs []seg, w int) string {
-	var b strings.Builder
-	used := 0
-	for _, s := range segs {
-		if s.text == "" || used >= w {
-			continue
-		}
-		t := s.text
-		if used+ansi.StringWidth(t) > w {
-			t = ansi.Truncate(t, w-used, env.Glyphs.Ellipsis)
-		}
-		used += ansi.StringWidth(t)
-		b.WriteString(s.style.Render(t))
-	}
-	return b.String()
+	return out
 }
 
 // line joins left and right segments in w cells, right at the right end
 // when both fit, else left alone.
-func line(env *ui.Env, s theme.Styles, left, right []seg, w int) string {
+func line(env *ui.Env, s theme.Styles, left, right []ui.Seg, w int) string {
 	// Names come from the engine: made safe before they are measured.
-	for _, segs := range [][]seg{left, right} {
+	for _, segs := range [][]ui.Seg{left, right} {
 		for i := range segs {
-			segs[i].text = viewfmt.PlainText(segs[i].text)
+			segs[i].Text = viewfmt.PlainText(segs[i].Text)
 		}
 	}
-	lw, rw := width(left), width(right)
+	lw, rw := ui.SegsWidth(left), ui.SegsWidth(right)
 	if rw == 0 || lw+1+rw > w {
-		return paint(env, left, w)
+		return ui.Paint(env, left, w)
 	}
-	return paint(env, append(append(left, seg{strings.Repeat(" ", w-lw-rw), s.Surface}), right...), w)
+	return ui.Paint(env, append(append(left, ui.Seg{Text: strings.Repeat(" ", w-lw-rw), Style: s.Surface}), right...), w)
 }
 
 func renderRow(env *ui.Env, s theme.Styles, r row, w int) string {
@@ -405,11 +333,11 @@ func renderHeader(env *ui.Env, s theme.Styles, r row, w int) string {
 	if name == "" {
 		name, style = "other containers", s.Muted
 	}
-	left := []seg{{arrow, s.Muted}, {" ", s.Surface}, {name, style}}
+	left := []ui.Seg{{Text: arrow, Style: s.Muted}, {Text: " ", Style: s.Surface}, {Text: name, Style: style}}
 	if r.project.Server != "" && r.project.Name != "" {
-		left = append(left, seg{" ", s.Surface}, seg{"[" + r.project.Server + "]", s.Accent})
+		left = append(left, ui.Seg{Text: " ", Style: s.Surface}, ui.Seg{Text: "[" + r.project.Server + "]", Style: s.Accent})
 	}
-	var right []seg
+	var right []ui.Seg
 	pending := env.Pending[ui.ProjectItem(r.project.Name)]
 	if pending == "" {
 		for _, c := range r.project.Containers {
@@ -419,9 +347,9 @@ func renderHeader(env *ui.Env, s theme.Styles, r row, w int) string {
 		}
 	}
 	if pending != "" {
-		right = append(right, seg{g.Spinner[env.Frame%len(g.Spinner)] + " " + pending, s.Starting}, seg{" ", s.Surface})
+		right = append(right, ui.Seg{Text: g.Spinner[env.Frame%len(g.Spinner)] + " " + pending, Style: s.Starting}, ui.Seg{Text: " ", Style: s.Surface})
 	}
-	right = append(right, seg{RunningCount(r.project), s.Muted})
+	right = append(right, ui.Seg{Text: RunningCount(r.project), Style: s.Muted})
 	return line(env, s, left, right, w)
 }
 
@@ -437,34 +365,34 @@ func renderContainer(env *ui.Env, s theme.Styles, r row, w int) string {
 	if env.Pending[Item(c)] != "" || (c.Job != nil && c.Job.Running) {
 		glyph, style, wordStyle = g.Spinner[env.Frame%len(g.Spinner)], s.State("starting"), s.Starting
 	}
-	var left []seg
+	var left []ui.Seg
 	if r.indent {
-		left = append(left, seg{"  ", s.Surface})
+		left = append(left, ui.Seg{Text: "  ", Style: s.Surface})
 	}
 	name := c.Name
 	if r.indent && r.project.Name != "" {
 		name = ShortName(c)
 	}
-	left = append(left, seg{glyph, style.Bold(true)}, seg{" ", s.Surface}, seg{name, s.Text})
+	left = append(left, ui.Seg{Text: glyph, Style: style.Bold(true)}, ui.Seg{Text: " ", Style: s.Surface}, ui.Seg{Text: name, Style: s.Text})
 	if st.Label != "running" {
 		word := st.Label
 		if c.Failed && c.ExitCode != nil {
 			word += " (" + strconv.Itoa(*c.ExitCode) + ")"
 		}
-		left = append(left, seg{" ", s.Surface}, seg{word, wordStyle})
+		left = append(left, ui.Seg{Text: " ", Style: s.Surface}, ui.Seg{Text: word, Style: wordStyle})
 	}
 	if c.OOMKilled {
-		left = append(left, seg{" ", s.Surface}, seg{"OOM", s.Error})
+		left = append(left, ui.Seg{Text: " ", Style: s.Surface}, ui.Seg{Text: "OOM", Style: s.Error})
 	}
-	var right []seg
+	var right []ui.Seg
 	if ports := portList(c); ports != "" {
-		right = append(right, seg{ports, s.Port})
+		right = append(right, ui.Seg{Text: ports, Style: s.Port})
 	}
 	if c.Server != "" && (r.project.Name == "" || c.Server != r.project.Server) {
 		if len(right) > 0 {
-			right = append(right, seg{" ", s.Surface})
+			right = append(right, ui.Seg{Text: " ", Style: s.Surface})
 		}
-		right = append(right, seg{"[" + c.Server + "]", s.Accent})
+		right = append(right, ui.Seg{Text: "[" + c.Server + "]", Style: s.Accent})
 	}
 	return line(env, s, left, right, w)
 }

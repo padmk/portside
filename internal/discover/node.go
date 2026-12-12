@@ -112,6 +112,7 @@ const (
 
 type nodeCLI struct {
 	kind, flags string
+	label       string // CommandKind's name when it is not kind
 	listen      listen
 	readsPort   bool     // with listenFlags: it also reads $PORT
 	entries     []string // conventional entry files for listenSource
@@ -146,17 +147,17 @@ func nodeServer(words []string, pkg pkgJSON) nodeCLI {
 		return flags("astro", hostPort)
 	case prog == "nuxt" && (bare || sub == "dev" && nuxt2(pkg)):
 		// Nuxt 2, whose bare nuxt starts the dev server.
-		return flags("nuxt", "--hostname 127.0.0.1 --port {PORT}")
+		return nodeCLI{kind: "nuxt", label: "nuxt2", flags: "--hostname 127.0.0.1 --port {PORT}", listen: listenFlags}
 	case (prog == "nuxt" || prog == "nuxi") && sub == "dev":
 		return flags("nuxt", hostPort)
 	case prog == "remix" && sub == "vite:dev":
 		return flags("remix", viteFlags)
 	case prog == "remix" && sub == "dev", prog == "remix-serve":
-		return nodeCLI{kind: "remix", listen: listenEnv}
+		return nodeCLI{kind: "remix", label: "remix-serve", listen: listenEnv}
 	case prog == "react-router" && sub == "dev":
 		return flags("react-router", viteFlags)
 	case prog == "react-router-serve":
-		return nodeCLI{kind: "react-router", listen: listenEnv}
+		return nodeCLI{kind: "react-router", label: "remix-serve", listen: listenEnv}
 	case prog == "ng" && (sub == "serve" || sub == "s"):
 		return flags("angular", hostPort)
 	case prog == "gatsby" && sub == "develop":

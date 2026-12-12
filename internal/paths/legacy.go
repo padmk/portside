@@ -116,8 +116,11 @@ var legacyMarkers = map[string][]string{
 
 // legacyConfigEntry reports whether name is a file the product keeps in its
 // config directory: the config, the lock its edits take and leftovers of an
-// interrupted edit.
+// interrupted edit, by WriteFile or by the ".tmp-" names earlier versions used.
 func legacyConfigEntry(name string) bool {
+	if target, ok := tempTarget(name); ok {
+		name = target
+	}
 	return name == app.ID+".toml" || name == ConfigLockName(app.ID+".toml") || strings.HasPrefix(name, ".tmp-") || name == ".DS_Store"
 }
 

@@ -316,3 +316,74 @@ func TestNetworkPortsSilencedByOwnerLAN(t *testing.T) {
 		}
 	}
 }
+
+// A container route asked for a container the monitor has not listed yet
+// (the engine connected, its first listing still under way) waits for it
+// instead of answering that there is no such container; one the engine
+// does not have is still 404, and a monitor that cannot tell answers so.
+func TestContainerRouteWaitsForFirstListing(t *testing.T) {
+	release := make(chan struct{})
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			_, _ = io.WriteString(w, `{"Version":"test"}`)
+		case "/events":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(200)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case "/containers/json":
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, `[{"Id":"abc"}]`)
+		case "/containers/abc/json", "/containers/demo/json":
+			_, _ = io.WriteString(w, `{"Id":"abc","Name":"/demo","State":{"Status":"exited"},"Config":{}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"No such container"}`)
+		}
+	}))
+	defer engine.Close()
+	// Not t.Context(): the monitor's stream must end before the deferred
+	// engine.Close, which waits for its connection.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := docker.NewMonitor(containerTestHost{endpoint: "tcp://" + engine.Listener.Addr().String()}, time.Second, func() string { return "" })
+	go m.Run(ctx)
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		if _, err := m.Client(); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("monitor did not connect")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s := &Server{opt: Options{Docker: m}}
+	get := func(ref string) (int, string) {
+		r := httptest.NewRequest(http.MethodGet, "/api/containers/"+ref, nil)
+		r.SetPathValue("ref", ref)
+		w := httptest.NewRecorder()
+		s.containerDetails(w, r)
+		return w.Code, w.Body.String()
+	}
+
+	if code, body := get("nosuch"); code != http.StatusNotFound {
+		t.Errorf("unknown container: %d %s", code, body)
+	}
+	if _, ok := m.Find("demo"); ok {
+		t.Fatal("the monitor listed containers before the engine answered")
+	}
+	time.AfterFunc(200*time.Millisecond, func() { close(release) })
+	if code, body := get("demo"); code != http.StatusOK || !strings.Contains(body, `"name":"demo"`) {
+		t.Errorf("container not listed yet: %d %s", code, body)
+	}
+
+	idle := &Server{opt: Options{Docker: docker.NewMonitor(containerTestHost{}, time.Second, func() string { return "" })}}
+	if _, found, err := idle.findContainer(context.Background(), "demo", 50*time.Millisecond); found || err == nil {
+		t.Errorf("a monitor still connecting: found %v, err %v; want an error", found, err)
+	}
+}

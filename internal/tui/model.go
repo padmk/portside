@@ -617,7 +617,7 @@ func (m *model) globals() map[string]func() tea.Cmd {
 		"focus-left":       none(func() { m.focusPane(m.leftActive) }),
 		"focus-servers":    func() tea.Cmd { return m.focusScope(keymap.ScopeServers) },
 		"focus-containers": func() tea.Cmd { return m.focusScope(keymap.ScopeContainers) },
-		"focus-ports":      m.focusPorts,
+		"focus-ports":      m.openPorts,
 		"focus-right":      none(func() { m.focusPane(len(m.left)) }),
 		"focus-main":       none(func() { m.focusPane(len(m.left)) }),
 		"screen-next":      func() tea.Cmd { return m.setScreen((m.screenMode + 1) % screenModes) },
@@ -700,11 +700,7 @@ func (m *model) cycleTheme() tea.Cmd {
 			next = families[(i+1)%len(families)]
 		}
 	}
-	m.family = next
-	m.restyle()
-	m.prefs.Theme, m.prefs.Variant = next.ID, m.variant
-	flash := m.flash(ui.NoticeMsg{Text: "theme " + next.Label, Level: ui.LevelInfo}, noticeTime)
-	return tea.Batch(flash, m.savePrefs())
+	return m.applyTheme(next, m.variant)
 }
 
 // cycleIcons switches to the next glyph set and saves it.
@@ -716,10 +712,7 @@ func (m *model) cycleIcons() tea.Cmd {
 			next = sets[(i+1)%len(sets)]
 		}
 	}
-	m.env.Glyphs = next
-	m.prefs.Icons = next.ID
-	flash := m.flash(ui.NoticeMsg{Text: "icons " + next.ID, Level: ui.LevelInfo}, noticeTime)
-	return tea.Batch(flash, m.savePrefs())
+	return m.applyIcons(next)
 }
 
 // savePrefs writes the preferences; a failure becomes an error notice.

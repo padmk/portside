@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -422,11 +423,9 @@ func (m *Manager) Forwarded(port int) (string, bool) {
 // computer instead of the same number, or to the same number again when
 // local is 0 or port. The choice is kept for that computer.
 func (m *Manager) SetLocalPort(port, local int) (Info, error) {
-	m.editMu.Lock()
-	defer m.editMu.Unlock()
-	c := m.current()
-	if c == nil {
-		return Info{}, &Error{Status: http.StatusConflict, Msg: "not connected to another computer"}
+	c, err := m.connected()
+	if err != nil {
+		return Info{}, err
 	}
 	if local == 0 {
 		local = port
@@ -437,54 +436,49 @@ func (m *Manager) SetLocalPort(port, local int) (Info, error) {
 	if !m.forwardable(local) {
 		return Info{}, &Error{Status: http.StatusConflict, Msg: fmt.Sprintf("port %d is kept for %s", local, app.Name)}
 	}
-	var conflict error
-	prev, had := 0, false
-	setLocal := func(had bool, local int) {
-		if had {
+	return m.editPreference(c, func() error {
+		for p := range c.want {
+			if p != port && c.localFor(p) == local {
+				return &Error{Status: http.StatusConflict, Msg: fmt.Sprintf("port %d already forwards port %d of %s", local, p, c.node.Name)}
+			}
+		}
+		if err := m.store.setLocal(c.node.DNSName, port, local); err != nil {
+			return err
+		}
+		if local != port {
 			c.locals[port] = local
 		} else {
 			delete(c.locals, port)
 		}
-		c.reconcileLocked()
-	}
-	c.update(func() {
-		for p := range c.want {
-			if p != port && c.localFor(p) == local {
-				conflict = &Error{Status: http.StatusConflict, Msg: fmt.Sprintf("port %d already forwards port %d of %s", local, p, c.node.Name)}
-				return
-			}
-		}
-		prev, had = c.locals[port]
-		setLocal(local != port, local)
+		return nil
 	})
-	if conflict != nil {
-		return Info{}, conflict
-	}
-	return m.savePreference(c,
-		func() error { return m.store.setLocal(c.node.DNSName, port, local) },
-		func() { setLocal(had, prev) })
 }
 
-// savePreference saves a preference applied to c, only while c is still the
-// connection: under the lock Disconnect ends it with, so an edit that loses
-// to a disconnect changes nothing on disk. When the save fails, undo takes
-// the live change back, so the error leaves the connection as it was; the
-// caller holds editMu, so no other edit of the preferences runs between.
-func (m *Manager) savePreference(c *conn, save func() error, undo func()) (Info, error) {
+func (m *Manager) connected() (*conn, error) {
+	if c := m.current(); c != nil {
+		return c, nil
+	}
+	return nil, &Error{Status: http.StatusConflict, Msg: "not connected to another computer"}
+}
+
+// editPreference runs edit on c under the lock Disconnect ends it with,
+// then reconciles the mirrors. edit saves the preference before it changes
+// the connection, so a failed save leaves the connection as it was, an
+// edit that loses to a disconnect changes nothing on disk, and concurrent
+// edits are saved in the order they apply.
+func (m *Manager) editPreference(c *conn, edit func() error) (Info, error) {
+	err := error(&Error{Status: http.StatusConflict, Msg: "not connected to " + c.node.Name})
+	c.update(func() {
+		if err = edit(); err == nil {
+			c.reconcileLocked()
+		}
+	})
+	if err != nil {
+		return Info{}, err
+	}
 	m.mu.Lock()
-	if m.c != c {
-		m.mu.Unlock()
-		return Info{}, &Error{Status: http.StatusConflict, Msg: "not connected to " + c.node.Name}
-	}
-	err := save()
-	if err == nil {
-		info := c.infoLocked()
-		m.mu.Unlock()
-		return info, nil
-	}
-	m.mu.Unlock()
-	c.update(undo)
-	return Info{}, err
+	defer m.mu.Unlock()
+	return c.infoLocked(), nil
 }
 
 // SetForwarding turns forwarding of the connected computer's port on or
@@ -493,21 +487,20 @@ func (m *Manager) savePreference(c *conn, save func() error, undo func()) (Info,
 // still listed so it can be turned on again. The choice is kept for that
 // computer. Turning off a port that computer does not forward is refused.
 func (m *Manager) SetForwarding(port int, on bool) (Info, error) {
-	m.editMu.Lock()
-	defer m.editMu.Unlock()
-	c := m.current()
-	if c == nil {
-		return Info{}, &Error{Status: http.StatusConflict, Msg: "not connected to another computer"}
+	c, err := m.connected()
+	if err != nil {
+		return Info{}, err
 	}
 	if port <= 0 || port > 65535 {
 		return Info{}, &Error{Status: http.StatusBadRequest, Msg: "invalid port"}
 	}
-	if !on {
-		if err := m.checkForwarded(c, port); err != nil {
-			return Info{}, err
+	info, err := m.editPreference(c, func() error {
+		if _, ok := c.want[port]; !ok && !on {
+			return notForwardedLocked(c, port)
 		}
-	}
-	setOn := func(on bool) {
+		if err := m.store.setOff(c.node.DNSName, port, !on); err != nil {
+			return err
+		}
 		if on {
 			delete(c.off, port)
 			if mr := c.mirrors[port]; mr != nil {
@@ -517,40 +510,24 @@ func (m *Manager) SetForwarding(port int, on bool) (Info, error) {
 			c.off[port] = true
 			c.closeTunnelsLocked(port)
 		}
-		c.reconcileLocked()
-	}
-	wasOn := false
-	c.update(func() {
-		wasOn = !c.off[port]
-		setOn(on)
+		return nil
 	})
-	if !on {
+	if err == nil && !on {
 		// Idle keep-alive connections of the proxy are among those closed;
 		// drop them from the pool too.
 		c.devTr.CloseIdleConnections()
 	}
-	return m.savePreference(c,
-		func() error { return m.store.setOff(c.node.DNSName, port, !on) },
-		func() { setOn(wasOn) })
+	return info, err
 }
 
-// checkForwarded fails unless the connected computer c forwards port, busy
-// here or turned off included, naming the ports it forwards.
-func (m *Manager) checkForwarded(c *conn, port int) error {
-	m.mu.Lock()
-	_, ok := c.want[port]
-	listed := make([]int, 0, len(c.want))
-	for p := range c.want {
-		listed = append(listed, p)
-	}
-	m.mu.Unlock()
-	if ok {
-		return nil
-	}
-	if len(listed) == 0 {
+// notForwardedLocked is why port cannot be turned off: the connected
+// computer c does not forward it, busy here or turned off included. It
+// names the ports c forwards.
+func notForwardedLocked(c *conn, port int) error {
+	if len(c.want) == 0 {
 		return &Error{Status: http.StatusNotFound, Msg: fmt.Sprintf("port %d is not forwarded from %s, which forwards no ports now", port, c.node.Name)}
 	}
-	slices.Sort(listed)
+	listed := slices.Sorted(maps.Keys(c.want))
 	names := make([]string, len(listed))
 	for i, p := range listed {
 		names[i] = strconv.Itoa(p)

@@ -63,6 +63,18 @@ func (e *Env) ProgramContext() context.Context {
 	return e.Context
 }
 
+// Server is the named server in the latest state.
+func (e *Env) Server(name string) (supervisor.View, bool) {
+	if e.State != nil {
+		for _, v := range e.State.Servers {
+			if v.Name == name {
+				return v, true
+			}
+		}
+	}
+	return supervisor.View{}, false
+}
+
 // EnterMode switches the input mode as part of the pane call that asks
 // for it: the root model applies it when that call returns, before any
 // command runs, and the calling pane owns the mode (it gets the keys and
@@ -234,6 +246,11 @@ type NoticeMsg struct {
 	Level Level
 }
 
+// Notice is a command that shows text in the footer at level.
+func Notice(level Level, text string) tea.Cmd {
+	return func() tea.Msg { return NoticeMsg{Level: level, Text: text} }
+}
+
 // ToastMsg shows a toast at the top right (crashes, unhealthy containers,
 // a lost connection). Item, when set, is what the toast is about: a click
 // on the toast, or enter on its line in `:messages`, selects it.
@@ -314,6 +331,39 @@ func Fit(s string, w int) string {
 		s += strings.Repeat(" ", w-n)
 	}
 	return s
+}
+
+// Seg is a styled piece of a list row.
+type Seg struct {
+	Text  string
+	Style lipgloss.Style
+}
+
+// SegsWidth is how many cells segs take.
+func SegsWidth(segs []Seg) int {
+	n := 0
+	for _, s := range segs {
+		n += ansi.StringWidth(s.Text)
+	}
+	return n
+}
+
+// Paint joins segs, cut to w cells with the ellipsis.
+func Paint(env *Env, segs []Seg, w int) string {
+	var b strings.Builder
+	used := 0
+	for _, s := range segs {
+		if s.Text == "" || used >= w {
+			continue
+		}
+		t := s.Text
+		if used+ansi.StringWidth(t) > w {
+			t = ansi.Truncate(t, w-used, env.Glyphs.Ellipsis)
+		}
+		used += ansi.StringWidth(t)
+		b.WriteString(s.Style.Render(t))
+	}
+	return b.String()
 }
 
 // Box draws a pane frame of exactly w x h cells: the glyph set's border

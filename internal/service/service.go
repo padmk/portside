@@ -178,12 +178,10 @@ func installSystemd(exe, file, configPath string) error {
 		return err
 	}
 	importSessionEnv()
-	for _, args := range [][]string{{"--user", "daemon-reload"}, {"--user", "enable", "--now", app.ID + ".service"}} {
-		if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-		}
+	if err := run("systemctl", "--user", "daemon-reload"); err != nil {
+		return err
 	}
-	return nil
+	return run("systemctl", "--user", "enable", "--now", Unit())
 }
 
 // systemdUnit is the user unit that runs exe as the daemon for configPath
@@ -286,7 +284,7 @@ func Owns(configPath string) bool {
 		return false
 	}
 	cfg, ok := unitEnv(string(data), app.Env("CONFIG"))
-	return ok && cfg == configPath && OwnsState()
+	return ok && cfg == configPath && ownsState(string(data))
 }
 
 // OwnsState reports whether the installed service runs the daemon of this
@@ -294,10 +292,13 @@ func Owns(configPath string) bool {
 // directory runs with the default one.
 func OwnsState() bool {
 	data, err := os.ReadFile(File())
-	if err != nil {
-		return false
-	}
-	state, ok := unitEnv(string(data), app.Env("STATE_DIR"))
+	return err == nil && ownsState(string(data))
+}
+
+// ownsState reports whether the service definition def runs the daemon of
+// this process's state directory.
+func ownsState(def string) bool {
+	state, ok := unitEnv(def, app.Env("STATE_DIR"))
 	if !ok {
 		return paths.Default(paths.DefaultConfigFile(), paths.StateDir())
 	}

@@ -325,7 +325,7 @@ func (m *Model) close() (Outcome, tea.Cmd) {
 // that switch a toggle (enter and space, not i).
 func (m *Model) activate(env *ui.Env, f *Field, toggle bool) tea.Cmd {
 	if f.ReadOnly != "" {
-		return func() tea.Msg { return ui.NoticeMsg{Text: f.Label + ": " + f.ReadOnly, Level: ui.LevelInfo} }
+		return ui.Notice(ui.LevelInfo, f.Label+": "+f.ReadOnly)
 	}
 	switch f.Kind {
 	case fold:

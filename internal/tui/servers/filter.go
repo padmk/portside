@@ -4,13 +4,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/ui"
-	"github.com/padmk/portside/internal/viewfmt"
 )
 
 // matches reports whether every term is in the server's name, group,
@@ -58,21 +56,11 @@ func (p *Pane) filterKey(env *ui.Env, msg tea.KeyPressMsg) tea.Cmd {
 	case "down", "ctrl+n":
 		rows := p.rows(env, false)
 		return p.moveTo(env, rows, p.index(env, rows)+1)
-	case "backspace":
-		r := []rune(p.query)
-		if len(r) > 0 {
-			p.query = string(r[:len(r)-1])
-		}
-	case "ctrl+u":
-		p.query = ""
-	case "ctrl+w":
-		q := strings.TrimRightFunc(p.query, unicode.IsSpace)
-		p.query = q[:strings.LastIndexFunc(q, unicode.IsSpace)+1]
-	default:
-		if msg.Text == "" {
-			return nil
-		}
-		p.query += viewfmt.PlainText(msg.Text)
 	}
+	q, ok := ui.EditQuery(p.query, msg)
+	if !ok {
+		return nil
+	}
+	p.query = q
 	return p.keepVisibleTarget(env)
 }

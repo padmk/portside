@@ -5,21 +5,19 @@
 package ports
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -104,16 +102,6 @@ func loopback(a string) bool {
 }
 
 // findServer finds a server by name in the snapshot.
-func findServer(env *ui.Env, name string) (supervisor.View, bool) {
-	if env.State != nil {
-		for _, v := range env.State.Servers {
-			if v.Name == name {
-				return v, true
-			}
-		}
-	}
-	return supervisor.View{}, false
-}
 
 // URL is the port's address as it opens from here: on this computer
 // http://127.0.0.1:<port>; on another computer its forwarded port, or the
@@ -124,7 +112,7 @@ func URL(env *ui.Env, l Listener) string {
 		return "http://127.0.0.1:" + strconv.Itoa(l.Port)
 	}
 	serverPort := 0
-	if v, ok := findServer(env, l.Server); ok {
+	if v, ok := env.Server(l.Server); ok {
 		serverPort = v.Port
 	}
 	return env.Session.PortURL(l.Server, serverPort, l.Port)
@@ -136,7 +124,7 @@ func Off(env *ui.Env, id string, l Listener) string {
 	switch id {
 	case "kill":
 		if RoleOf(l) == RoleManaged {
-			if v, ok := findServer(env, l.Server); !ok || !v.CanStop() {
+			if v, ok := env.Server(l.Server); !ok || !v.CanStop() {
 				return l.Server + " is not running"
 			}
 			return ""
@@ -170,7 +158,7 @@ func Off(env *ui.Env, id string, l Listener) string {
 // process can, shown as waiting for it or blocked by a start that found it
 // taken, as the dashboard's port banner offers it.
 func StopAndStartOff(env *ui.Env, name string) string {
-	v, ok := findServer(env, name)
+	v, ok := env.Server(name)
 	switch {
 	case !ok:
 		return "no server named " + name
@@ -248,9 +236,6 @@ type FreeDoneMsg struct {
 // (pid and start time) still holds the port, and never escalates by itself.
 func Free(c *client.Client, op int, items []ui.Selection, msg FreeMsg) tea.Cmd {
 	return func() tea.Msg {
-		// The daemon waits up to 5 seconds for the port, then starts.
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		h := msg.Holder
 		label := fmt.Sprintf("stop %s on port %d", h.Command, h.Port)
 		if msg.Force {
@@ -260,7 +245,8 @@ func Free(c *client.Client, op int, items []ui.Selection, msg FreeMsg) tea.Cmd {
 			label += " and start " + msg.ThenStart
 		}
 		body := server.KillRequest{Port: h.Port, PID: h.PID, Start: h.Start, Force: msg.Force, ThenStart: msg.ThenStart}
-		err := c.Do(ctx, http.MethodPost, "/api/listeners/kill", body, nil)
+		// The daemon waits up to 5 seconds for the port, then starts.
+		err := act.Request(c, http.MethodPost, "/api/listeners/kill", body, nil)
 		done := FreeDoneMsg{Done: ui.OpDoneMsg{ID: op, Label: label, Items: items, Err: err}, Free: msg}
 		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == string(server.KillBusy) {
 			var reply server.KillReply

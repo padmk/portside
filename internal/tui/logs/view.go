@@ -189,7 +189,7 @@ func (p *Pane) matchIn(l Line) []int {
 // right, -1 back).
 func (p *Pane) scrollLeft(dir int) tea.Cmd {
 	if p.wrap {
-		return notice("lines are wrapped; w cuts them for scrolling sideways", ui.LevelInfo)
+		return ui.Notice(ui.LevelInfo, "lines are wrapped; w cuts them for scrolling sideways")
 	}
 	step := max(4, p.width/4)
 	p.left = max(0, p.left+dir*step)

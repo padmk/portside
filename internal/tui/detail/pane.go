@@ -1,7 +1,6 @@
 package detail
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/logs"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -118,10 +118,8 @@ func (c *Pane) syncSpec(env *ui.Env) tea.Cmd {
 
 func fetchSpec(client *client.Client, gen int, name string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		var spec config.Spec
-		err := client.Do(ctx, http.MethodGet, "/api/servers/"+url.PathEscape(name)+"/spec", nil, &spec)
+		err := act.Request(client, http.MethodGet, "/api/servers/"+url.PathEscape(name)+"/spec", nil, &spec)
 		return specMsg{gen: gen, server: name, spec: spec, err: err}
 	}
 }
@@ -164,7 +162,7 @@ func (c *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 		return tea.Batch(append(cmds, c.logs.Update(env, tea.MouseClickMsg(m)))...)
 	case tea.MouseWheelMsg:
 		if c.tab != tabLogs {
-			delta := wheelRows
+			delta := ui.WheelRows
 			if msg.Mouse().Button == tea.MouseWheelUp {
 				delta = -delta
 			}
@@ -182,8 +180,6 @@ func (c *Pane) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 	cmds = append(cmds, c.logs.Update(env, msg))
 	return tea.Batch(cmds...)
 }
-
-const wheelRows = 3
 
 // Do runs the tab keys, the main panel's scrolling, which also comes while
 // the servers are focused, and the focused tab's actions; esc clears the
@@ -217,22 +213,18 @@ func (c *Pane) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 	return nil
 }
 
-func notice(level ui.Level, text string) tea.Cmd {
-	return func() tea.Msg { return ui.NoticeMsg{Level: level, Text: text} }
-}
-
 // copyField copies the value under the cursor of the Details or Env tab
 // (OSC 52).
 func (c *Pane) copyField(env *ui.Env) tea.Cmd {
 	f, ok := c.lists[c.tab].current()
 	if c.tab != tabDetails && c.tab != tabEnv || !ok || f.copy == "" {
-		return notice(ui.LevelInfo, "nothing to copy here")
+		return ui.Notice(ui.LevelInfo, "nothing to copy here")
 	}
 	what := viewfmt.PlainText(f.label)
 	if !f.secret {
 		what += " " + clip(viewfmt.PlainText(strings.ReplaceAll(f.copy, "\n", " ")), env.Glyphs.Ellipsis, 40)
 	}
-	return tea.Batch(tea.SetClipboard(f.copy), notice(ui.LevelSuccess, "copied "+what))
+	return tea.Batch(tea.SetClipboard(f.copy), ui.Notice(ui.LevelSuccess, "copied "+what))
 }
 
 // copyFact copies the shown server's URL, as it opens from here, or its
@@ -240,16 +232,16 @@ func (c *Pane) copyField(env *ui.Env) tea.Cmd {
 func (c *Pane) copyFact(env *ui.Env, id string) tea.Cmd {
 	v, ok := c.view(env)
 	if !ok {
-		return notice(ui.LevelInfo, "no server selected")
+		return ui.Notice(ui.LevelInfo, "no server selected")
 	}
 	value, what := v.Dir, "folder"
 	if id == "copy-url" {
 		value, what = env.Session.URL(v.Name, v.URL), "URL"
 	}
 	if value == "" {
-		return notice(ui.LevelError, v.Name+" has no "+what+" to copy")
+		return ui.Notice(ui.LevelError, v.Name+" has no "+what+" to copy")
 	}
-	return tea.Batch(tea.SetClipboard(value), notice(ui.LevelSuccess, "copied "+clip(viewfmt.PlainText(value), env.Glyphs.Ellipsis, 60)))
+	return tea.Batch(tea.SetClipboard(value), ui.Notice(ui.LevelSuccess, "copied "+clip(viewfmt.PlainText(value), env.Glyphs.Ellipsis, 60)))
 }
 
 func clip(s, ellipsis string, n int) string {
@@ -262,15 +254,10 @@ func clip(s, ellipsis string, n int) string {
 
 // view finds the shown server in the latest state.
 func (c *Pane) view(env *ui.Env) (supervisor.View, bool) {
-	if env.State == nil || c.shown == "" {
+	if c.shown == "" {
 		return supervisor.View{}, false
 	}
-	for _, v := range env.State.Servers {
-		if v.Name == c.shown {
-			return v, true
-		}
-	}
-	return supervisor.View{}, false
+	return env.Server(c.shown)
 }
 
 func (c *Pane) View(env *ui.Env, w, h int, focused bool) string {
@@ -281,12 +268,10 @@ func (c *Pane) View(env *ui.Env, w, h int, focused bool) string {
 	cw, ch := max(0, w-4), max(0, h-2)
 	lines, status := c.content(env, v, ok, cw, ch, focused)
 	box := ui.Box(env, w, h, focused, title, right, lines)
-	if w < 4 || h < 2 || status == "" {
+	if w < 4 || h < 2 {
 		return box
 	}
-	rows := strings.Split(box, "\n")
-	rows[len(rows)-1] = bottom(env, w, focused, status)
-	return strings.Join(rows, "\n")
+	return ui.WithBottom(env, box, w, focused, status)
 }
 
 // content renders the active tab's rows in cw x ch and the bottom

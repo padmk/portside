@@ -80,7 +80,7 @@ func (h *Host) Daemon() { h.open, h.scroll = viewDaemon, 0 }
 // Setup opens the coding-agent setup, or says why it is off.
 func (h *Host) Setup(env *ui.Env) tea.Cmd {
 	if why := SetupOff(env); why != "" {
-		return notice(ui.LevelWarn, "setup: "+why)
+		return ui.Notice(ui.LevelWarn, "setup: "+why)
 	}
 	h.open, h.scroll = viewAgents, 0
 	return h.agents.open(h.Local)
@@ -89,7 +89,7 @@ func (h *Host) Setup(env *ui.Env) tea.Cmd {
 // Doctor suspends the terminal UI for `doctor`, or says why it is off.
 func (h *Host) Doctor(env *ui.Env) tea.Cmd {
 	if why := SetupOff(env); why != "" {
-		return notice(ui.LevelWarn, "doctor: "+why)
+		return ui.Notice(ui.LevelWarn, "doctor: "+why)
 	}
 	return runCLI(env, 0, "doctor", "doctor")
 }
@@ -97,7 +97,7 @@ func (h *Host) Doctor(env *ui.Env) tea.Cmd {
 // Upgrade asks before replacing the daemon with this binary in place.
 func (h *Host) Upgrade(env *ui.Env) tea.Cmd {
 	if why := UpgradeOff(env); why != "" {
-		return notice(ui.LevelWarn, "upgrade: "+why)
+		return ui.Notice(ui.LevelWarn, "upgrade: "+why)
 	}
 	return h.confirmRestart(env, VerbUpgrade)
 }
@@ -105,7 +105,7 @@ func (h *Host) Upgrade(env *ui.Env) tea.Cmd {
 // RestartDaemon asks before restarting the daemon in place.
 func (h *Host) RestartDaemon(env *ui.Env) tea.Cmd {
 	if why := RestartOff(env); why != "" {
-		return notice(ui.LevelWarn, "restart-daemon: "+why)
+		return ui.Notice(ui.LevelWarn, "restart-daemon: "+why)
 	}
 	return h.confirmRestart(env, VerbRestart)
 }
@@ -126,10 +126,10 @@ func (h *Host) Update(env *ui.Env, msg tea.Msg) (tea.Cmd, bool) {
 		switch {
 		case msg.err != nil:
 			h.restart = nil
-			return notice(ui.LevelError, r.verb+": the daemon keeps running "+versionLabel(r.version)+": "+msg.err.Error()), true
+			return ui.Notice(ui.LevelError, r.verb+": the daemon keeps running "+versionLabel(r.version)+": "+msg.err.Error()), true
 		case msg.old && r.verb == VerbUpgrade:
 			h.restart = nil
-			return notice(ui.LevelError, "upgrade: the daemon ("+versionLabel(r.version)+") cannot be upgraded in place; :restart-daemon replaces it and restarts its servers"), true
+			return ui.Notice(ui.LevelError, "upgrade: the daemon ("+versionLabel(r.version)+") cannot be upgraded in place; :restart-daemon replaces it and restarts its servers"), true
 		case msg.old:
 			// A daemon from before upgrades in place: the command stops and
 			// starts it, through the login service when that runs it, which
@@ -140,7 +140,7 @@ func (h *Host) Update(env *ui.Env, msg tea.Msg) (tea.Cmd, bool) {
 	case restartTimeoutMsg:
 		if r := h.restart; r != nil && r.seq == msg.seq {
 			h.restart = nil
-			return notice(ui.LevelError, r.verb+": the daemon did not answer again within a minute; `"+app.ID+" daemon logs` shows why"), true
+			return ui.Notice(ui.LevelError, r.verb+": the daemon did not answer again within a minute; `"+app.ID+" daemon logs` shows why"), true
 		}
 		return nil, true
 	case execDoneMsg:
@@ -150,9 +150,9 @@ func (h *Host) Update(env *ui.Env, msg tea.Msg) (tea.Cmd, bool) {
 			if r := h.restart; r != nil && msg.seq != 0 && r.seq == msg.seq {
 				h.restart = nil
 			}
-			return notice(ui.LevelError, msg.what+": "+msg.err.Error()), true
+			return ui.Notice(ui.LevelError, msg.what+": "+msg.err.Error()), true
 		}
-		return notice(ui.LevelInfo, msg.what+": done"), true
+		return ui.Notice(ui.LevelInfo, msg.what+": done"), true
 	case tea.PasteMsg:
 		if h.open == viewComputers && h.comp.pair != nil {
 			h.comp.pair.insert(msg.Content)

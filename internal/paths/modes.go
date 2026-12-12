@@ -31,13 +31,16 @@ var stateEntries = []string{
 // the same directory, so readers never see a partial file and a planted
 // symlink or a concurrent writer cannot take over a fixed temporary name.
 // The directory must exist.
-func WriteFile(path string, data []byte) error {
+func WriteFile(path string, data []byte) error { return WriteFileMode(path, data, FileMode) }
+
+// WriteFileMode is WriteFile for a file that gets mode instead of FileMode.
+func WriteFileMode(path string, data []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*"+tempSuffix)
 	if err != nil {
 		return err
 	}
 	_, werr := tmp.Write(data)
-	if err := errors.Join(werr, tmp.Close()); err != nil {
+	if err := errors.Join(werr, tmp.Chmod(mode), tmp.Close()); err != nil {
 		_ = os.Remove(tmp.Name())
 		return err
 	}

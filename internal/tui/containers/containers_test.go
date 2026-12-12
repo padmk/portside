@@ -1,6 +1,7 @@
 package containers
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -224,5 +225,27 @@ func TestDetailFactsWrapAndPosition(t *testing.T) {
 	wide := strings.Join(strings.Split(ansi.Strip(d.View(env, 40, 30, true)), "\n"), "\n")
 	if !strings.Contains(wide, "postgres:17") {
 		t.Errorf("the long image is cut instead of wrapped:\n%s", wide)
+	}
+}
+
+// TestWheelScrollsTheListByItsStep: each wheel step moves the rows on
+// screen by the wheel's step, as in the servers list, instead of being
+// pulled back by the margin kept around the cursor.
+func TestWheelScrollsTheListByItsStep(t *testing.T) {
+	env := testEnv()
+	var cs []docker.Container
+	for i := range 30 {
+		name := fmt.Sprintf("c%02d", i)
+		cs = append(cs, docker.Container{ID: "id-" + name, Name: name, State: "running"})
+	}
+	env.State = &server.State{Docker: docker.State{Status: docker.Ready, Containers: cs}}
+	p := New()
+	p.View(env, 40, 12, true)
+	for step := 1; step <= 3; step++ {
+		p.Update(env, tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+		first := ansi.Strip(strings.Split(p.View(env, 40, 12, true), "\n")[1])
+		if want := fmt.Sprintf("c%02d", 3*step); !strings.Contains(first, want) {
+			t.Fatalf("after %d wheel steps the first row is %q, want %s", step, first, want)
+		}
 	}
 }

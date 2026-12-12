@@ -111,7 +111,7 @@ func TestStreamRefusesADaemonBelowTheMinimumAPI(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				live.Run(ctx, c, func(msg tea.Msg) { got <- msg })
+				live.New().Run(ctx, c, func(msg tea.Msg) { got <- msg })
 			}()
 			defer func() { cancel(); <-done }()
 			// An older daemon's: the failure. A current one's: connected,

@@ -300,18 +300,25 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 	address, _ := s.sup.ActiveAddress(name)
+	s.forward(w, r, address, nil, name, name+" is not responding on port "+strconv.Itoa(port)+".")
+}
+
+// forward proxies r to address (host:port) through transport (nil for the
+// default), answering a failure with an error page for name that says
+// unreachable.
+func (s *Server) forward(w http.ResponseWriter, r *http.Request, address string, transport http.RoundTripper, name, unreachable string) {
 	target := &url.URL{Scheme: "http", Host: address}
-	rp := &httputil.ReverseProxy{
+	(&httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.SetXForwarded()
 			pr.Out.Host = pr.In.Host // dev servers build absolute URLs from Host
 		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			s.proxyError(w, name, http.StatusBadGateway, name+" is not responding on port "+strconv.Itoa(port)+".")
+		Transport: transport,
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			s.proxyError(w, name, http.StatusBadGateway, unreachable)
 		},
-	}
-	rp.ServeHTTP(w, r)
+	}).ServeHTTP(w, r)
 }
 
 func (s *Server) proxyError(w http.ResponseWriter, name string, code int, msg string) {

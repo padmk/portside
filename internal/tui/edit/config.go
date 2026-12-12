@@ -10,6 +10,7 @@ import (
 
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/server"
+	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -81,7 +82,7 @@ func fetchConfig(r *configRun, overwrite bool) tea.Cmd {
 	c, seq := r.client, r.seq
 	return func() tea.Msg {
 		var doc configDoc
-		err := request(c, http.MethodGet, "/api/config", nil, &doc)
+		err := act.Request(c, http.MethodGet, "/api/config", nil, &doc)
 		return configFetchedMsg{seq: seq, doc: doc, err: err, overwrite: overwrite}
 	}
 }
@@ -96,7 +97,7 @@ func (e *Editor) configUpdate(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		if msg.err != nil {
 			e.cfg = nil
-			return notice(ui.LevelError, "config: "+msg.err.Error()), true
+			return ui.Notice(ui.LevelError, "config: "+msg.err.Error()), true
 		}
 		r.revision = msg.doc.Revision
 		if msg.overwrite {
@@ -110,12 +111,12 @@ func (e *Editor) configUpdate(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		if msg.err != nil {
 			e.cfg = nil
-			return notice(ui.LevelError, "config not saved: "+msg.err.Error()), true
+			return ui.Notice(ui.LevelError, "config not saved: "+msg.err.Error()), true
 		}
 		r.text = msg.text
 		if r.text == r.original {
 			e.cfg = nil
-			return notice(ui.LevelInfo, "config unchanged"), true
+			return ui.Notice(ui.LevelInfo, "config unchanged"), true
 		}
 		return putConfig(r), true
 	case configSavedMsg:
@@ -157,7 +158,7 @@ func putConfig(r *configRun) tea.Cmd {
 	}{r.text, r.revision}
 	return func() tea.Msg {
 		var st server.State
-		err := request(c, http.MethodPut, "/api/config", body, &st)
+		err := act.Request(c, http.MethodPut, "/api/config", body, &st)
 		if err != nil {
 			return configSavedMsg{seq: seq, err: err}
 		}
@@ -192,7 +193,7 @@ func (e *Editor) configSaved(r *configRun, msg configSavedMsg) tea.Cmd {
 		})
 	}
 	e.cfg = nil
-	return notice(ui.LevelError, "config not saved: "+msg.err.Error())
+	return ui.Notice(ui.LevelError, "config not saved: "+msg.err.Error())
 }
 
 // withoutPath drops the config file's path the daemon puts before a

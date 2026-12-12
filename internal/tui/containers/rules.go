@@ -193,15 +193,8 @@ func URL(env *ui.Env, c docker.Container) string {
 	if p == 0 {
 		return ""
 	}
-	serverPort := 0
-	if env.State != nil && c.Server != "" {
-		for _, v := range env.State.Servers {
-			if v.Name == c.Server {
-				serverPort = v.Port
-			}
-		}
-	}
-	return env.Session.PortURL(c.Server, serverPort, p)
+	v, _ := env.Server(c.Server)
+	return env.Session.PortURL(c.Server, v.Port, p)
 }
 
 // jobRunning reports whether a compose job runs for the container's
@@ -218,9 +211,9 @@ func jobRunning(st *server.State, c docker.Container) bool {
 	})
 }
 
-// composeRef is the project's container that its compose actions go
+// ComposeRef is the project's container that its compose actions go
 // through: the first that belongs to a compose service.
-func composeRef(p Project) (docker.Container, bool) {
+func ComposeRef(p Project) (docker.Container, bool) {
 	for _, c := range p.Containers {
 		if c.Compose() {
 			return c, true
@@ -351,7 +344,7 @@ func projectOff(st *server.State, id, name string) string {
 	default:
 		return "needs a container, not a project header"
 	}
-	ref, ok := composeRef(p)
+	ref, ok := ComposeRef(p)
 	if name == "" || !ok {
 		return "not a compose project"
 	}

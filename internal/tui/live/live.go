@@ -30,11 +30,6 @@ func (s *Stream) Reconnect() {
 	}
 }
 
-// Run starts a stream without an external reconnect trigger.
-func Run(ctx context.Context, c *client.Client, send func(tea.Msg)) {
-	New().Run(ctx, c, send)
-}
-
 // Run reads snapshots until the context is cancelled and returns only
 // when every goroutine it started has ended.
 func (s *Stream) Run(ctx context.Context, c *client.Client, send func(tea.Msg)) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -71,15 +72,8 @@ func listenConfigured(cfg *config.Config, cfgPath, stateDir string, avoid func(p
 		return lns, err
 	}
 	used := func(port int) bool {
-		if config.Reserved[port] || (avoid != nil && avoid(port)) {
-			return true
-		}
-		for _, sv := range cfg.Servers {
-			if sv.Port == port {
-				return true
-			}
-		}
-		return false
+		return config.Reserved[port] || (avoid != nil && avoid(port)) ||
+			slices.ContainsFunc(cfg.Servers, func(sv config.Server) bool { return sv.Port == port })
 	}
 	var cands []int
 	if p := SavedPort(stateDir); p > 0 {
@@ -108,7 +102,7 @@ func listenConfigured(cfg *config.Config, cfgPath, stateDir string, avoid func(p
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				h := client.PortHolder(ctx, p)
 				cancel()
-				if h.Ours() {
+				if h.Own {
 					return nil, portHeld(h.Refusal(p))
 				}
 			}
@@ -205,16 +199,17 @@ func completeListeners(lns []net.Listener, port int) ([]net.Listener, error) {
 	if noIPv6Loopback(err) {
 		return lns, nil
 	}
-	closeListeners(lns)
+	closeAll(lns)
 	if errors.Is(err, syscall.EADDRINUSE) {
 		return nil, &busyError{addr: addr, v6: true}
 	}
 	return nil, fmt.Errorf("cannot listen on %s: %w (change `port` in the config)", addr, err)
 }
 
-func closeListeners(lns []net.Listener) {
-	for _, ln := range lns {
-		ln.Close()
+// closeAll closes listeners or files, ignoring errors: each is being given up.
+func closeAll[T io.Closer](cs []T) {
+	for _, c := range cs {
+		_ = c.Close()
 	}
 }
 

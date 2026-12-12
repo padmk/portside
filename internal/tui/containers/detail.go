@@ -1,13 +1,11 @@
 package containers
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -16,6 +14,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/server"
+	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/detail"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/logs"
@@ -161,10 +160,8 @@ func (d *Detail) sync(env *ui.Env) tea.Cmd {
 
 func fetchDetails(c *client.Client, gen int, id string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		var d server.ContainerDetails
-		err := c.Do(ctx, http.MethodGet, "/api/containers/"+url.PathEscape(id), nil, &d)
+		err := act.Request(c, http.MethodGet, "/api/containers/"+url.PathEscape(id), nil, &d)
 		return detailsMsg{gen: gen, id: id, d: d, err: err}
 	}
 }
@@ -310,9 +307,7 @@ func (d *Detail) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 			act := ui.ActMsg{ID: "shell", Item: Item(c)}
 			return func() tea.Msg { return act }
 		case "clear-logs":
-			return func() tea.Msg {
-				return ui.NoticeMsg{Text: "the container engine keeps a container's logs; there is no scrollback to clear", Level: ui.LevelInfo}
-			}
+			return ui.Notice(ui.LevelInfo, "the container engine keeps a container's logs; there is no scrollback to clear")
 		}
 		return d.logsPane().Do(env, a)
 	}
@@ -321,9 +316,9 @@ func (d *Detail) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 		return d.copyField()
 	case "copy-dir":
 		if !ok || c.WorkingDir == "" {
-			return notice("no compose directory to copy", ui.LevelInfo)
+			return ui.Notice(ui.LevelInfo, "no compose directory to copy")
 		}
-		return tea.Batch(tea.SetClipboard(c.WorkingDir), notice("copied "+viewfmt.PlainText(c.WorkingDir), ui.LevelSuccess))
+		return tea.Batch(tea.SetClipboard(c.WorkingDir), ui.Notice(ui.LevelSuccess, "copied "+viewfmt.PlainText(c.WorkingDir)))
 	}
 	if d.tab == tabDetails {
 		d.facts.Do(a.ID)
@@ -331,20 +326,16 @@ func (d *Detail) Do(env *ui.Env, a keymap.Action) tea.Cmd {
 	return nil
 }
 
-func notice(text string, l ui.Level) tea.Cmd {
-	return func() tea.Msg { return ui.NoticeMsg{Text: text, Level: l} }
-}
-
 func (d *Detail) copyField() tea.Cmd {
 	label, value, ok := d.facts.Current()
 	if !ok || value == "" {
-		return notice("nothing to copy here", ui.LevelInfo)
+		return ui.Notice(ui.LevelInfo, "nothing to copy here")
 	}
 	what := label
 	if what == "" {
 		what = "the line"
 	}
-	return tea.Batch(tea.SetClipboard(value), notice("copied "+viewfmt.PlainText(what), ui.LevelSuccess))
+	return tea.Batch(tea.SetClipboard(value), ui.Notice(ui.LevelSuccess, "copied "+viewfmt.PlainText(what)))
 }
 
 // details are the Details tab's values: what the snapshot says, then what
@@ -567,10 +558,5 @@ func (d *Detail) shellLines(env *ui.Env, c docker.Container, w int) []string {
 	if c.State != "running" {
 		return []string{s.Muted.Render("Start the container to open a shell.")}
 	}
-	text := "a opens a shell in " + c.Name + " (bash when the image has it, else sh); ctrl-] comes back here."
-	var out []string
-	for part := range strings.SplitSeq(ansi.Wordwrap(text, max(1, w), ""), "\n") {
-		out = append(out, s.Text.Render(part))
-	}
-	return out
+	return wrapped("a opens a shell in "+c.Name+" (bash when the image has it, else sh); ctrl-] comes back here.", s.Text, w)
 }

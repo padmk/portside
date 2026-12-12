@@ -19,6 +19,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/padmk/portside/internal/client"
+	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/live"
 	"github.com/padmk/portside/internal/tui/ui"
 )
@@ -242,8 +243,8 @@ func Switch(local *client.Client, name string) tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), switchTimeout)
 		defer cancel()
-		ov, err := overview(ctx, local)
-		if err != nil {
+		var ov server.RemoteOverview
+		if err := local.Do(ctx, http.MethodGet, "/api/remote", nil, &ov); err != nil {
 			return SwitchedMsg{Computer: name, Err: err}
 		}
 		if ov.Connection == nil || !connIs(ov.Connection.Peer.Name, ov.Connection.Peer.Label, ov.Connection.Peer.DNSName, name) {

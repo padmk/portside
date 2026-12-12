@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/server"
+	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -137,9 +137,7 @@ func (h *Host) begin(msg beginMsg) tea.Cmd {
 		if err != nil {
 			return sentMsg{seq: seq, err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		err = c.Do(ctx, http.MethodPost, "/api/upgrade", map[string]any{"exe": exe}, nil)
+		err = act.Request(c, http.MethodPost, "/api/upgrade", map[string]any{"exe": exe}, nil)
 		if errors.Is(err, client.ErrUnverified) {
 			return sentMsg{seq: seq, old: true}
 		}
@@ -184,7 +182,7 @@ func (h *Host) Observe(st *server.State) tea.Cmd {
 	case r.verb == VerbUpgrade || d.Version != r.version:
 		text = fmt.Sprintf("daemon %s in place from %s to %s (pid %d); servers kept running", replacement(r.version, d.Version), versionLabel(r.version), versionLabel(d.Version), d.PID)
 	}
-	return notice(ui.LevelSuccess, text)
+	return ui.Notice(ui.LevelSuccess, text)
 }
 
 // replacement is what an in-place change from one version to another was.
@@ -205,7 +203,7 @@ func replacement(from, to string) string {
 func runCLI(env *ui.Env, seq int, what string, args ...string) tea.Cmd {
 	exe, err := os.Executable()
 	if err != nil {
-		return notice(ui.LevelError, what+": "+err.Error())
+		return ui.Notice(ui.LevelError, what+": "+err.Error())
 	}
 	script := `"$0" "$@"; status=$?; printf '\n[exit %s] Press enter to return to the terminal UI ' "$status"; read _; exit $status`
 	cmd := exec.Command("/bin/sh", append([]string{"-c", script, exe}, args...)...) //nolint:noctx // ui.Process hangs it up when the UI ends

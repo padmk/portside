@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/server"
@@ -121,23 +120,7 @@ func NextRunLabel(next, now time.Time) string {
 // zero-width joiner and non-joiner stay, since emoji and scripts need them.
 // Invalid UTF-8 becomes U+FFFD too, so no stray byte reads as a C1 control.
 func PlainText(s string) string {
-	clean := utf8.ValidString(s)
-	for _, r := range s {
-		if unsafeRune(r) {
-			clean = false
-			break
-		}
-	}
-	if clean {
-		return s
-	}
-	s = strings.ToValidUTF8(s, "\uFFFD")
-	return strings.Map(func(r rune) rune {
-		if unsafeRune(r) {
-			return '\uFFFD'
-		}
-		return r
-	}, s)
+	return strings.Map(PlainRune, strings.ToValidUTF8(s, "\uFFFD"))
 }
 
 // PlainRune is PlainText for one character: U+FFFD for an unsafe one, so

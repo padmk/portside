@@ -19,12 +19,6 @@ const (
 	ScopeDetail     Scope = "detail" // the Details, Env and Metrics tabs
 )
 
-// Scopes lists every scope in the order the help overlay shows the ones
-// after the focused pane's.
-func Scopes() []Scope {
-	return []Scope{ScopeGlobal, ScopeServers, ScopeContainers, ScopePorts, ScopeLogs, ScopeDetail}
-}
-
 // Title is how the help overlay and the menus name a scope.
 func (s Scope) Title() string {
 	switch s {

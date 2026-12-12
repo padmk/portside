@@ -235,7 +235,7 @@ Every edit goes through the daemon, as the dashboard's do: it checks the values 
 - A save writes only the values you changed; the others stay exactly as the file has them, comments included. Environment values keep every character after the first `=`, spaces included; only the name is trimmed. Read-only values say why next to them: a server's name (rename with `:config`), an environment that holds a value spanning lines (shown with `\n`, edited with `:config`) and the commands a server runs on events (`on_crash`, `on_unready`, `on_recover`, at the end of its form).
 - After a save, servers that keep running with their old settings are named and one dialog offers to restart them: the edited server after its form, every such server after `:config` and the settings. A form whose config changed elsewhere in the meantime is refused and can be reloaded.
 
-The forms leave out some keys, which `:config` edits: a server's event commands (`on_crash`, `on_unready`, `on_recover`, shown read-only at the end of its form), and in the settings the dashboard's appearance (theme, palette, layout, language, app icon) and the `editor`, `terminal` and `share` keys. The terminal UI's own theme and icons are `T` and `:icons`.
+The forms leave out some keys, which `:config` edits: a server's event commands (`on_crash`, `on_unready`, `on_recover`, shown read-only at the end of its form), and in the settings the dashboard's appearance (theme, palette, layout, app icon) and the `editor`, `terminal` and `share` keys. The terminal UI's own theme and icons are `T` and `:icons`.
 
 ## Other computers
 
