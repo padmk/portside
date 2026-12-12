@@ -283,9 +283,7 @@ func (c *conn) accept(ln net.Listener, port int) {
 
 func (c *conn) pipe(local net.Conn, port int) {
 	defer local.Close()
-	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-	remote, err := c.dialPort(ctx, port)
-	cancel()
+	remote, err := c.dialPort(c.ctx, port)
 	if err != nil {
 		return
 	}

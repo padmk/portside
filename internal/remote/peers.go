@@ -205,11 +205,13 @@ func peerTransport(node tailnet.Node) *http.Transport {
 	}
 }
 
+const peerCallTimeout = 4 * time.Second
+
 // call makes one request to a device's daemon and decodes a JSON reply.
 // With a credential the request is signed for epoch and the daemon has to
 // prove it holds the same key; the epoch it proves is returned.
 func call(ctx context.Context, tr http.RoundTripper, node tailnet.Node, port int, cred *share.Credential, epoch, method, path string, body, out any) ([]byte, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, peerCallTimeout)
 	defer cancel()
 	var raw []byte
 	if body != nil {
@@ -299,13 +301,11 @@ func (m *Manager) ports(prefer ...int) []int {
 	return out
 }
 
-// findPort asks each candidate port for the daemon's hello, all at once:
-// devices without a shared daemon may drop packets instead of refusing. The
-// port given with the target or last found, the saved connection's, this
-// daemon's own and the default rank first, then the fallback ports a daemon
-// takes when the default is taken. It returns as soon as the best-ranked
-// port answers and every port ranked above it has failed, and cancels the
-// remaining probes, so ports that never answer do not hold up one that did.
+// findPort prefers the port given with the target or last found, then the
+// saved connection's, this daemon's own, the default and the fallback ports.
+// Give the first port a short head start so an ordinary connection needs
+// just one hello. On failure or a slow reply, try the rest in parallel:
+// devices without a shared daemon may drop packets instead of refusing.
 func (m *Manager) findPort(ctx context.Context, tr http.RoundTripper, n tailnet.Node, cred *share.Credential) (int, *hello, string, error) {
 	m.mu.Lock()
 	prefer := m.known[n.DNSName]
@@ -320,7 +320,8 @@ func (m *Manager) findPort(ctx context.Context, tr http.RoundTripper, n tailnet.
 			cands = append(cands, p)
 		}
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	// All probes share the same deadline, including the head start.
+	ctx, cancel := context.WithTimeout(ctx, peerCallTimeout)
 	defer cancel()
 	type result struct {
 		i     int
@@ -329,36 +330,42 @@ func (m *Manager) findPort(ctx context.Context, tr http.RoundTripper, n tailnet.
 		err   error
 	}
 	results := make(chan result, len(cands))
-	for i, port := range cands {
-		go func(i, port int) {
-			var h hello
-			_, epoch, err := call(ctx, tr, n, port, cred, "", http.MethodGet, "/api/hello", nil, &h)
-			switch {
-			case err != nil:
-				results <- result{i: i, err: err}
-			case h.App == app.ID:
-				results <- result{i: i, h: &h, epoch: epoch}
-			default:
-				results <- result{i: i}
-			}
-		}(i, port)
+	probe := func(i int) {
+		var h hello
+		_, epoch, err := call(ctx, tr, n, cands[i], cred, "", http.MethodGet, "/api/hello", nil, &h)
+		r := result{i: i, err: err}
+		if err == nil && h.App == app.ID {
+			r.h, r.epoch = &h, epoch
+		}
+		results <- r
 	}
-	done := make([]bool, len(cands))
-	found := make([]*hello, len(cands))
-	epochs := make([]string, len(cands))
-	errs := make([]error, len(cands))
+	go probe(0)
+	rest := time.After(150 * time.Millisecond)
+	replies := make([]*result, len(cands))
 	next := 0 // best-ranked port without a failed reply
 	for next < len(cands) {
-		r := <-results
-		done[r.i], found[r.i], epochs[r.i], errs[r.i] = true, r.h, r.epoch, r.err
-		for next < len(cands) && done[next] && found[next] == nil {
-			next++
+		select {
+		case <-rest:
+		case r := <-results:
+			replies[r.i] = &r
+			for next < len(cands) && replies[next] != nil {
+				if best := replies[next]; best.h != nil {
+					m.mu.Lock()
+					m.known[n.DNSName] = cands[next]
+					m.mu.Unlock()
+					return cands[next], best.h, best.epoch, nil
+				}
+				next++
+			}
 		}
-		if next < len(cands) && found[next] != nil {
-			m.mu.Lock()
-			m.known[n.DNSName] = cands[next]
-			m.mu.Unlock()
-			return cands[next], found[next], epochs[next], nil
+		if rest != nil {
+			if err := ctx.Err(); err != nil {
+				return 0, nil, "", err
+			}
+			rest = nil
+			for i := 1; i < len(cands); i++ {
+				go probe(i)
+			}
 		}
 	}
 	// A failed proof, a refusal or a removed pairing says more than an
@@ -367,10 +374,10 @@ func (m *Manager) findPort(ctx context.Context, tr http.RoundTripper, n tailnet.
 		func(e *Error) bool { return e.Code == CodeUnverified },
 		func(e *Error) bool { return e.Status == http.StatusForbidden || e.Status == http.StatusUnauthorized },
 	} {
-		for _, err := range errs {
+		for _, r := range replies {
 			var e *Error
-			if errors.As(err, &e) && want(e) {
-				return 0, nil, "", err
+			if errors.As(r.err, &e) && want(e) {
+				return 0, nil, "", r.err
 			}
 		}
 	}

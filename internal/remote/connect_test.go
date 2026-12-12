@@ -1,16 +1,122 @@
 package remote
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/share"
+	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/tailnet"
 )
+
+func TestFindPortProbesOnlyResponsivePreferredPort(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _ := connected(t)
+		var calls atomic.Int32
+		tr := roundTrip(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			time.Sleep(30 * time.Millisecond)
+			return helloReply(r), nil
+		})
+		for _, want := range []int{app.DefaultPort, 9001} {
+			m.known[devbox.DNSName] = want
+			calls.Store(0)
+			port, _, _, err := m.findPort(t.Context(), tr, devbox, nil)
+			synctest.Wait()
+			if err != nil || port != want || calls.Load() != 1 {
+				t.Errorf("preferred port %d: port=%d, err=%v, probes=%d, want one", want, port, err, calls.Load())
+			}
+		}
+	})
+}
+
+func helloReply(r *http.Request) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Request: r,
+		Body: io.NopCloser(strings.NewReader(`{"app":"` + app.ID + `"}`))}
+}
+
+func TestFindPortSlowPreferredPort(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _ := connected(t)
+		start := time.Now()
+		var fallback atomic.Bool
+		tr := roundTrip(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Port() {
+			case strconv.Itoa(app.DefaultPort):
+				time.Sleep(time.Second)
+			case strconv.Itoa(app.FallbackPorts()[0]):
+				fallback.Store(time.Since(start) < time.Second)
+			}
+			return helloReply(r), nil
+		})
+		port, _, _, err := m.findPort(t.Context(), tr, devbox, nil)
+		if err != nil || port != app.DefaultPort || !fallback.Load() {
+			t.Errorf("port=%d, err=%v, probed fallback while waiting=%t", port, err, fallback.Load())
+		}
+	})
+}
+
+func TestFindPortFollowsVerifiedFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, c := connected(t)
+		target := app.FallbackPorts()[0]
+		epoch := signing.NewEpoch()
+		tr := roundTrip(func(r *http.Request) (*http.Response, error) {
+			res := helloReply(r)
+			if r.URL.Port() == strconv.Itoa(target) {
+				res.Header = make(http.Header)
+				signing.Prove(res.Header, r.Header, c.cred.Key, epoch)
+			}
+			return res, nil
+		})
+		start := time.Now()
+		port, _, proven, err := m.findPort(t.Context(), tr, devbox, &c.cred)
+		if err != nil || port != target || proven != epoch || m.known[devbox.DNSName] != target {
+			t.Fatalf("expected the verified fallback %d, got port %d, err=%v", target, port, err)
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Errorf("waited %s to probe after the first port failed", elapsed)
+		}
+	})
+}
+
+func TestPeerUpgradeTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, c := connected(t)
+		client, server := net.Pipe()
+		defer server.Close()
+		c.peerTr = &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			return client, nil
+		}}
+		// The peer reads the request but never answers the upgrade.
+		go func() {
+			r, err := http.ReadRequest(bufio.NewReader(server))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			r.Body.Close()
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		start := time.Now()
+		_, err := c.dialWS(ctx, "/api/events")
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 10*time.Second {
+			t.Errorf("stalled upgrade after %s: %v, parent=%v", time.Since(start), err, ctx.Err())
+		}
+	})
+}
 
 // connectManager returns a manager paired with devbox whose Connect reaches
 // devbox's daemon through reach, with a transport that never reaches the

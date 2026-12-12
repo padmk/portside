@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -312,7 +313,7 @@ func (c *conn) update(fn func()) {
 		c.m.mu.Unlock()
 		return
 	}
-	before, _ := json.Marshal(c.infoLocked())
+	before, state := c.infoLocked(), c.state
 	fn()
 	if jobs := c.jobs; len(jobs) > 0 {
 		c.jobs = nil
@@ -325,9 +326,15 @@ func (c *conn) update(fn func()) {
 		c.finishLocked(jobs)
 	}
 	c.publishForwardedLocked()
-	after, _ := json.Marshal(c.infoLocked())
+	after := c.infoLocked()
+	// Peer, LocalPort and Since are constant for this connection.
+	changed := before.Status != after.Status || before.Error != after.Error ||
+		before.Version != after.Version || !slices.Equal(before.Mirrors, after.Mirrors)
+	latest := c.state
 	c.m.mu.Unlock()
-	c.m.notify(!bytes.Equal(before, after))
+	if changed || !bytes.Equal(state, latest) {
+		c.m.notify(changed)
+	}
 }
 
 func (c *conn) setStatus(status string, err error) {
@@ -415,6 +422,10 @@ var (
 // dialWS opens a signed WebSocket to the remote daemon and checks that the
 // daemon proved it holds the pairing key in its reply.
 func (c *conn) dialWS(ctx context.Context, uri string) (*websocket.Conn, error) {
+	// Bound the upgrade for both the event stream and port tunnels. Once
+	// connected they each run until closed, even after this deadline.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	h := peerHeader(&c.cred, c.currentEpoch(), http.MethodGet, uri, nil)
 	challenge := share.Challenge(h)
 	host, _ := c.address()

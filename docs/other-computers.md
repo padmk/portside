@@ -58,7 +58,7 @@ The shared computer shows a desktop notification when a device pairs, and when a
 
 ## Troubleshooting
 
-- **The other computer is not listed.** Both must be online in Tailscale under the same user, the device must not be tagged, and sharing must be on there. Discovery tries the default port 7878, this daemon's own port and the automatic fallback ports ([Configuration](configuration.md#the-daemons-port)).
+- **The other computer is not listed.** Both must be online in Tailscale under the same user, the device must not be tagged, and sharing must be on there. Discovery tries the last known or saved port first, otherwise this daemon's port. On failure or after 150 ms it checks the remaining candidates in parallel, including 7878 and the [automatic fallback ports](configuration.md#the-daemons-port). All probes share a four-second deadline.
 - **Sharing is on but not active.** `portside share` shows the reason. Usually HTTPS certificates are not enabled for the tailnet, or on Linux the operator setting is missing (see [Before you start](#before-you-start)); the daemon retries every minute. It also refuses to replace a Tailscale Serve entry on its port that it did not create.
 - **The pairing code is refused.** A code works once, for 10 minutes, and is withdrawn after 10 wrong guesses. Get a new one with `portside share code` on the shared computer.
 - **The clocks differ.** Signed requests are accepted within two minutes of the other computer's clock; fix the clock of the computer that is off.

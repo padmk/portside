@@ -453,6 +453,45 @@ func TestForwardingEditThatCannotBeSavedChangesNothing(t *testing.T) {
 	}
 }
 
+func TestMirrorChecksNotifyOnlyOnChanges(t *testing.T) {
+	m, c := connected(t)
+	mirrorState(t, m, c, m.localPort)
+	events := m.Subscribe()
+	defer m.Unsubscribe(events)
+	info := m.SubscribeInfo()
+	defer m.Unsubscribe(info)
+
+	repeats := 0
+	for range 30 {
+		c.update(c.reconcileLocked)
+		select {
+		case <-events:
+			repeats++
+		default:
+		}
+	}
+	if repeats != 0 || len(info) != 0 {
+		t.Errorf("30 checks with no changes: %d state notifications, %d info notifications", repeats, len(info))
+	}
+	if _, err := m.SetForwarding(m.localPort, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || len(info) != 1 {
+		t.Fatal("turning forwarding off must notify both subscribers")
+	}
+	<-events
+	<-info
+	data := []byte(`{"servers":[{"name":"web","port":7878,"pid":43}]}`)
+	var rs remoteState
+	if err := json.Unmarshal(data, &rs); err != nil {
+		t.Fatal(err)
+	}
+	c.apply(data, &rs)
+	if len(events) != 1 || len(info) != 0 {
+		t.Fatal("a new state with unchanged mirrors must reach only the state subscriber")
+	}
+}
+
 func TestForwardedLookupWhileManagerIsLocked(t *testing.T) {
 	m, c := connected(t)
 	const port = 34567
