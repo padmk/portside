@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -243,9 +244,80 @@ func TestGroupActionsOf(t *testing.T) {
 		{Name: "worker", Group: "shop", Status: Stopped, CanStart: true},
 		{Name: "api", Group: "shop", Enabled: true, Status: Crashed, CanStart: true},
 		{Name: "blog", Enabled: true, Status: Stopped, CanStart: true},
+		{Name: "build", Group: "jobs", Status: Stopped, CanStart: true},
 	}
-	want := map[string]GroupActions{"shop": {Start: 1, Stop: 1, Restart: 1}, "": {Start: 1}}
+	want := map[string]GroupActions{"shop": {Start: 1, Stop: 1, Restart: 1}, "": {Start: 1}, "jobs": {}}
 	if got := GroupActionsOf(views); !maps.Equal(got, want) {
 		t.Errorf("GroupActionsOf = %+v, want %+v", got, want)
+	}
+}
+
+func TestGroupTargetNames(t *testing.T) {
+	views := []View{
+		{Name: "web", Group: "shop", Enabled: true, CanStart: true, DependsOn: []string{"db"}},
+		{Name: "db", Group: "base", Enabled: true, CanStart: true},
+		{Name: "blog", Enabled: true, CanStart: true},
+		{Name: "worker", Group: "shop", CanStop: true, CanRestart: true},
+		{Name: "build", Group: "jobs", CanStart: true},
+		{Name: "api", Group: "shop", Enabled: true, CanStart: true, CanStop: true},
+	}
+	groups := []string{"", "jobs", "shop", "shop"}
+	for _, tt := range []struct {
+		verb string
+		want []string
+	}{
+		{"start", []string{"web", "blog", "api"}},
+		{"stop", []string{"worker", "api"}},
+		{"restart", []string{"worker"}},
+		{"delete", nil},
+	} {
+		if got, err := GroupTargetNames(views, groups, tt.verb); err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("GroupTargetNames(%s) = %v, %v, want %v", tt.verb, got, err, tt.want)
+		}
+	}
+	for _, tt := range []struct {
+		groups []string
+		want   string
+	}{
+		{[]string{"shop", "other", ""}, `unknown group "other"`},
+		{[]string{"shop", "", "other"}, "no server is outside a group"},
+	} {
+		got, err := GroupTargetNames(views[:2], tt.groups, "start")
+		if got != nil || err == nil || err.Error() != tt.want {
+			t.Errorf("GroupTargetNames(%q) = %v, %v, want nil, %s", tt.groups, got, err, tt.want)
+		}
+	}
+}
+
+func BenchmarkGroup(b *testing.B) {
+	for _, tc := range []struct{ servers, groups int }{{27, 1}, {27, 6}, {100, 20}, {300, 60}, {300, 300}} {
+		groups := make([]string, tc.groups)
+		for i := 1; i < len(groups); i++ {
+			groups[i] = fmt.Sprintf("project-%03d", i)
+		}
+		views := make([]View, tc.servers)
+		for i := range views {
+			running := i%7 == 0
+			views[i] = View{
+				Name: fmt.Sprintf("server-%03d", i), Group: groups[i%len(groups)], Enabled: i%11 != 0,
+				CanStart: !running, CanStop: running, CanRestart: running,
+			}
+		}
+		b.Run(fmt.Sprintf("%d-%d", tc.servers, tc.groups), func(b *testing.B) {
+			b.Run("actions", func(b *testing.B) {
+				for b.Loop() {
+					GroupActionsOf(views)
+				}
+			})
+			for _, n := range slices.Compact([]int{1, len(groups)}) {
+				b.Run(fmt.Sprintf("start-%d", n), func(b *testing.B) {
+					for b.Loop() {
+						if _, err := GroupTargetNames(views, groups[len(groups)-n:], "start"); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		})
 	}
 }

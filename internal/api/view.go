@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/padmk/portside/internal/config"
@@ -226,26 +225,29 @@ func (v View) HeldWhileRetrying() bool {
 
 // GroupTargets returns the members of a group that a group action applies
 // to, in their order: "start" takes the enabled members that CanStart,
-// "stop" the members that CanStop and "restart" those that CanRestart. Other verbs take none. The daemon picks a bulk request's group
-// targets with it (Supervisor.GroupTargets) and sends how many each action
-// takes (GroupActions), so clients never pick them.
+// "stop" the members that CanStop and "restart" those that CanRestart.
+// Other verbs take none. The same rule picks a bulk request's group
+// targets and counts them for clients.
 func GroupTargets(members []View, verb string) []View {
 	var out []View
-	for _, v := range members {
-		var ok bool
-		switch verb {
-		case "start":
-			ok = v.Enabled && v.CanStart
-		case "stop":
-			ok = v.CanStop
-		case "restart":
-			ok = v.CanRestart
-		}
-		if ok {
-			out = append(out, v)
+	for i := range members {
+		if groupTarget(&members[i], verb) {
+			out = append(out, members[i])
 		}
 	}
 	return out
+}
+
+func groupTarget(v *View, verb string) bool {
+	switch verb {
+	case "start":
+		return v.Enabled && v.CanStart
+	case "stop":
+		return v.CanStop
+	case "restart":
+		return v.CanRestart
+	}
+	return false
 }
 
 // GroupActions is how many members of a group each group action applies to
@@ -260,13 +262,19 @@ type GroupActions struct {
 // by name; "" is the servers without a group.
 func GroupActionsOf(views []View) map[string]GroupActions {
 	out := map[string]GroupActions{}
-	for _, g := range groupsOf(views) {
-		members := membersOf(views, g)
-		out[g] = GroupActions{
-			Start:   len(GroupTargets(members, "start")),
-			Stop:    len(GroupTargets(members, "stop")),
-			Restart: len(GroupTargets(members, "restart")),
+	for i := range views {
+		v := &views[i]
+		counts := out[v.Group]
+		if groupTarget(v, "start") {
+			counts.Start++
 		}
+		if groupTarget(v, "stop") {
+			counts.Stop++
+		}
+		if groupTarget(v, "restart") {
+			counts.Restart++
+		}
+		out[v.Group] = counts
 	}
 	return out
 }
@@ -276,48 +284,35 @@ func GroupActionsOf(views []View) map[string]GroupActions {
 // as GroupTargets picks them from views, in their order.
 // A group no server is in is an error.
 func GroupTargetNames(views []View, groups []string, verb string) ([]string, error) {
-	known := groupsOf(views)
-	picked := map[string]bool{}
+	found := map[string]bool{}
 	for _, g := range groups {
-		if !slices.Contains(known, g) {
+		found[g] = false
+	}
+	picked := map[string]bool{}
+	for i := range views {
+		v := &views[i]
+		if _, requested := found[v.Group]; requested {
+			found[v.Group] = true
+			if groupTarget(v, verb) {
+				picked[v.Name] = true
+			}
+		}
+	}
+	for _, g := range groups {
+		if !found[g] {
 			if g == "" {
 				return nil, errors.New("no server is outside a group")
 			}
 			return nil, fmt.Errorf("unknown group %q", g)
 		}
-		for _, v := range GroupTargets(membersOf(views, g), verb) {
-			picked[v.Name] = true
-		}
 	}
 	var out []string
-	for _, v := range views {
-		if picked[v.Name] {
-			out = append(out, v.Name)
+	for i := range views {
+		if name := views[i].Name; picked[name] {
+			out = append(out, name)
 		}
 	}
 	return out, nil
-}
-
-// groupsOf returns the groups the views are in, in order of appearance.
-func groupsOf(views []View) []string {
-	var out []string
-	for _, v := range views {
-		if !slices.Contains(out, v.Group) {
-			out = append(out, v.Group)
-		}
-	}
-	return out
-}
-
-// membersOf returns the views in group.
-func membersOf(views []View, group string) []View {
-	var out []View
-	for _, v := range views {
-		if v.Group == group {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 // viewRules are the answers of View's rules, sent with each view so that

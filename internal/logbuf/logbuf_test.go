@@ -170,6 +170,42 @@ func TestLogBufferLinesAndTail(t *testing.T) {
 	}
 }
 
+func TestTailFollowsOutputAndOptions(t *testing.T) {
+	lb := NewMemoryLog()
+	check := func(n, width int, want ...string) {
+		t.Helper()
+		for range 2 {
+			got := lb.Tail(n, width)
+			if !slices.Equal(got, want) {
+				t.Fatalf("Tail(%d, %d) = %q, want %q", n, width, got, want)
+			}
+			clear(got) // A caller owns its slice.
+		}
+	}
+	check(2, 20)
+	lb.AppendHistory([]byte("one\r\n\x1b[32mthree\x1b[0m"))
+	check(2, 20, "one", "three")
+	lb.Write([]byte("!\r\n"))
+	check(2, 20, "one", "three!")
+	check(2, 4, "one", "thr…")
+	check(1, 4, "thr…")
+	lb.Clear()
+	check(1, 4)
+	lb.Write([]byte("new"))
+	check(1, 4, "new")
+}
+
+func TestTailDoesNotReparseUnchangedOutput(t *testing.T) {
+	lb := NewMemoryLog()
+	lb.AppendHistory([]byte(strings.Repeat("\x1b[32mrequest completed\x1b[0m\r\n", 600)))
+	// AllocsPerRun warms up once. A repeated state read needs only the
+	// result slice, even with hundreds of lines of terminal output.
+	allocs := testing.AllocsPerRun(10, func() { lb.Tail(6, 240) })
+	if allocs > 2 {
+		t.Fatalf("unchanged log tail took %.0f allocations per read", allocs)
+	}
+}
+
 func TestTimedLinesOneChunkSharesATime(t *testing.T) {
 	lb := NewMemoryLog()
 	put(lb, t0, "a\nb\nc\n")
@@ -403,6 +439,18 @@ func TestLogBufferConcurrent(t *testing.T) {
 				fmt.Fprintf(lb, "line %d\n", i)
 			}
 		})
+		wg.Go(func() {
+			for range 200 {
+				lines := lb.Tail(3, 20)
+				for _, line := range lines {
+					if !strings.HasPrefix(line, "line ") {
+						t.Errorf("concurrent tail read returned %q", line)
+						return
+					}
+				}
+				clear(lines)
+			}
+		})
 	}
 	wg.Go(func() {
 		for i := range 200 {
@@ -414,6 +462,10 @@ func TestLogBufferConcurrent(t *testing.T) {
 		}
 	})
 	wg.Wait()
+	lb.Write([]byte("last\n"))
+	if lines := lb.Tail(3, 20); len(lines) == 0 || lines[len(lines)-1] != "last" {
+		t.Errorf("tail after final write = %q", lines)
+	}
 }
 
 func TestSubscribeReceivesWrites(t *testing.T) {

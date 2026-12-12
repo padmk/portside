@@ -29,10 +29,14 @@ const restartMarker = "\x1b[2m== daemon restarted ==\x1b[0m\r\n"
 // log directory linking to its newest segment.
 type LogBuffer struct {
 	mu    sync.Mutex
-	buf   []byte
+	buf   []byte // append only; trimming and clearing replace the slice
 	marks []mark // when lines began, at most one per second
 	path  string
 	subs  map[chan []byte]struct{}
+	tail  struct {
+		n, width int
+		lines    func() []string
+	}
 }
 
 // mark records that the line starting at off in buf began at at. A line
@@ -98,6 +102,7 @@ func (lb *LogBuffer) appendOutput(p []byte, history bool) {
 	}
 	lb.markLines(chunk, at)
 	lb.buf = append(lb.buf, chunk...)
+	lb.tail.lines = nil
 	if len(lb.buf) > logBufferSize {
 		cut := len(lb.buf) - logBufferSize*3/4
 		if i := bytes.IndexByte(lb.buf[cut:], '\n'); i >= 0 {
@@ -183,6 +188,7 @@ func (lb *LogBuffer) Raw() []byte {
 func (lb *LogBuffer) Clear() {
 	lb.mu.Lock()
 	lb.buf, lb.marks = nil, nil
+	lb.tail.lines = nil
 	lb.mu.Unlock()
 }
 
@@ -191,8 +197,19 @@ func (lb *LogBuffer) Clear() {
 // every state broadcast.
 func (lb *LogBuffer) Tail(n, width int) []string {
 	lb.mu.Lock()
-	raw := append([]byte(nil), lb.buf[max(len(lb.buf)-16<<10, 0):]...)
+	// Keep just the last request until the output changes. Readers share
+	// the rendering outside the lock. Writers never change existing bytes.
+	if lb.tail.lines == nil || lb.tail.n != n || lb.tail.width != width {
+		raw := lb.buf[max(len(lb.buf)-16<<10, 0):]
+		lb.tail.n, lb.tail.width = n, width
+		lb.tail.lines = sync.OnceValue(func() []string { return plainTail(raw, n, width) })
+	}
+	render := lb.tail.lines
 	lb.mu.Unlock()
+	return slices.Clone(render())
+}
+
+func plainTail(raw []byte, n, width int) []string {
 	lines := PlainLines(raw, 0)
 	out := make([]string, 0, n)
 	for i := len(lines) - 1; i >= 0 && len(out) < n; i-- {
