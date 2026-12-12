@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **macOS:** The menu bar shows the connected computer and this Mac in separate collapsible lists. Each puts active servers first and sorts both parts by name. Use the menu beside a computer for group actions, Start All and Stop All.
+
 - **macOS:** Click a running web server in the menu bar to open its site at its named address. The info button opens its dashboard.
 
 ## 0.13.0

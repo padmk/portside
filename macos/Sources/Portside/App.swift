@@ -4,9 +4,8 @@ import SwiftUI
 /// Actions the menu panel asks the app to perform.
 @MainActor
 struct AppActions {
-    let openDashboard: (String?) -> Void
-    /// Opens a server in the dashboard on its terminal.
-    let openLogs: (String) -> Void
+    let openDashboard: () -> Void
+    let showServer: (MenuComputer, String, Bool) -> Void
     let openURL: (String) -> Void
     let copy: (String) -> Void
     let installCLI: () -> Void
@@ -33,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         AppIconStyle.apply()
         _ = LoginItem.isEnabled // records the setting for the CLI
         notifier.setUp()
-        notifier.onRestart = { [weak self] name in self?.store.perform("restart", name) }
+        notifier.onRestart = { [weak self] name in self?.store.perform("restart", name, on: .local) }
         notifier.onShow = { [weak self] name, terminal in self?.showLocalServer(name, terminal: terminal) }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -43,10 +42,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
         let actions = AppActions(
-            openDashboard: { [weak self] name in
-                if let name { self?.showLocalServer(name, terminal: false) } else { self?.openDashboard(route: nil) }
+            openDashboard: { [weak self] in self?.openDashboard(route: nil) },
+            showServer: { [weak self] computer, name, terminal in
+                guard let self, self.store.accepts(computer) else { return }
+                if computer.isLocal {
+                    self.showLocalServer(name, terminal: terminal)
+                } else {
+                    self.openDashboard(route: computer.route(name, terminal: terminal))
+                }
             },
-            openLogs: { [weak self] name in self?.showLocalServer(name, terminal: true) },
             openURL: { [weak self] url in
                 self?.popover.performClose(nil)
                 if let u = URL(string: url) { NSWorkspace.shared.open(u) }
@@ -180,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// computer, it asks to disconnect first, since the dashboard would
     /// otherwise show the other computer's server of that name.
     private func showLocalServer(_ name: String, terminal: Bool) {
-        openLocal(route: "/" + name + (terminal ? "/terminal" : ""),
+        openLocal(route: MenuComputer.local.route(name, terminal: terminal),
                   question: { "Disconnect from \($0) to show \(name) on this computer?" },
                   confirm: "Disconnect and Show")
     }

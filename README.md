@@ -43,7 +43,7 @@
 
 <p align="center"><img src="design/screenshots/agents.png" width="900" alt="Settings on the coding agents: Claude Code and Codex with their MCP server and skill, Connect, and the prompt to copy for an agent"></p>
 
-On macOS, click a running web server in the [menu bar](docs/dashboard.md#menu-bar-app-macos) to open its site in your default browser.
+On macOS, the [menu bar](docs/dashboard.md#menu-bar-app-macos) shows both computers, with active servers first on each. Click a running web server to open its site in your default browser.
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="design/screenshots/menubar-dark.png"><img src="design/screenshots/menubar-light.png" width="420" alt="The menu bar panel: every server with its project icon, state, memory and port, grouped by project"></picture></p>
 

@@ -4,9 +4,11 @@ In a terminal, also over SSH, [`portside tui`](tui.md) shows the same servers, l
 
 ## Menu bar app (macOS)
 
-The status icon shows whether everything runs, something is starting, or a server or one of its containers needs attention. Its panel lists every server with its project icon and start, stop, restart, open and logs, plus group actions; the dashboard opens in its own window.
+The status icon and the CPU and memory totals describe this Mac. The panel lists the [connected computer](other-computers.md#work-on-the-other-computer) first, in purple, then this Mac if it has servers. Click either heading to collapse or expand its list. The panel remembers each choice.
 
-Click a running server to open its `<name>.localhost` address in your default browser, including any configured `open` path. Hover and click the info button to show its dashboard instead. For stopped servers and workers without an address, clicking the row opens the dashboard. Right-click for the direct and named addresses when available.
+Each computer lists active servers first, then the rest, alphabetically within each part. Active names are bold and running rows have a green tint. The group appears beside the name. The **…** menu in each heading starts or stops servers on that computer, all at once or by group.
+
+Click a running server to open its `<name>.localhost` or `<name>.<computer>.localhost` address in your default browser, including any configured `open` path. Hover and click the info button to show its dashboard instead. For stopped servers and workers without an address, clicking the row opens the dashboard. Right-click for the direct and named addresses when available.
 
 A crash arrives as a notification with **Restart** and **Show Logs** once the restart policy gives up: one per crash, not one per attempt. A container that turns unhealthy or fails sends one too. More in [How it works](how-it-works.md#the-macos-app).
 

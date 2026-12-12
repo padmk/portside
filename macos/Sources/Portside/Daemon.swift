@@ -10,7 +10,6 @@ struct DaemonState: Decodable {
     /// The servers, read only from a daemon whose API the app drives
     /// (`Health.drivable`); empty from an older one, which the app does not show.
     let servers: [Server]
-    let groups: [String]?
     /// For each group the servers are in ("" for those without one), how
     /// many members each group action applies to, as the daemon picks them.
     let groupActions: [String: GroupActions]?
@@ -21,7 +20,7 @@ struct DaemonState: Decodable {
     let paired: [PairedDevice]?
 
     private enum CodingKeys: String, CodingKey {
-        case daemon, config, servers, groups, groupActions, docker, remote, paired
+        case daemon, config, servers, groupActions, docker, remote, paired
     }
 
     init(from decoder: Decoder) throws {
@@ -29,7 +28,6 @@ struct DaemonState: Decodable {
         daemon = try c.decode(Health.self, forKey: .daemon)
         config = try c.decode(ConfigInfo.self, forKey: .config)
         servers = daemon.drivable ? try c.decode([Server].self, forKey: .servers) : []
-        groups = try c.decodeIfPresent([String].self, forKey: .groups)
         groupActions = daemon.drivable ? try c.decodeIfPresent([String: GroupActions].self, forKey: .groupActions) : nil
         docker = try c.decodeIfPresent(DockerState.self, forKey: .docker)
         remote = try c.decodeIfPresent(RemoteInfo.self, forKey: .remote)
@@ -42,8 +40,6 @@ struct DaemonState: Decodable {
 struct GroupActions: Decodable, Equatable {
     let start: Int
     let stop: Int
-
-    static let none = GroupActions(start: 0, stop: 0)
 }
 
 struct PairedDevice: Decodable {
@@ -54,12 +50,17 @@ struct PairedDevice: Decodable {
     let since: String?
 }
 
-struct RemoteInfo: Decodable, Equatable {
-    struct Peer: Decodable, Equatable {
+struct RemoteInfo: Decodable, Hashable {
+    struct Peer: Decodable, Hashable {
         let name: String
+        let dnsName: String
+        let label: String
     }
 
     let peer: Peer
+    let localPort: Int
+    let since: String
+    let status: String
 }
 
 struct DockerState: Decodable {

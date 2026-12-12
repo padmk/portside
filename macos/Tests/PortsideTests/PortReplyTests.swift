@@ -7,7 +7,7 @@ struct PortReplyTests {
         let json = #"""
         {
           "daemon":{"version":"test","api":4},"config":{"path":"/c"},
-          "remote":{"peer":{"name":"box"},"mirrors":[{"port":3000,"local":4000,"state":"mirrored"}]},
+          "remote":{"peer":{"name":"box","dnsName":"box.test","label":"box"},"status":"open","localPort":7878,"since":"now","mirrors":[{"port":3000,"local":4000,"state":"mirrored"}]},
           "servers":[
             {"name":"db","dirDisplay":"~/db","port":3000,"cpu":0,"mem":0,"display":"external",
              "hasProcess":false,"isUp":false,"canStart":true,"canStop":false,"canRestart":false,
@@ -22,7 +22,7 @@ struct PortReplyTests {
         let remote = try #require(state.remote)
         // The menu reads forwarding from the server rows. Remapping a port
         // changes those rows, not which computer the dashboard shows.
-        let peer = try JSONDecoder().decode(RemoteInfo.self, from: Data(#"{"peer":{"name":"box"}}"#.utf8))
+        let peer = try JSONDecoder().decode(RemoteInfo.self, from: Data(#"{"peer":{"name":"box","dnsName":"box.test","label":"box"},"status":"open","localPort":7878,"since":"now"}"#.utf8))
         #expect(remote == peer)
         #expect(state.servers.map(\.forwardedFrom) == [nil, remote.peer.name])
         #expect(state.servers.first?.external?.known == true)

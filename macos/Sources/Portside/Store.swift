@@ -31,7 +31,6 @@ final class Store {
     /// Project icons by server name, fetched once for servers that have one.
     private(set) var icons: [String: NSImage] = [:]
     @ObservationIgnored private var iconRequests: [String: IconRequest] = [:]
-    private(set) var groups: [String] = []
     /// What each group's actions apply to, as the daemon sent it.
     private(set) var groupActions: [String: GroupActions] = [:]
     /// Containers that need attention, by server.
@@ -134,7 +133,10 @@ final class Store {
         case .notRunning(configError: nil), .refused, .unreachable: return ["Daemon not reachable"]
         case .connected: break
         }
-        if servers.isEmpty { return ["No servers yet"] }
+        if servers.isEmpty {
+            if let remote { return ["Dashboard shows \(remote.peer.name)"] }
+            return ["No servers yet"]
+        }
         let s = summary
         // Tasks only (oneshot): no servers to count as running.
         var parts = [s.total > 0
@@ -266,66 +268,14 @@ final class Store {
     /// the signed upgrade and again in its reply; an upgrade refused for an
     /// old epoch (the daemon restarted) is tried once more after a new handshake.
     private func listen(_ api: APIClient, step id: Int) async throws {
-        let base = api.base, token = api.token
-        var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)!
-        comps.scheme = "ws"
-        comps.path = "/api/events"
-        // usage=0: the panel is closed until told otherwise (daemons without
-        // usage sampling ignore it).
-        comps.queryItems = [URLQueryItem(name: "notifier", value: "1"), URLQueryItem(name: "usage", value: "0")]
-        var retried = false
-        while true {
-            let epoch = try await DaemonHandshake.shared.epoch(base: base, token: token)
-            // Cancelled during the handshake: no socket may open for a step that ended.
-            if Task.isCancelled { return }
-            var req = URLRequest(url: comps.url!)
-            guard let challenge = RequestSigner.sign(&req, token: token, epoch: epoch) else { throw DaemonError.unverified }
-            let ws = DaemonSession.shared.webSocketTask(with: req)
-            ws.maximumMessageSize = 32 << 20
-            task = ws
+        let query = [URLQueryItem(name: "notifier", value: "1"), URLQueryItem(name: "usage", value: "0")]
+        try await api.events(path: "api/events", query: query, opened: { socket in
+            task = socket
             takesUsage = false
-            ws.resume()
-            defer { ws.cancel(with: .goingAway, reason: nil) }
-            var msg: URLSessionWebSocketTask.Message
-            do {
-                msg = try await Self.receive(ws)
-            } catch {
-                guard (ws.response as? HTTPURLResponse)?.statusCode == 401 else { throw error }
-                if !retried, await DaemonHandshake.shared.renewed(base: base, token: token, after: epoch) {
-                    retried = true
-                    continue
-                }
-                throw DaemonError.refused
+        }) { epoch, data in
+            if let state = try? JSONDecoder().decode(DaemonState.self, from: data) {
+                send(.stateReceived(step: id, epoch: epoch, state))
             }
-            guard let http = ws.response as? HTTPURLResponse,
-                  RequestSigner.proven(http, token: token, challenge: challenge) != nil else {
-                await DaemonHandshake.shared.forget(base)
-                throw DaemonError.unverified
-            }
-            while true {
-                if Task.isCancelled { return }
-                let data: Data
-                switch msg {
-                case .string(let s): data = Data(s.utf8)
-                case .data(let d): data = d
-                @unknown default: data = Data()
-                }
-                if let state = try? JSONDecoder().decode(DaemonState.self, from: data) {
-                    send(.stateReceived(step: id, epoch: epoch, state))
-                }
-                if Task.isCancelled { return }
-                msg = try await Self.receive(ws)
-            }
-        }
-    }
-
-    /// The socket's next message. Cancelling the task closes the socket, since
-    /// a pending receive does not end on cancellation by itself.
-    private static func receive(_ ws: URLSessionWebSocketTask) async throws -> URLSessionWebSocketTask.Message {
-        try await withTaskCancellationHandler {
-            try await ws.receive()
-        } onCancel: {
-            ws.cancel(with: .goingAway, reason: nil)
         }
     }
 
@@ -341,17 +291,12 @@ final class Store {
         }
         configPath = state.config.path
         notifyOnCrash = state.config.notify ?? true
-        groups = state.groups ?? []
         groupActions = state.groupActions ?? [:]
         servers = state.servers
         stateRemote = state.remote
         loadIcons()
-        var issues: [String: [Container]] = [:]
-        for c in state.docker?.containers ?? [] {
-            for name in c.issueFor ?? [] { issues[name, default: []].append(c) }
-        }
-        containerIssues = issues
-        announce(state.servers, issues, state.paired ?? [])
+        containerIssues = state.menuIssues
+        announce(state.servers, containerIssues, state.paired ?? [])
     }
 
     /// Notifies once per crash the daemon gave up on (not while it restarts
@@ -404,30 +349,6 @@ final class Store {
         }
     }
 
-    struct Section {
-        let id: String
-        /// nil for the ungrouped servers.
-        let group: String?
-        let servers: [Server]
-        /// How many members each of the group's actions applies to, as the
-        /// daemon picks them; none for the ungrouped section, which has no
-        /// group actions.
-        let actions: GroupActions
-    }
-
-    /// Servers grouped as the dashboard shows them: groups first, ungrouped last.
-    var sections: [Section] {
-        var out: [Section] = []
-        for g in groups {
-            let members = servers.filter { $0.group == g }
-            if !members.isEmpty { out.append(Section(id: "group:" + g, group: g, servers: members, actions: groupActions[g] ?? .none)) }
-        }
-        // Ungrouped, and servers of a group no longer in the config (one still stopping after its removal).
-        let rest = servers.filter { !groups.contains($0.group ?? "") }
-        if !rest.isEmpty { out.append(Section(id: "ungrouped", group: nil, servers: rest, actions: .none)) }
-        return out
-    }
-
     /// An icon fetch: the epoch of the daemon asked and, after a failure, when it failed.
     private struct IconRequest {
         let epoch: String
@@ -440,7 +361,7 @@ final class Store {
     /// yet; a server whose icon fails keeps its initials tile until a later
     /// state asks again, a minute after the failure or from another daemon.
     private func loadIcons() {
-        guard stateRemote == nil, let session = daemon.session else { return }
+        guard let session = daemon.session else { return }
         let now = Date()
         for v in servers where v.hasIcon == true && icons[v.name] == nil {
             if let r = iconRequests[v.name], r.epoch == session.epoch {
@@ -451,8 +372,8 @@ final class Store {
             Task { [weak self] in
                 let image = (try? await api.get("api/servers/\(name)/icon")).flatMap(NSImage.init(data:))
                 guard let self else { return }
-                // Only for the daemon asked, while the dashboard shows this computer.
-                let current = self.daemon.session?.epoch == epoch && self.stateRemote == nil
+                // Only for the daemon asked, even while the dashboard shows a peer.
+                let current = self.daemon.session?.epoch == epoch
                 if current, let image {
                     self.icons[name] = image
                 } else if current {
@@ -483,9 +404,17 @@ final class Store {
         }
     }
 
-    func perform(_ action: String, _ name: String) {
-        guard let api = requireAPI() else { return }
-        report { try await api.post("api/servers/\(name)/\(action)") }
+    func accepts(_ computer: MenuComputer) -> Bool {
+        guard connected, computer.available(with: remote) else {
+            lastError = "This computer is no longer connected."
+            return false
+        }
+        return true
+    }
+
+    func perform(_ action: String, _ name: String, on computer: MenuComputer) {
+        guard accepts(computer), let api = requireAPI() else { return }
+        report { try await api.post("\(computer.apiPath)/servers/\(name)/\(action)") }
     }
 
     /// Has the daemon free `port`, which `holder` holds; it starts
@@ -498,12 +427,12 @@ final class Store {
 
     /// Runs an action on a group's members, which the daemon picks, or on
     /// every server.
-    func bulk(_ action: String, group: String? = nil) {
-        guard let api = requireAPI() else { return }
+    func bulk(_ action: String, on computer: MenuComputer, group: String? = nil) {
+        guard accepts(computer), let api = requireAPI() else { return }
         var body: [String: Any] = ["action": action]
         if let group { body["groups"] = [group] } else { body["all"] = true }
         report { [self] in
-            let data = try await api.post("api/bulk", body: body)
+            let data = try await api.post("\(computer.apiPath)/bulk", body: body)
             // The request succeeds as a whole; individual servers can still fail.
             let results = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["results"] as? [[String: Any]] ?? []
             let failures = results.compactMap { r -> String? in

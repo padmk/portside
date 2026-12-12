@@ -147,7 +147,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
                 navigations.setObject(NavigationTag(.window(id)), forKey: navigation)
             }
         case .setHash(let route):
-            webView.evaluateJavaScript("location.hash = " + jsString("#" + route))
+            let hash = jsString("#" + route)
+            webView.evaluateJavaScript("(\(Self.menuNavigation))(\(hash), true)")
         case let .startTimer(id, delay):
             timer?.task.cancel()
             timer = (id, Task { @MainActor [weak self] in
@@ -337,6 +338,26 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
         webKit(.navigation(failed), .failed(shownRoute: shownRoute()))
     }
 
+    /// Bind menu links to the same history.state.machine that the dashboard
+    /// checks before selecting a server. On a cold sign-in do this before the
+    /// page reads its hash. On an existing page publish both values at once.
+    static let menuNavigation = #"""
+    (hash, live) => {
+        const match = /^#\/@([a-zA-Z0-9.-]*)(\/[a-z0-9-]+(?:\/terminal)?)$/.exec(hash)
+        if (!match) {
+            if (live) location.hash = hash
+            return
+        }
+        const target = '#' + match[2]
+        if (live) {
+            history.pushState({machine: match[1]}, '', target)
+            window.dispatchEvent(new HashChangeEvent('hashchange'))
+        } else {
+            history.replaceState({machine: match[1]}, '', target)
+        }
+    }
+    """#
+
     /// The app's state the dashboard reads at document start: whether the app
     /// opens at login, whether the user has chosen (kept by the app, since
     /// the dashboard's origin changes with each cold start of the daemon), and
@@ -345,7 +366,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
         let content = webView.configuration.userContentController
         content.removeAllUserScripts()
         let source = "window.\(AppBridge.global) = Object.freeze({ loginItem: \(LoginItem.isEnabled), loginItemDecided: \(LoginItem.decided), appIcon: \(jsString(AppIconStyle.current.rawValue)) })"
-        content.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        content.addUserScript(WKUserScript(source: source + ";(\(Self.menuNavigation))(location.hash, false)", injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 
     /// Whether a bridge message comes from the dashboard's own page.
