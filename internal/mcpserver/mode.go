@@ -52,7 +52,8 @@ server in your own shell. In a linked git worktree of a server's repository (not
 pass your working directory as dir: ensure_server then runs a temporary copy of the server from your worktree.
 Read server_logs (match narrows it to e.g. "error|warn") before restarting a crashed server.`
 	change := `Use container_action for authorized container changes; recreate waits for its output.
-Do not stop or restart servers the user did not ask about.`
+Restart a server of the project you are working on when your change needs it; ask the user
+before stopping or restarting a server of another project.`
 	switch m {
 	case ReadOnly:
 		use = `or ask the user to start it. These tools only read: never launch a managed server in your

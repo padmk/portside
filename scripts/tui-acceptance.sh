@@ -98,9 +98,12 @@ for _ in $(seq 100); do
 	sleep 0.1
 done
 
-api() {
-	curl -fsS -o /dev/null -H "Authorization: Bearer $(cat "$work/state/auth-token")" -X POST "http://127.0.0.1:$port/api/servers/$1/$2" -d '{}'
-}
+api() (
+	set +x
+	# Keep the token out of command arguments and shell traces.
+	sed 's/^/Authorization: Bearer /' "$work/state/auth-token" |
+		curl -fsS -o /dev/null -H @- -X POST "http://127.0.0.1:$port/api/servers/$1/$2" -d '{}'
+)
 
 for s in web api blog; do api "$s" start; done
 sleep 3

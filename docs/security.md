@@ -26,7 +26,11 @@ Every API call needs the token in `auth-token` in the state directory (mode `060
 
 Each kind of HMAC has its own number of newline-joined parts, so one can never pass for another. The daemon accepts a signature within two minutes of its clock, each nonce once, and only for its current epoch; a client refused after a daemon restart repeats the handshake. A program that takes the daemon's port while the daemon is not running, for example under another account, therefore gets no signature, and one captured from an earlier daemon is refused by the next. Other accounts on the same machine cannot read the token and so cannot use the API.
 
-For manual use, the daemon also accepts the token as `Authorization: Bearer <token>`, for example `curl -H "Authorization: Bearer $(cat ~/.local/state/portside/auth-token)" http://127.0.0.1:7878/api/state`. No shipped client sends it, and anything you send it to can reuse it.
+For manual use, the daemon also accepts a bearer token. Only send it to your own daemon. Anything you send it to can reuse it. Pipe the header to keep it out of process arguments.
+
+```sh
+sed 's/^/Authorization: Bearer /' ~/.local/state/portside/auth-token | curl -H @- http://127.0.0.1:7878/api/state
+```
 
 ## The dashboard host and session
 

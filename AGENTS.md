@@ -2,6 +2,8 @@
 
 Local dev-server manager: Go daemon + CLI (`cmd/portside`) with an embedded React dashboard (`web/`) and a Swift menu bar app (`macos/`). Built for macOS 26 or later and Linux (x86-64, arm64), both first-class; the menu bar app is macOS-only, and on Linux the dashboard runs in a browser. Keep both platforms working: Linux paths compile and are vetted, and CI runs the systemd user service end to end. Unix-only (process groups, PTYs).
 
+When `AGENTS.local.md` exists in the repository root, read it too: it holds a maintainer's personal notes and is not tracked.
+
 ## Commands
 
 ```sh
@@ -23,9 +25,10 @@ pnpm --dir web check:contrast   # WCAG AA for every theme
 
 - Check a change with `make accept` while it is written (`RUN=` for the tests it touches, `MUTANTS=` for the mutants of the rules it touches; changes are judged against the merge base with `CHANGE_BASE`, default `origin/main`). Before it is committed, run the full suite: `make check` (which runs `make lint`), `make mutants` and `make app`.
 - `PORTSIDE_DEV_ORIGIN=5173` lets the dashboard host at that port write to the dev daemon. The dashboard host is new on each cold start of a daemon (`<state>/dashboard-host`).
-- Clients sign every request with the token in `<state>/auth-token` (never sent); for a manual call, `curl -H "Authorization: Bearer $(cat <state>/auth-token)"` works.
+- Clients sign requests with the token in `<state>/auth-token`. For a manual loopback call, pipe the bearer header into `curl -H @-` so the token stays out of process arguments.
 - `scripts/linux-service-e2e.sh <binary>` runs the systemd user service end to end with the default config and state locations: run it only on a disposable machine such as an OrbStack one, never on the owner's.
 - `scripts/bench-idle.sh` measures an idle isolated daemon; its numbers are in `docs/how-it-works.md` "Periodic checks".
+- Background shell jobs started with `&` ignore SIGINT, so a test whose child traps `INT` fails under them; run such loops through `perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' <command>`. In a Linux container, run the tests with `docker run --init` and iproute2 installed (the tests use `ss`).
 - `scripts/tui-acceptance.sh <binary> <port> <work dir>` measures the terminal UI's idle CPU, a log flood and the help's latency in a pty against an isolated daemon; its numbers are in `docs/tui.md` "Quality bar".
 
 CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull requests: `make build`, the notices check, `go vet`, `make lint`, `make test`, `pnpm audit`, `govulncheck`, the contrast check and the Linux service end to end. The macOS job builds the app and runs `make lint` and `make test`. CodeQL scans Go and TypeScript. macOS runners are expensive, so push finished work in batches. Releases run from a `v*` tag with a `CHANGELOG.md` section; see [docs/development.md](docs/development.md#releases).
@@ -33,6 +36,11 @@ CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull reques
 ## Constraints
 
 - On a Mac where Portside is installed with Homebrew (the owner's machines), never run `make app-install` or `make install`: they overwrite the installed app and command. Use `make dev-daemon`, `scripts/onboarding-preview.sh` or an isolated instance: `PORTSIDE_CONFIG=/tmp/x/portside.toml PORTSIDE_STATE_DIR=/tmp/x/state` with `port = <free port>` in that config. The user's real daemon runs on :7878; do not stop it or its servers.
+- Shell exports do not carry over between an agent's separate commands: give every command for an isolated daemon (`daemon stop`, `status`, `tui`) its `PORTSIDE_CONFIG` and `PORTSIDE_STATE_DIR` inline, or stop it by a checked PID. Without them the command reaches the real daemon on :7878. Trash an isolated instance's directory only after its daemon has exited.
+- The daemon is the one source of truth and the one place that decides: the dashboard, the macOS app, the terminal UI and the CLI show its state and send it actions. The only logic outside it is starting or updating a daemon that is not running, and that lives in the Go command, not in Swift; the app draws the state stream the command gives it.
+- Write no backward-compatibility code: no readers of old state or wire formats, migrations or old protocols. A breaking change ships with a `CHANGELOG.md` note saying what to do (for example, stop the daemon before updating). Downgrades are refused, not supported.
+- Defaults stay capable: MCP mode `full` for setup and the dashboard, with `read-only`, `start` and `--dir` as opt-in CLI flags. Add no confirmation steps or mode pickers for safety alone.
+- A change to a security or safety guarantee (MCP modes and scope, auth, path checks) comes with focused tests that call the code as users do and fail if the guarantee regresses.
 - Never use the em dash character in code, comments, UI copy or docs.
 - Keep the product name out of identifiers; derive user-visible names and env vars from `internal/app`, the only place the name is defined.
 - macOS builds target Apple Silicon only (arm64) and macOS 26 or later; keep `macos/Package.swift`, `macos/Resources/Info.plist`, the cask template, the CI runners, `scripts/build-macos-app.sh` and `.goreleaser.yaml` in line with the README requirements.
