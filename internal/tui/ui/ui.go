@@ -288,7 +288,7 @@ type FocusListMsg struct{}
 // command naming a server); it becomes the target too.
 type SelectMsg struct{ Item Selection }
 
-// Mode is the input mode the footer shows (design/tui.md "Modes"). Outside
+// Mode is the input mode the footer shows. Outside
 // ModeNormal the root model passes key presses to the focused pane's Update
 // instead of the key engine.
 type Mode int

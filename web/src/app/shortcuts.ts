@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import type { ServerView } from '../api/types'
-import type { Key } from '../i18n'
 import { closeServer, onContainersPage, openContainers, selectServer } from '../state/route'
 import { closeDialog, openAddServer, openDialog, showTerminal } from '../state/ui'
 import { isPaletteKey, isSettingsKey, paletteKey, settingsMod } from '../ui/keys'
@@ -16,43 +15,43 @@ import {
 
 /** The shortcut sheet and the key handler below describe the same set of keys. */
 export interface ShortcutGroup {
-  title: Key
-  items: { keys: string[]; label: Key; chord?: boolean }[]
+  title: string
+  items: { keys: string[]; label: string; chord?: boolean }[]
 }
 
 export const SHORTCUTS: ShortcutGroup[] = [
   {
-    title: 'shortcuts.nav',
+    title: 'Move around',
     items: [
-      { keys: ['j'], label: 'shortcuts.next' },
-      { keys: ['k'], label: 'shortcuts.prev' },
-      { keys: ['Enter'], label: 'shortcuts.openDetail' },
-      { keys: ['Esc'], label: 'shortcuts.back' },
-      { keys: ['/'], label: 'shortcuts.filter' },
+      { keys: ['j'], label: 'Next server' },
+      { keys: ['k'], label: 'Previous server' },
+      { keys: ['Enter'], label: 'Open details' },
+      { keys: ['Esc'], label: 'Back to the overview' },
+      { keys: ['/'], label: 'Filter servers' },
     ],
   },
   {
-    title: 'shortcuts.server',
+    title: 'Selected server',
     items: [
-      { keys: ['s'], label: 'shortcuts.startStop' },
-      { keys: ['r'], label: 'shortcuts.restart' },
-      { keys: ['o'], label: 'shortcuts.openUrl' },
-      { keys: ['mod', 'F'], label: 'shortcuts.find' },
+      { keys: ['s'], label: 'Start or stop' },
+      { keys: ['r'], label: 'Restart' },
+      { keys: ['o'], label: 'Open in the browser' },
+      { keys: ['mod', 'F'], label: 'Search the output' },
     ],
   },
   {
-    title: 'shortcuts.global',
+    title: 'Anywhere',
     items: [
-      { keys: ['mod', paletteKey], label: 'shortcuts.palette' },
-      { keys: ['c'], label: 'shortcuts.cards' },
-      { keys: ['l'], label: 'shortcuts.list' },
-      { keys: ['g', 'p'], label: 'shortcuts.ports', chord: true },
-      { keys: ['g', 'd'], label: 'shortcuts.containers', chord: true },
-      { keys: ['g', 'c'], label: 'shortcuts.config', chord: true },
-      { keys: ['g', 's'], label: 'shortcuts.settings', chord: true },
-      { keys: [settingsMod, ','], label: 'shortcuts.settings' },
-      { keys: ['g', 'a'], label: 'shortcuts.add', chord: true },
-      { keys: ['?'], label: 'shortcuts.help' },
+      { keys: ['mod', paletteKey], label: 'Command palette' },
+      { keys: ['c'], label: 'Show cards' },
+      { keys: ['l'], label: 'Show list' },
+      { keys: ['g', 'p'], label: 'Ports', chord: true },
+      { keys: ['g', 'd'], label: 'Containers', chord: true },
+      { keys: ['g', 'c'], label: 'Edit config', chord: true },
+      { keys: ['g', 's'], label: 'Settings', chord: true },
+      { keys: [settingsMod, ','], label: 'Settings' },
+      { keys: ['g', 'a'], label: 'Add server', chord: true },
+      { keys: ['?'], label: 'This list' },
     ],
   },
 ]

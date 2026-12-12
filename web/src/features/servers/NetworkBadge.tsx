@@ -1,7 +1,6 @@
 import { useId, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { Wifi } from 'lucide-react'
-import { t } from '../../i18n'
 import { openDialog } from '../../state/ui'
 import { useLive } from '../../state/live'
 import { containersOf } from '../containers/status'
@@ -24,28 +23,28 @@ export function NetworkBadge({ port, fix, server }: Props) {
   // The popover lives in body: the badge sits in headings, which take no blocks.
   const hidePopover = () => document.getElementById(id)?.hidePopover()
   const pop = (
-    <div id={id} popover="auto" className="net-pop" style={anchor} role="dialog" aria-label={t('network.badge')}>
-      <p className="net-pop-title">{port > 0 ? t('network.title', { port }) : t('network.titleServer')}</p>
-      <p>{t('network.body')}</p>
-      <p>{t(fix.text)}</p>
+    <div id={id} popover="auto" className="net-pop" style={anchor} role="dialog" aria-label="May be reachable from the network">
+      <p className="net-pop-title">{port > 0 ? `Port ${port} may be reachable from the network` : 'This server may be reachable from the network'}</p>
+      <p>It listens on more than 127.0.0.1, so unless a firewall blocks it, other devices on the same network, such as public Wi-Fi, can connect to it.</p>
+      <p>{fix.text}</p>
       {fix.code && <code className="net-code">{fix.code}</code>}
       {server && (
         <>
-          <p>{t('network.lan', { name: server })}</p>
+          <p>{`Meant to be reachable? Add this to [servers.${server}] to hide this notice:`}</p>
           <code className="net-code">lan = true</code>
         </>
       )}
-      <p>{t('network.pair')}</p>
+      <p>To use it from your other Mac, connect the two computers instead.</p>
       <button type="button" className="btn btn--sm" onClick={() => { hidePopover(); openDialog({ kind: 'computers' }) }}>
-        {t('remote.title')}
+        Computers
       </button>
     </div>
   )
   return (
     <>
-      <button type="button" className="chip chip--warn net-badge" popoverTarget={id} style={anchor} title={t('network.badgeHint')}>
+      <button type="button" className="chip chip--warn net-badge" popoverTarget={id} style={anchor} title="May be reachable from the network: show how to keep it on this computer">
         <Wifi size={12} aria-hidden="true" />
-        {t('network.badge')}
+        May be reachable from the network
       </button>
       {createPortal(pop, document.body)}
     </>

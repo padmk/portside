@@ -1,4 +1,3 @@
-import { t } from '../i18n'
 import { CopyButton } from './CopyButton'
 
 /** A shell command to copy, shown with a prompt unless `prompt` is false. */
@@ -9,7 +8,7 @@ export function CommandLine({ command, prompt = true }: { command: string; promp
         {prompt && <span aria-hidden="true">$ </span>}
         {command}
       </code>
-      <CopyButton text={command} label={t('common.copyCommand', { command })} size={13} />
+      <CopyButton text={command} label={`Copy command ${command}`} size={13} />
     </div>
   )
 }

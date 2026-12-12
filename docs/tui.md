@@ -48,6 +48,8 @@ One row per process listening on a TCP port, sorted by port: the port, the proce
 
 The keys are the ones lazygit and lazydocker use for the same things. `?` lists every key: the essentials first (moving, panes, tabs, open, back, the menu, the palette, the command line, quit), then the focused pane's, with which lines show (`lines 1-31 of 85`) when they do not all fit; `x` shows the focused pane's actions as a menu; `ctrl+p` finds any action or server by typing. Every action is also a command: the Command column is what the [command line](#command-line) takes, with its argument in brackets when it is optional (the cursor's item is used without it) and in angle brackets when it is required.
 
+Where a key differs from those tools, it is because the key does something else here: `?` lists the keys since `x` is the menu that runs actions, `space` starts or stops, `c` clears the scrollback, `ctrl+p` opens the palette and `R` reconnects to the daemon.
+
 ### Everywhere
 
 | Keys | Action | Command |
@@ -280,3 +282,20 @@ Click a row to select it or a group header to fold it, double-click a server to 
 - **Attach does not detach:** the detach key is `ctrl+]` and cannot be changed; make sure tmux, screen or your terminal does not bind it. `ctrl+c` goes to the attached process.
 - **`tui needs an interactive terminal`:** standard input or output is not a terminal, as under a pipe or `ssh host portside tui` without `-t`; use `ssh -t`.
 - **Boxes or question marks instead of icons:** pick `--icons ascii`, or `--icons nerd` with a Nerd Font.
+
+## Quality bar
+
+What the terminal UI holds itself to, and what checks it:
+
+- **Aligned at every size:** the whole screen and the overlays at 80x24, 120x40 and 200x60, in every theme, variant and glyph set, keep their rows, cell widths and borders with East Asian wide characters, emoji and combining marks in names, and the ASCII set draws only ASCII ([`snapshot_test.go`](../internal/tui/snapshot_test.go)).
+- **Every key works:** every key `?` shows runs the action shown, every action has a key or a command, every pane action is in its menu, and this guide lists every key and command (`keymap_test.go`, `keys_test.go`, `model_test.go`, `docs_test.go` in [`internal/tui`](../internal/tui)).
+- **Fast and calm:** it redraws only changed cells, at most 30 frames per second, with no animation but the spinners and a new toast's fade; idle CPU stays under 1% of one core, and input stays responsive under a log flood of 10 000 lines per second. [`scripts/tui-acceptance.sh`](../scripts/tui-acceptance.sh) measured on 2026-11-12 (Apple M4 Pro, a pty at 120x40, an isolated daemon, three servers running, the Containers pane showing):
+
+  | Load | CPU, one core | `?` draws the help (median, p95) |
+  | --- | --- | --- |
+  | Idle, 30 s | 0.80% | 29 ms, 35 ms |
+  | 10 000 lines per second, logs following | 13.9% | 27 ms, 35 ms |
+  | 2 000 lines per second of 1 000 characters, wrap on | 20.6% | 30 ms, 39 ms |
+
+  The renderer never erased the whole screen after the first frame.
+- **Leaves the terminal as it was:** after a SIGTERM, a closed terminal, a lost daemon or a panic, the alternate screen, the mouse modes, bracketed paste, modifyOtherKeys and the kitty keyboard are off, the cursor shows and the tty's ICANON, ECHO and ISIG are back ([`restore_test.go`](../internal/tui/restore_test.go)). A panic in the UI's own goroutines (the live stream, the log feeds, attach and shell sessions) quits with the error and its stack; after a SIGTERM the UI has 5 seconds to end, and the terminal is restored even if it hangs.

@@ -1,12 +1,11 @@
 import type { ServerView } from '../../api/types'
-import { t } from '../../i18n'
 
 /** Marks a server that restarts when its watched files change; the hint lists the patterns. */
 export function WatchBadge({ server: v }: { server: ServerView }) {
   if (!v.watch?.length) return null
   return (
-    <span className="chip" title={t('badge.watchHint', { patterns: v.watch.join(', ') })}>
-      {t('badge.watch')}
+    <span className="chip" title={`Restarts when files matching ${v.watch.join(', ')} change.`}>
+      watching
     </span>
   )
 }

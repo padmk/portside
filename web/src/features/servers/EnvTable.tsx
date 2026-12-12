@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
-import { t } from '../../i18n'
 
 /** Variable names whose values are hidden until revealed. */
 const SECRET = /(pass(word)?|passwd|secret|token|api[_-]?key|private|credential|auth|cookie|session|signature|salt|dsn|access[_-]?key|jwt|bearer|(^|_)pwd($|_)|(^|_)key$)/i
@@ -28,7 +27,7 @@ export function EnvTable({ env }: { env: { key: string; value: string }[] }) {
         {env.map(({ key, value }) => {
           const secret = isSecret(key, value)
           const visible = !secret || shown.has(key)
-          const label = t(visible ? 'env.hide' : 'env.reveal', { key })
+          const label = visible ? `Hide ${key}` : `Show ${key}`
           return (
             <tr key={key}>
               <th scope="row">{key}</th>

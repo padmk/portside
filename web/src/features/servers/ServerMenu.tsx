@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Code2, Eraser, FileText, FolderOpen, MoreHorizontal, Pencil, Power, SquareTerminal, Trash2 } from 'lucide-react'
 import type { ServerView } from '../../api/types'
-import { t } from '../../i18n'
 import { useRemote } from '../../state/live'
 import { openDialog } from '../../state/ui'
 import { Menu, MenuItem, MenuSeparator } from '../../ui/Menu'
@@ -15,40 +14,40 @@ export function ServerMenu({ server: v, className = 'icon-btn' }: { server: Serv
   const local = !useRemote()
   return (
     <>
-      <Menu label={t('detail.more')} trigger={<MoreHorizontal size={18} />} className={className}>
+      <Menu label="More actions" trigger={<MoreHorizontal size={18} />} className={className}>
         {local && (
           <>
-            <MenuItem icon={<FolderOpen size={16} />} onSelect={() => openOnDesktop('folder', v.name)}>{t('menu.openFolder')}</MenuItem>
-            <MenuItem icon={<Code2 size={16} />} onSelect={() => openOnDesktop('editor', v.name)}>{t('menu.openEditor')}</MenuItem>
-            <MenuItem icon={<SquareTerminal size={16} />} onSelect={() => openOnDesktop('terminal', v.name)}>{t('menu.openTerminal')}</MenuItem>
-            <MenuItem icon={<FileText size={16} />} onSelect={() => openOnDesktop('logs', v.name)}>{t('menu.openLogFile')}</MenuItem>
+            <MenuItem icon={<FolderOpen size={16} />} onSelect={() => openOnDesktop('folder', v.name)}>Open folder</MenuItem>
+            <MenuItem icon={<Code2 size={16} />} onSelect={() => openOnDesktop('editor', v.name)}>Open in editor</MenuItem>
+            <MenuItem icon={<SquareTerminal size={16} />} onSelect={() => openOnDesktop('terminal', v.name)}>Open terminal</MenuItem>
+            <MenuItem icon={<FileText size={16} />} onSelect={() => openOnDesktop('logs', v.name)}>Open log file</MenuItem>
             <MenuSeparator />
           </>
         )}
         {!v.temporary && (
           <>
-            <MenuItem icon={<Pencil size={16} />} onSelect={() => openDialog({ kind: 'server', mode: 'manual', edit: v.name })}>{t('menu.edit')}</MenuItem>
-            <MenuItem icon={<Power size={16} />} onSelect={() => setEnabled(v.name, !v.enabled)}>{v.enabled ? t('menu.disable') : t('menu.enable')}</MenuItem>
+            <MenuItem icon={<Pencil size={16} />} onSelect={() => openDialog({ kind: 'server', mode: 'manual', edit: v.name })}>Edit</MenuItem>
+            <MenuItem icon={<Power size={16} />} onSelect={() => setEnabled(v.name, !v.enabled)}>{v.enabled ? 'Disable' : 'Enable'}</MenuItem>
             <MenuSeparator />
           </>
         )}
-        <MenuItem icon={<Eraser size={16} />} onSelect={() => setConfirm('clear')}>{t('menu.clearScrollback')}</MenuItem>
-        <MenuItem icon={<Trash2 size={16} />} danger onSelect={() => setConfirm('remove')}>{t('menu.remove')}</MenuItem>
+        <MenuItem icon={<Eraser size={16} />} onSelect={() => setConfirm('clear')}>Clear daemon scrollback</MenuItem>
+        <MenuItem icon={<Trash2 size={16} />} danger onSelect={() => setConfirm('remove')}>Remove</MenuItem>
       </Menu>
       {confirm === 'remove' && (
         <ConfirmDialog
-          title={t('confirm.removeTitle', { name: v.name })}
-          message={t(v.temporary ? 'confirm.removeTemporaryBody' : 'confirm.removeBody')}
-          confirmLabel={t('menu.remove')}
+          title={`Remove ${v.name}?`}
+          message={v.temporary ? 'This temporary copy is stopped and removed. The worktree and the config file are not touched.' : 'The server is stopped and removed from the config file. Project files are not touched.'}
+          confirmLabel="Remove"
           onConfirm={() => (v.temporary ? removeTemporary(v.name) : removeServer(v.name))}
           onClose={() => setConfirm(null)}
         />
       )}
       {confirm === 'clear' && (
         <ConfirmDialog
-          title={t('confirm.clearTitle', { name: v.name })}
-          message={t('confirm.clearBody')}
-          confirmLabel={t('confirm.clear')}
+          title={`Clear the scrollback of ${v.name}?`}
+          message="The daemon forgets the output it keeps for this server, in every window that shows it. The log file on disk is kept."
+          confirmLabel="Clear"
           onConfirm={() => clearScrollback(v.name)}
           onClose={() => setConfirm(null)}
         />

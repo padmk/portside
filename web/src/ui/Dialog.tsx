@@ -1,6 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
-import { t } from '../i18n'
 import './dialog.css'
 
 interface DialogProps {
@@ -65,7 +64,7 @@ export function Dialog({ title, onClose, children, footer, size = 'md', bare, pl
         {!bare && (
           <header className="dialog-head">
             <h2>{title}</h2>
-            <button type="button" className="icon-btn" aria-label={t('common.close')} title={t('common.close')} onClick={onClose}>
+            <button type="button" className="icon-btn" aria-label="Close" title="Close" onClick={onClose}>
               <X size={16} />
             </button>
           </header>

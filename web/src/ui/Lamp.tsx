@@ -1,4 +1,4 @@
-import { t } from '../i18n'
+import { STATUS_LABEL } from './statusLabel'
 import type { DisplayStatus } from '../api/types'
 
 interface LampProps {
@@ -11,7 +11,7 @@ interface LampProps {
 }
 
 export function Lamp({ status, label, className = '', decorative, large }: LampProps) {
-  const text = label ?? t(`status.${status}`)
+  const text = label ?? STATUS_LABEL[status]
   return (
     <span
       className={`lamp lamp--${status}${large ? ' lamp--lg' : ''} ${className}`}

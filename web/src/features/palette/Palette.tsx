@@ -20,7 +20,6 @@ import {
   Unplug,
 } from 'lucide-react'
 import type { BulkAction, State } from '../../api/types'
-import { t, type Key } from '../../i18n'
 import { setThemeFamily, toggleThemeMode } from '../../state/prefs'
 import { FAMILIES } from '../../theme/registry'
 import { buildSections, setLayout } from '../overview/overviewState'
@@ -46,25 +45,25 @@ interface Command {
 
 function buildCommands(state: State): Command[] {
   const cmds: Command[] = [
-    { id: 'add', label: t('palette.addServer'), icon: <Plus size={15} />, run: () => openAddServer() },
-    { id: 'startAll', label: t('menu.startAll'), icon: <Play size={15} />, bulk: true, run: () => void bulk('all', 'start', { all: true }) },
-    { id: 'stopAll', label: t('menu.stopAll'), icon: <Square size={14} />, bulk: true, run: () => stopAll(state.servers) },
-    { id: 'ports', label: t('menu.ports'), icon: <Network size={15} />, run: () => openDialog({ kind: 'ports' }) },
-    { id: 'containers', label: t('containers.title'), icon: <Container size={15} />, run: openContainers },
-    { id: 'computers', label: t('remote.open'), icon: <MonitorSmartphone size={15} />, run: () => openDialog({ kind: 'computers' }) },
+    { id: 'add', label: 'Add server', icon: <Plus size={15} />, run: () => openAddServer() },
+    { id: 'startAll', label: 'Start all', icon: <Play size={15} />, bulk: true, run: () => void bulk('all', 'start', { all: true }) },
+    { id: 'stopAll', label: 'Stop all', icon: <Square size={14} />, bulk: true, run: () => stopAll(state.servers) },
+    { id: 'ports', label: 'Ports', icon: <Network size={15} />, run: () => openDialog({ kind: 'ports' }) },
+    { id: 'containers', label: 'Containers', icon: <Container size={15} />, run: openContainers },
+    { id: 'computers', label: 'Connect to another computer', icon: <MonitorSmartphone size={15} />, run: () => openDialog({ kind: 'computers' }) },
     ...(state.remote
-      ? [{ id: 'disconnect', label: t('remote.disconnectFrom', { name: state.remote.peer.name }), icon: <Unplug size={15} />, run: () => void disconnectRemote() }]
+      ? [{ id: 'disconnect', label: `Disconnect from ${state.remote.peer.name}`, icon: <Unplug size={15} />, run: () => void disconnectRemote() }]
       : []),
-    { id: 'config', label: t('menu.editConfig'), icon: <FileCog size={15} />, run: () => openDialog({ kind: 'config' }) },
-    ...(state.remote ? [] : [{ id: 'agents', label: t('agents.open'), icon: <Bot size={15} />, run: () => openDialog({ kind: 'settings', section: 'agents' }) }]),
-    { id: 'settings', label: t('menu.settings'), icon: <Settings size={15} />, run: () => openDialog({ kind: 'settings' }) },
-    { id: 'shortcuts', label: t('menu.shortcuts'), icon: <Keyboard size={15} />, run: () => openDialog({ kind: 'shortcuts' }) },
-    { id: 'cards', label: t('palette.layoutCards'), icon: <LayoutGrid size={15} />, run: () => setLayout('cards') },
-    { id: 'list', label: t('palette.layoutList'), icon: <List size={15} />, run: () => setLayout('list') },
-    { id: 'mode', label: t('palette.toggleTheme'), icon: <Moon size={15} />, run: toggleThemeMode },
+    { id: 'config', label: 'Edit config', icon: <FileCog size={15} />, run: () => openDialog({ kind: 'config' }) },
+    ...(state.remote ? [] : [{ id: 'agents', label: 'Connect coding agents', icon: <Bot size={15} />, run: () => openDialog({ kind: 'settings', section: 'agents' }) }]),
+    { id: 'settings', label: 'Settings', icon: <Settings size={15} />, run: () => openDialog({ kind: 'settings' }) },
+    { id: 'shortcuts', label: 'Keyboard shortcuts', icon: <Keyboard size={15} />, run: () => openDialog({ kind: 'shortcuts' }) },
+    { id: 'cards', label: 'Show servers as cards', icon: <LayoutGrid size={15} />, run: () => setLayout('cards') },
+    { id: 'list', label: 'Show servers as a list', icon: <List size={15} />, run: () => setLayout('list') },
+    { id: 'mode', label: 'Switch between light and dark', icon: <Moon size={15} />, run: toggleThemeMode },
     ...FAMILIES.map((f) => ({
       id: `family:${f.id}`,
-      label: t('palette.theme', { name: f.id === 'neutral' ? t('theme.neutral') : f.label }),
+      label: `Theme: ${f.id === 'neutral' ? 'Neutral' : f.label}`,
       icon: <PaletteIcon size={15} />,
       run: () => setThemeFamily(f.id),
     })),
@@ -72,27 +71,27 @@ function buildCommands(state: State): Command[] {
   for (const v of state.servers) {
     const hint = v.group ?? ''
     if (v.canStop) {
-      cmds.push({ id: `stop:${v.name}`, label: t('palette.stop', { name: v.name }), hint, icon: <Square size={14} />, run: () => void stopServer(v.name) })
-      if (v.canRestart) cmds.push({ id: `restart:${v.name}`, label: t('palette.restart', { name: v.name }), hint, icon: <RotateCw size={14} />, run: () => void restartServer(v.name) })
+      cmds.push({ id: `stop:${v.name}`, label: `Stop ${v.name}`, hint, icon: <Square size={14} />, run: () => void stopServer(v.name) })
+      if (v.canRestart) cmds.push({ id: `restart:${v.name}`, label: `Restart ${v.name}`, hint, icon: <RotateCw size={14} />, run: () => void restartServer(v.name) })
     } else if (v.canStart) {
-      cmds.push({ id: `start:${v.name}`, label: t('palette.start', { name: v.name }), hint, icon: <Play size={15} />, run: () => void startServer(v.name) })
+      cmds.push({ id: `start:${v.name}`, label: `Start ${v.name}`, hint, icon: <Play size={15} />, run: () => void startServer(v.name) })
     }
-    cmds.push({ id: `open:${v.name}`, label: t('palette.open', { name: v.name }), hint, icon: <SquareTerminal size={15} />, run: () => viewLogs(v.name) })
+    cmds.push({ id: `open:${v.name}`, label: `Open ${v.name}`, hint, icon: <SquareTerminal size={15} />, run: () => viewLogs(v.name) })
     if (v.url && v.isUp) {
-      cmds.push({ id: `browse:${v.name}`, label: t('palette.browse', { name: v.name }), hint: v.alias ? bareUrl(v.alias) : '', icon: <ExternalLink size={14} />, run: () => window.open(v.url, '_blank', 'noreferrer') })
+      cmds.push({ id: `browse:${v.name}`, label: `Open ${v.name} in the browser`, hint: v.alias ? bareUrl(v.alias) : '', icon: <ExternalLink size={14} />, run: () => window.open(v.url, '_blank', 'noreferrer') })
     }
   }
   for (const s of buildSections(state.servers, state.groups, '', null)) {
     if (s.group === null) continue
     const name = s.group
     const actions = groupActionsOf(state.groupActions, name)
-    const group = (action: BulkAction, label: Key, icon: ReactNode) => {
+    const group = (action: BulkAction, label: string, icon: ReactNode) => {
       if (actions[action] === 0) return
-      cmds.push({ id: `${action}Group:${name}`, label: t(label, { name }), icon, bulk: true, run: () => void groupAction(name, action) })
+      cmds.push({ id: `${action}Group:${name}`, label, icon, bulk: true, run: () => void groupAction(name, action) })
     }
-    group('start', 'palette.startGroup', <Play size={15} />)
-    group('restart', 'palette.restartGroup', <RotateCw size={14} />)
-    group('stop', 'palette.stopGroup', <Square size={14} />)
+    group('start', `Start group ${name}`, <Play size={15} />)
+    group('restart', `Restart group ${name}`, <RotateCw size={14} />)
+    group('stop', `Stop group ${name}`, <Square size={14} />)
   }
   return cmds
 }
@@ -135,7 +134,7 @@ export function Palette({ state }: { state: State }) {
   }
 
   return (
-    <Dialog title={t('palette.title')} bare size="sm" className="palette" onClose={closeDialog}>
+    <Dialog title="Command palette" bare size="sm" className="palette" onClose={closeDialog}>
       <div className="palette-input">
         <input
           data-autofocus
@@ -144,8 +143,8 @@ export function Palette({ state }: { state: State }) {
           aria-expanded="true"
           aria-controls="palette-list"
           aria-activedescendant={results[active] ? `pal-${results[active].c.id}` : undefined}
-          aria-label={t('palette.title')}
-          placeholder={t('palette.placeholder')}
+          aria-label="Command palette"
+          placeholder="Search servers and actions..."
           value={query}
           spellCheck={false}
           autoComplete="off"
@@ -169,7 +168,7 @@ export function Palette({ state }: { state: State }) {
         <kbd>esc</kbd>
       </div>
       <ul className="palette-list" id="palette-list" role="listbox" ref={list}>
-        {results.length === 0 && <li className="palette-none">{t('palette.none')}</li>}
+        {results.length === 0 && <li className="palette-none">Nothing matches.</li>}
         {results.map(({ c, indices }, i) => (
           <li
             key={c.id}

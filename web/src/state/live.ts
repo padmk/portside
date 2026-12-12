@@ -1,6 +1,5 @@
 import { api, isCurrent, setMachine, wsUrl } from '../api/client'
 import { NAME_RE, type RemoteConnection, type ServerView, type State } from '../api/types'
-import { t } from '../i18n'
 import { createStore, useStore } from './store'
 import { toast } from './toasts'
 
@@ -27,7 +26,7 @@ interface Live {
  * The oldest daemon API (`api` in its health and state) the dashboard reads and drives. An older
  * daemon's state is never shown: its servers lack what the dashboard reads.
  */
-const MIN_API = 2
+const MIN_API = 4
 
 /** The version of a daemon too old for the dashboard, or null when it is not. */
 const olderThanNeeded = (s: Partial<State>): string | null =>
@@ -192,7 +191,7 @@ function leaveRemote() {
   raw = null
   older = null
   publish({ remote: null, state: null, older })
-  toast(t('remote.disconnected', { name: was.peer.name }))
+  toast(`Disconnected from ${was.peer.name}`)
 }
 
 function replace(ws: WebSocket | null) {

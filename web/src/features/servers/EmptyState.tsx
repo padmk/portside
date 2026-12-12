@@ -1,5 +1,4 @@
 import { FolderSearch, Plus } from 'lucide-react'
-import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { openAddServer } from '../../state/ui'
 import { Mark } from '../../app/Mark'
@@ -34,41 +33,41 @@ export function EmptyState() {
   return (
     <div className="empty">
       <Mark className="empty-mark" />
-      <h1>{t('empty.title')}</h1>
-      <p>{t('empty.body')}</p>
+      <h1>No servers yet</h1>
+      <p>Run your dev servers from one place, keep their ports apart and reach each one at name.localhost.</p>
       <div className="empty-actions">
         <button type="button" className="btn btn--primary btn--lg" onClick={() => {
             if (local) login?.confirm()
             openAddServer('discover')
           }}>
           <FolderSearch size={15} aria-hidden="true" />
-          {t('empty.find')}
+          Find projects
         </button>
         <button type="button" className="btn btn--lg" onClick={() => {
             if (local) login?.confirm()
             openAddServer('manual')
           }}>
           <Plus size={15} aria-hidden="true" />
-          {t('empty.manual')}
+          Add manually
         </button>
       </div>
       {local && login && <LoginStartSwitch login={login} id="empty-login-why" className="empty-login" />}
       {local && (
         <section className="empty-agents" aria-labelledby="empty-agents">
-          <h2 id="empty-agents">{t('agents.title')}</h2>
-          <p>{t('agents.body')}</p>
+          <h2 id="empty-agents">Coding agents</h2>
+          <p>The MCP server and the skill let Claude Code and Codex find, start and debug your servers.</p>
           <AgentSetup />
         </section>
       )}
       {local && (
         <div className="empty-cli">
-          <p>{t('empty.cli')}</p>
+          <p>Or use the command line:</p>
           {commands(state?.config.root).map((c) => (
             <CommandLine key={c} command={c} />
           ))}
           {!login && (
             <>
-              <p>{t('empty.service', { name: brandTitle })}</p>
+              <p>{`To start ${brandTitle} at login, so your servers come back after a restart:`}</p>
               <CommandLine command={`${brand.name} service install`} />
             </>
           )}

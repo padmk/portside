@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measures the terminal UI against the quality bar of design/tui.md: idle
+# Measures the terminal UI against the quality bar in docs/tui.md: idle
 # CPU with three running servers and the containers pane, and the CPU and
 # the latency of `?` under a log flood of 10 000 lines per second and one
 # of 2 000 lines per second of 1 000-character lines with wrapping on.

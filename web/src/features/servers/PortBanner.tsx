@@ -1,6 +1,5 @@
 import { Plug } from 'lucide-react'
 import type { ServerView } from '../../api/types'
-import { t } from '../../i18n'
 import { canFreePort, freeServerPort, useActionBusy } from './actions'
 import { shortenHome } from './format'
 import { useProtectedReason } from './holder'
@@ -20,8 +19,8 @@ export function PortBanner({ server: v }: { server: ServerView }) {
       <div className="banner banner--info" role="status">
         <Plug size={18} aria-hidden="true" />
         <div className="body">
-          <strong>{t('banner.forwarded', { port: v.port, computer: v.forwardedFrom })}</strong>
-          <p className="banner-sub">{t('banner.forwardedHint')}</p>
+          <strong>{`Port ${v.port} is forwarded from ${v.forwardedFrom}`}</strong>
+          <p className="banner-sub">Starting this server takes the port back.</p>
         </div>
       </div>
     )
@@ -31,12 +30,12 @@ export function PortBanner({ server: v }: { server: ServerView }) {
     <div className="banner banner--info" role="status">
       <Plug size={18} aria-hidden="true" />
       <div className="body">
-        <strong>{t(ext.cwd ? 'banner.portUsedIn' : 'banner.portUsed', vars)}</strong>
-        {reason && <p className="banner-sub">{t('banner.protected', { reason })}</p>}
+        <strong>{ext.cwd ? `Port ${vars.port} is used by ${vars.process} (pid ${vars.pid}) in ${vars.dir}` : `Port ${vars.port} is used by ${vars.process} (pid ${vars.pid})`}</strong>
+        {reason && <p className="banner-sub">{`It cannot be stopped from here: ${reason}.`}</p>}
       </div>
       {reason === null && canFreePort(v) && (
         <button type="button" className="btn" disabled={busy} onClick={() => freeServerPort(v)}>
-          {t('free.action')}
+          Free port
         </button>
       )}
     </div>

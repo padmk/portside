@@ -2,8 +2,8 @@
 // daemon and of the daemon itself: the Computers overlay (other computers
 // over Tailscale, sharing, forwarded ports) and the switch of the session
 // to another computer, the daemon's details with its restart, and the
-// coding-agent setup (design/tui.md "Other computers and
-// the daemon").
+// coding-agent setup (docs/tui.md "Other computers"
+// and "The daemon").
 package remote
 
 import (

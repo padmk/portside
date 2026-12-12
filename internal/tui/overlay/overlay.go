@@ -1,6 +1,6 @@
 // Package overlay draws what the terminal UI shows over its panes: the help
 // overlay, the command line, the menus and toasts,
-// and places them on the screen (design/tui.md "Interaction").
+// and places them on the screen.
 package overlay
 
 import (

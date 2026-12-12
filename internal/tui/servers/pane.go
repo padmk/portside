@@ -1,6 +1,6 @@
 // Package servers is the terminal UI's servers pane: the grouped list of
 // servers with their state, port, CPU and memory, the filter and the server
-// actions (design/tui.md "Layout", "Keys", "Mouse").
+// actions (docs/tui.md "Keys", "Mouse").
 package servers
 
 import (

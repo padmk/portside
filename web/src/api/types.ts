@@ -12,7 +12,7 @@ type Status = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed' | 'exi
  */
 export type DisplayStatus = Status | 'unready' | 'done' | 'external'
 
-type RestartPolicy = 'no' | 'on-failure' | 'always'
+export type RestartPolicy = 'no' | 'on-failure' | 'always'
 
 export interface Listener {
   port: number

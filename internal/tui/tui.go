@@ -1,5 +1,5 @@
 // Package tui is the full-screen terminal client of the daemon
-// (design/tui.md).
+// (docs/tui.md).
 package tui
 
 import (
@@ -23,7 +23,7 @@ import (
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
-// frameRate caps the redraws per second (design/tui.md, principle "Fast and calm").
+// frameRate caps the redraws per second (docs/tui.md "Quality bar").
 const frameRate = 30
 
 // Options are the command's flags.

@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect } from 'react'
 import { AlertTriangle, ArrowLeft } from 'lucide-react'
 import { api } from '../../api/client'
 import type { DockerState, ServerView } from '../../api/types'
-import { t } from '../../i18n'
+import { STATUS_LABEL } from '../../ui/statusLabel'
 import { closeServer } from '../../state/route'
 import { pickContainer, setTab, showTerminalSearch, useUi, type DetailTab } from '../../state/ui'
 import { Lamp } from '../../ui/Lamp'
@@ -27,6 +27,8 @@ import { ContainersView } from '../containers/ContainersView'
 import { EngineNotice } from '../containers/EngineNotice'
 import { containerIssues, containersOf, containerStatus, shortName, usesDocker } from '../containers/status'
 import './detail.css'
+
+const TAB_LABEL: Record<DetailTab, string> = { terminal: 'Terminal', containers: 'Containers', details: 'Details' }
 
 const TerminalPane = lazy(() => import('../terminal/TerminalPane').then((m) => ({ default: m.TerminalPane })))
 
@@ -62,9 +64,9 @@ export function DetailPane({ server: v, servers, docker }: Props) {
   }, [])
 
   return (
-    <section className="detail" aria-label={t('detail.title', { name: v.name })}>
+    <section className="detail" aria-label={`Server ${v.name}`}>
       <header className="detail-head">
-        <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label={t('detail.back')} title={t('detail.backHint')} onClick={closeServer}>
+        <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label="All servers" title="Back to the overview (Esc)" onClick={closeServer}>
           <ArrowLeft size={19} />
         </button>
         <ProjectTile server={v} size={48} />
@@ -75,22 +77,22 @@ export function DetailPane({ server: v, servers, docker }: Props) {
           </h2>
           <p className={`detail-status status-text--${status}`}>
             <Lamp status={status} decorative large />
-            <span className="state-label">{t(`status.${status}`)}</span>
+            <span className="state-label">{STATUS_LABEL[status]}</span>
             {note && <span className={isDegraded(v, note) ? 'note-text note-text--warn' : 'note-text'} title={note}>{note}</span>}
           </p>
         </div>
         <Address server={v} />
         <dl className="vitals">
           <div>
-            <dt>{t('detail.pid')}</dt>
+            <dt>PID</dt>
             <dd className="num mono">{v.pid ?? '–'}</dd>
           </div>
           <div>
-            <dt>{t('detail.uptime')}</dt>
+            <dt>Uptime</dt>
             <dd className="num">{alive && v.startedAt ? formatUptime(v.startedAt, now) : '–'}</dd>
           </div>
           <div>
-            <dt>{t('detail.restarts')}</dt>
+            <dt>Restarts</dt>
             <dd className="num">{v.restarts ?? 0}</dd>
           </div>
         </dl>
@@ -104,10 +106,10 @@ export function DetailPane({ server: v, servers, docker }: Props) {
         <div className="banner banner--warn" role="status">
           <AlertTriangle size={18} aria-hidden="true" />
           <div className="body">
-            <strong>{t('banner.staleTitle')}</strong> {t('banner.staleBody')}
+            <strong>Config changed.</strong> This process runs with the previous settings. Restart to apply the new ones.
           </div>
           <button type="button" className="btn" disabled={busy} onClick={() => restartServer(v.name)}>
-            {t('action.restart')}
+            Restart
           </button>
         </div>
       )}
@@ -118,8 +120,8 @@ export function DetailPane({ server: v, servers, docker }: Props) {
           <AlertTriangle size={18} aria-hidden="true" />
           <div className="body">
             {issues.length === 1
-              ? t('containers.issueOne', { name: shortName(issues[0]!), status: t(containerStatus(issues[0]!).label) })
-              : t('containers.issueMany', { names: issues.map(shortName).join(', ') })}
+              ? `Container ${shortName(issues[0]!)}: ${containerStatus(issues[0]!).label}`
+              : `Containers need attention: ${issues.map(shortName).join(', ')}`}
           </div>
           <button
             type="button"
@@ -129,15 +131,15 @@ export function DetailPane({ server: v, servers, docker }: Props) {
               setTab('containers')
             }}
           >
-            {t('containers.show')}
+            Show
           </button>
         </div>
       )}
 
-      <Tabs tabs={tabs} current={tab} select={setTab} label={t('detail.title', { name: v.name })} prefix="">
+      <Tabs tabs={tabs} current={tab} select={setTab} label={`Server ${v.name}`} prefix="">
         {(id) => (
           <>
-            {t(`tab.${id}`)}
+            {TAB_LABEL[id]}
             {id === 'containers' && containers.length > 0 && <span className={`tab-count${issues.length ? ' tab-count--issue' : ''}`}>{containers.length}</span>}
           </>
         )}
@@ -152,8 +154,8 @@ export function DetailPane({ server: v, servers, docker }: Props) {
             filterLines={(pattern) => api.logMatches(v.name, pattern, 2)}
             searchSignal={ui.focusSearch}
             // A start under way (waiting for its dependencies) needs no hint to start it.
-            emptyText={t(v.status === 'starting' ? 'terminal.emptyStarting' : 'terminal.empty')}
-            waitingText={t('terminal.waiting')}
+            emptyText={v.status === 'starting' ? 'No output yet. It appears here once the process starts.' : 'No output yet. Start the server to see it here.'}
+            waitingText="Waiting for output..."
           />
         </Suspense>
       </div>

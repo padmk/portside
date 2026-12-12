@@ -1,4 +1,3 @@
-import { t } from '../../i18n'
 
 const MARKER = /^──.*──$/
 const ERROR = /\b(error|fatal|panic|exception|traceback|failed)\b/i
@@ -15,9 +14,9 @@ function kind(line: string): 'marker' | 'error' | 'warn' | undefined {
 export function LogPreview({ lines, count, dim }: { lines: string[]; count: number; dim?: boolean }) {
   const shown = lines.slice(-count)
   return (
-    <div className="log" data-dim={dim || undefined} role="group" aria-label={t('card.recentOutput')} style={{ ['--log-lines' as string]: count }}>
+    <div className="log" data-dim={dim || undefined} role="group" aria-label="Recent output" style={{ ['--log-lines' as string]: count }}>
       {shown.length === 0 ? (
-        <p className="log-empty">{t('card.noOutput')}</p>
+        <p className="log-empty">No output yet</p>
       ) : (
         shown.map((line, i) => (
           <div key={`${i}:${line}`} className="log-line" data-kind={kind(line)}>

@@ -97,13 +97,13 @@ func TestGuideListsEveryKeyAndCommand(t *testing.T) {
 }
 
 // TestDocsNameOnlyRegisteredCommands keeps stale commands out of the
-// guide and the design: every `:command` they write is an action's id
-// (or `:q`), apart from the abbreviations the guide shows on purpose.
+// guide: every `:command` it writes is an action's id (or `:q`), apart
+// from the abbreviations the guide shows on purpose.
 func TestDocsNameOnlyRegisteredCommands(t *testing.T) {
 	abbreviations := map[string]bool{"rest": true}
 	reg := keymap.Default()
 	command := regexp.MustCompile("`:([a-z][a-z0-9-]*)")
-	for _, path := range []string{"../../docs/tui.md", "../../design/tui.md"} {
+	for _, path := range []string{"../../docs/tui.md"} {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

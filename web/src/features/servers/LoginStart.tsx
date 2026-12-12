@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { loginItem } from '../../app/appBridge'
 import { brandTitle } from '../../brand'
-import { t } from '../../i18n'
 import { toastError } from '../../state/toasts'
 import { Switch } from '../../ui/Switch'
 
@@ -58,10 +57,10 @@ export function LoginStartSwitch({ login, id, className }: { login: LoginStart; 
   return (
     <div className={className}>
       <Switch checked={login.on} onChange={login.toggle} aria-describedby={id} disabled={login.busy}>
-        {t('empty.login', { name: brandTitle })}
+        {`Start ${brandTitle} at login`}
         {login.busy && <Loader2 size={14} className="spin" aria-hidden="true" />}
       </Switch>
-      <p id={id}>{t('empty.loginWhy')}</p>
+      <p id={id}>So your servers come back after a restart.</p>
     </div>
   )
 }

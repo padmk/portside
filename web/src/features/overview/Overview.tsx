@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { ChevronDown, ChevronRight, Play, RotateCw, Square, X } from 'lucide-react'
 import type { BulkAction, GroupActions, ServerView, State } from '../../api/types'
-import { t } from '../../i18n'
+import { STATUS_LABEL } from '../../ui/statusLabel'
 import { useNow } from '../../ui/hooks'
 import { groupAction, groupActionsOf, groupBusyKey, useActionBusy } from '../servers/actions'
 import { ServerCard } from './ServerCard'
@@ -40,18 +40,18 @@ export function Overview({ servers, groups, groupActions }: Props) {
   }, [cursor])
 
   return (
-    <section className="overview" aria-label={t('list.title')}>
+    <section className="overview" aria-label="Servers">
       <div className="overview-inner">
         {filtering && (
           <div className="filter-note" role="status">
-            <span>{t('list.showing', { shown, total: servers.length })}</span>
+            <span>{`Showing ${shown} of ${servers.length}`}</span>
             <button type="button" className="btn btn--sm" onClick={clearFilters}>
               <X size={14} aria-hidden="true" />
-              {t('list.clearFilters')}
+              Clear filter
             </button>
           </div>
         )}
-        {sections.length === 0 && <p className="empty-note">{t('list.noMatch', { q: filter || (status ? t(`status.${status}`) : '') })}</p>}
+        {sections.length === 0 && <p className="empty-note">{`No server matches "${filter || (status ? STATUS_LABEL[status] : '')}".`}</p>}
         {sections.map((s) => (
           <GroupSection
             key={s.group ?? '\0'}
@@ -83,7 +83,7 @@ interface SectionProps {
 
 function GroupSection({ section, actions, titled, collapsed, layout, density, now, cursor }: SectionProps) {
   const key = section.group ?? ''
-  const title = section.group ?? t('list.ungrouped')
+  const title = section.group ?? 'Other'
   // Tasks (oneshot) run to completion, so the count is of servers only.
   const servers = section.all.filter((s) => !s.oneshot)
   const running = servers.filter((s) => s.display === 'running').length
@@ -98,20 +98,20 @@ function GroupSection({ section, actions, titled, collapsed, layout, density, no
           <button type="button" className="group-toggle" aria-expanded={!collapsed} aria-controls={bodyId} onClick={() => toggleGroup(key)}>
             {collapsed ? <ChevronRight size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}
             <h2 className="group-name">{title}</h2>
-            <span className="group-count">{t('list.groupCount', { n: servers.length, r: running })}</span>
+            <span className="group-count">{`${running} of ${servers.length} running`}</span>
           </button>
           <div className="group-actions">
-            <button type="button" className="btn btn--sm" aria-label={t('list.startGroup', { name: title })} disabled={busy || actions.start === 0} onClick={() => act('start')}>
+            <button type="button" className="btn btn--sm" aria-label={`Start ${title}`} disabled={busy || actions.start === 0} onClick={() => act('start')}>
               <Play size={13} fill="currentColor" aria-hidden="true" />
-              {t('menu.startAll')}
+              Start all
             </button>
-            <button type="button" className="btn btn--sm" aria-label={t('list.restartGroup', { name: title })} disabled={busy || actions.restart === 0} onClick={() => act('restart')}>
+            <button type="button" className="btn btn--sm" aria-label={`Restart ${title}`} disabled={busy || actions.restart === 0} onClick={() => act('restart')}>
               <RotateCw size={13} aria-hidden="true" />
-              {t('menu.restartAll')}
+              Restart all
             </button>
-            <button type="button" className="btn btn--sm" aria-label={t('list.stopGroup', { name: title })} disabled={stopping || actions.stop === 0} onClick={() => act('stop')}>
+            <button type="button" className="btn btn--sm" aria-label={`Stop ${title}`} disabled={stopping || actions.stop === 0} onClick={() => act('stop')}>
               <Square size={12} fill="currentColor" aria-hidden="true" />
-              {t('menu.stopAll')}
+              Stop all
             </button>
           </div>
         </div>

@@ -6,7 +6,6 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { ArrowDownToLine, ChevronDown, ChevronUp, Eraser, ListFilter, Search } from 'lucide-react'
 import '@xterm/xterm/css/xterm.css'
 import { errorText, wsUrl } from '../../api/client'
-import { t } from '../../i18n'
 import { usePrefs } from '../../state/prefs'
 import { useUi } from '../../state/ui'
 import { isModKey, isPaletteKey } from '../../ui/keys'
@@ -155,7 +154,7 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
           // Keystrokes went to one run: a typing session that ended needs a fresh attach, never a silent one to the next run.
           if (bound && typedInto) {
             setTyping(false)
-            setSessionEnded(endedWhy || t('terminal.sessionLost'))
+            setSessionEnded(endedWhy || 'the connection was lost')
             return
           }
           if (!reconnect) {
@@ -282,8 +281,8 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
             className="input"
             type="search"
             value={query}
-            placeholder={filtering ? t('terminal.filterPlaceholder') : t('terminal.search')}
-            aria-label={filtering ? t('terminal.filterPlaceholder') : t('terminal.search')}
+            placeholder={filtering ? 'Filter lines' : 'Search output'}
+            aria-label={filtering ? 'Filter lines' : 'Search output'}
             onChange={(e) => {
               setQuery(e.target.value)
               find('next', e.target.value)
@@ -304,47 +303,47 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
           />
           {query && (
             <span className="term-count">
-              {filtering ? (filter.lines ? t('terminal.lines', { n: filter.hits }) : '') : results ? `${results.index}/${results.count}` : t('terminal.noResults')}
+              {filtering ? (filter.lines ? (filter.hits === 1 ? '1 line' : `${filter.hits} lines`) : '') : results ? `${results.index}/${results.count}` : 'none'}
             </span>
           )}
         </div>
         {filterLines && (
-          <button type="button" className="icon-btn" aria-label={t('terminal.filter')} title={t('terminal.filterHint')} aria-pressed={filtering} onClick={toggleFilter}>
+          <button type="button" className="icon-btn" aria-label="Filter lines" title="Show only the lines that contain the search text, from all output the daemon keeps" aria-pressed={filtering} onClick={toggleFilter}>
             <ListFilter size={16} />
           </button>
         )}
-        <button type="button" className="icon-btn term-nav" aria-label={t('terminal.prev')} title={t('terminal.prev')} disabled={!query || filtering} onClick={() => find('prev')}>
+        <button type="button" className="icon-btn term-nav" aria-label="Previous match" title="Previous match" disabled={!query || filtering} onClick={() => find('prev')}>
           <ChevronUp size={16} />
         </button>
-        <button type="button" className="icon-btn term-nav" aria-label={t('terminal.next')} title={t('terminal.next')} disabled={!query || filtering} onClick={() => find('next')}>
+        <button type="button" className="icon-btn term-nav" aria-label="Next match" title="Next match" disabled={!query || filtering} onClick={() => find('next')}>
           <ChevronDown size={16} />
         </button>
         <span className="term-gap" />
         <button
           type="button"
           className="icon-btn"
-          aria-label={t('terminal.follow')}
-          title={t('terminal.follow')}
+          aria-label="Follow output"
+          title="Follow output"
           aria-pressed={following}
           disabled={filtering}
           onClick={() => term.current?.scrollToBottom()}
         >
           <ArrowDownToLine size={16} />
         </button>
-        <button type="button" className="icon-btn" aria-label={t('terminal.clear')} title={t('terminal.clearHint')} disabled={filtering} onClick={() => term.current?.clear()}>
+        <button type="button" className="icon-btn" aria-label="Clear output" title="Clear this view (the daemon keeps the output)" disabled={filtering} onClick={() => term.current?.clear()}>
           <Eraser size={16} />
         </button>
         {input === 'toggle' && (
           <Switch
             checked={canType}
             disabled={!interactive}
-            title={interactive ? t('terminal.typeHint') : t('terminal.typeOff')}
+            title={interactive ? 'Send your keystrokes to the running process' : 'The process is not running'}
             onChange={(on) => {
               setTyping(on)
               if (on) term.current?.focus()
             }}
           >
-            {t('terminal.type')}
+            Type to process
           </Switch>
         )}
       </div>
@@ -355,7 +354,7 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
         {closed && ended && <div className="term-ended">{ended}</div>}
         {sessionEnded && (
           <div className="term-ended term-session-ended" role="status">
-            <span>{t('terminal.sessionEnded', { why: sessionEnded })}</span>
+            <span>{`Session ended: ${sessionEnded}.`}</span>
             <button
               type="button"
               className="btn"
@@ -364,7 +363,7 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
                 setAttach((n) => n + 1)
               }}
             >
-              {t('terminal.attachAgain')}
+              Attach again
             </button>
           </div>
         )}
@@ -447,9 +446,9 @@ function FilteredLines({ filter, query }: { filter: LineFilter; query: string })
 
   let body: ReactNode
   if (filter.error) body = <p className="term-filter-note" role="alert">{filter.error}</p>
-  else if (!query) body = <p className="term-filter-note">{t('terminal.filterPrompt')}</p>
+  else if (!query) body = <p className="term-filter-note">Type to see the matching lines from all output the daemon keeps. Enter refreshes them.</p>
   else if (filter.lines === null) body = null
-  else if (filter.lines.length === 0) body = <p className="term-filter-note">{t('terminal.filterNone')}</p>
+  else if (filter.lines.length === 0) body = <p className="term-filter-note">No line matches.</p>
   else {
     const q = filter.answered.toLowerCase()
     body = filter.lines.map((line, i) => {
@@ -468,7 +467,7 @@ function FilteredLines({ filter, query }: { filter: LineFilter; query: string })
   }
 
   return (
-    <div className="term-filter" ref={list} style={{ background: terminalBackground(themeId), color: theme.foreground }} role="region" aria-label={t('terminal.filter')} tabIndex={0}>
+    <div className="term-filter" ref={list} style={{ background: terminalBackground(themeId), color: theme.foreground }} role="region" aria-label="Filter lines" tabIndex={0}>
       {body}
     </div>
   )

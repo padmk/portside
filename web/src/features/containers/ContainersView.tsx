@@ -5,7 +5,6 @@ import { ConfirmDialog } from '../dialogs/ConfirmDialog'
 import { useBusy } from '../servers/actions'
 import { projectAction, projectBusyKey } from './actions'
 import type { ContainerView, DockerState } from '../../api/types'
-import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { pickContainer, useUi } from '../../state/ui'
 import { Lamp } from '../../ui/Lamp'
@@ -13,7 +12,7 @@ import { useNow } from '../../ui/hooks'
 import { formatAgo, formatBytes, formatCpu, formatUptime } from '../servers/format'
 import { ContainerPanel } from './ContainerPanel'
 import { EngineNotice } from './EngineNotice'
-import { containerStatus, failed, isRunning, shortName } from './status'
+import { containerStatus, failed, isRunning, JOB_LABEL, shortName } from './status'
 import './containers.css'
 
 interface Props {
@@ -27,7 +26,7 @@ interface Props {
 export function ContainersView({ docker, containers, scope }: Props) {
   const { picked } = useUi()
   if (docker.status !== 'ready') return <EngineNotice docker={docker} />
-  if (containers.length === 0) return <p className="ct-none">{t('containers.none')}</p>
+  if (containers.length === 0) return <p className="ct-none">No containers.</p>
 
   const selected =
     containers.find((c) => c.name === picked[scope]) ??
@@ -69,14 +68,14 @@ function ContainerList({ containers, selected, scope }: { containers: ContainerV
   const groups = groupsOf(containers)
   const titled = groups.length > 1 || scope === ''
   return (
-    <nav className="ct-list" aria-label={t('containers.title')}>
+    <nav className="ct-list" aria-label="Containers">
       {groups.map((g) => (
         <div key={g.project || '\0'} className="ct-group">
           {(titled || g.items.some((c) => c.project && c.service && c.workingDir && !c.oneOff)) && (
             <div className="ct-group-title">
-              <span className="ct-group-name">{g.project || t('containers.loose')}</span>
+              <span className="ct-group-name">{g.project || 'Other'}</span>
               {g.server && scope !== g.server && (
-                <button type="button" className="chip chip--link" onClick={() => selectServer(g.server!)} title={t('containers.openServer', { name: g.server })}>
+                <button type="button" className="chip chip--link" onClick={() => selectServer(g.server!)} title={`Open server ${g.server}`}>
                   {g.server}
                 </button>
               )}
@@ -88,7 +87,7 @@ function ContainerList({ containers, selected, scope }: { containers: ContainerV
             {g.items.map((c) => {
               const st = containerStatus(c)
               const running = c.state === 'running'
-              const when = running ? formatUptime(c.startedAt, now) : c.finishedAt ? t('card.ago', { ago: formatAgo(c.finishedAt, now) }) : ''
+              const when = running ? formatUptime(c.startedAt, now) : c.finishedAt ? `${formatAgo(c.finishedAt, now)} ago` : ''
               return (
                 <li key={c.id}>
                   <button
@@ -97,11 +96,11 @@ function ContainerList({ containers, selected, scope }: { containers: ContainerV
                     aria-current={c.name === selected ? 'true' : undefined}
                     onClick={() => pickContainer(scope, c.name)}
                   >
-                    <Lamp status={st.lamp} label={t(st.label)} />
+                    <Lamp status={st.lamp} label={st.label} />
                     <span className="ct-main">
                       <span className="ct-name">{shortName(c)}</span>
                       <span className={`ct-sub${st.lamp === 'crashed' ? ' status-text--crashed' : ''}`}>
-                        {t(st.label)}
+                        {st.label}
                         {failed(c) && c.exitCode !== undefined && ` (${c.exitCode})`}
                         {when && <span className="dim num"> · {when}</span>}
                       </span>
@@ -112,7 +111,7 @@ function ContainerList({ containers, selected, scope }: { containers: ContainerV
                         <span>{formatBytes(c.mem)}</span>
                       </span>
                     )}
-                    {c.job?.running && <span className="ct-busy" aria-label={t(`job.${c.job.kind}Running`)} title={t(`job.${c.job.kind}Running`)} />}
+                    {c.job?.running && <span className="ct-busy" aria-label={JOB_LABEL[c.job.kind].running} title={JOB_LABEL[c.job.kind].running} />}
                   </button>
                 </li>
               )
@@ -132,15 +131,15 @@ function ProjectActions({ group: g }: { group: Group }) {
   const disabled = busy || g.items.some((item) => item.job?.running)
   return (
     <>
-      <Menu label={t('containers.projectActions', { name: g.project })} trigger={<MoreHorizontal size={16} />}>
-        <MenuItem icon={<Play size={14} />} disabled={disabled} onSelect={() => { void projectAction(c.name, g.project, 'start') }}>{t('containers.startAll')}</MenuItem>
-        <MenuItem icon={<Square size={14} />} disabled={disabled} onSelect={() => { void projectAction(c.name, g.project, 'stop') }}>{t('containers.stopAll')}</MenuItem>
-        <MenuItem icon={<Trash2 size={14} />} danger disabled={disabled} onSelect={() => setConfirm(true)}>{t('containers.remove')}</MenuItem>
+      <Menu label={`Actions for ${g.project}`} trigger={<MoreHorizontal size={16} />}>
+        <MenuItem icon={<Play size={14} />} disabled={disabled} onSelect={() => { void projectAction(c.name, g.project, 'start') }}>Start all</MenuItem>
+        <MenuItem icon={<Square size={14} />} disabled={disabled} onSelect={() => { void projectAction(c.name, g.project, 'stop') }}>Stop all</MenuItem>
+        <MenuItem icon={<Trash2 size={14} />} danger disabled={disabled} onSelect={() => setConfirm(true)}>Remove containers</MenuItem>
       </Menu>
       {confirm && <ConfirmDialog
-        title={t('containers.remove')}
-        message={t('containers.removeConfirm', { name: g.project })}
-        confirmLabel={t('containers.remove')}
+        title="Remove containers"
+        message={`Stop and remove all containers in ${g.project}? Volumes are kept. Anonymous volumes will not be reattached automatically.`}
+        confirmLabel="Remove containers"
         onConfirm={() => projectAction(c.name, g.project, 'down', true)}
         onClose={() => setConfirm(false)}
       />}

@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { api } from '../../api/client'
 import type { AppsView } from '../../api/types'
 import { brand, brandTitle } from '../../brand'
-import { t } from '../../i18n'
 import { useRemote } from '../../state/live'
 import { toastError } from '../../state/toasts'
 import { CommandLine } from '../../ui/CommandLine'
@@ -18,18 +17,18 @@ export function GeneralSection({ settings }: { settings: SettingsFormState }) {
 
   return (
     <div className="settings">
-      <SettingGroup id="set-startup" title={t('settings.startup')}>
-        {local && login && <SwitchRow id="set-login" label={t('empty.login', { name: brandTitle })} hint={t('empty.loginWhy')} checked={login.on} onChange={login.toggle} busy={login.busy} />}
+      <SettingGroup id="set-startup" title="Startup">
+        {local && login && <SwitchRow id="set-login" label={`Start ${brandTitle} at login`} hint="So your servers come back after a restart." checked={login.on} onChange={login.toggle} busy={login.busy} />}
         {local && !login && (
-          <SettingRow id="set-service" label={t('settings.service')} hint={t('empty.service', { name: brandTitle })} stack>
+          <SettingRow id="set-service" label="Login service" hint={`To start ${brandTitle} at login, so your servers come back after a restart:`} stack>
             <CommandLine command={`${brand.name} service install`} />
           </SettingRow>
         )}
-        {form && <SwitchRow id="set-restore" label={t('settings.restore')} hint={t('settings.restoreHint')} checked={form.restore} onChange={(v) => set('restore', v)} />}
+        {form && <SwitchRow id="set-restore" label="Bring back running servers after a restart" hint="Servers that were running start again when the daemon comes back." checked={form.restore} onChange={(v) => set('restore', v)} />}
       </SettingGroup>
 
-      <SettingGroup id="set-projects" title={t('settings.projects')}>
-        {form && view && <TextRow id="set-root" label={t('settings.root')} hint={t('settings.rootHint')} value={form.root} onChange={(v) => set('root', v)} placeholder={view.defaults.root} />}
+      <SettingGroup id="set-projects" title="Projects">
+        {form && view && <TextRow id="set-root" label="Projects folder" hint="Relative server directories start here." value={form.root} onChange={(v) => set('root', v)} placeholder={view.defaults.root} />}
         {local && <AppPickers />}
       </SettingGroup>
     </div>
@@ -49,9 +48,9 @@ function AppPickers() {
     // Keep a value written by hand selectable.
     const all = value && !options.some((o) => o.value === value) ? [{ value, label: value }, ...options] : options
     return (
-      <SettingRow id={id} label={t(key === 'editor' ? 'settings.editor' : 'settings.terminal')} hint={t(key === 'editor' ? 'settings.editorHint' : 'settings.terminalHint')} field>
+      <SettingRow id={id} label={key === 'editor' ? 'Editor' : 'Terminal'} hint={key === 'editor' ? 'Used by Open in editor.' : 'Used by Open terminal.'} field>
         <select id={id} className="select" value={value} onChange={(e) => void save(key, e.target.value)} aria-describedby={`${id}-hint`}>
-          <option value="">{auto ? t('settings.automaticApp', { app: auto }) : t('settings.automatic')}</option>
+          <option value="">{auto ? `Automatic (${auto})` : 'Automatic'}</option>
           {all.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}

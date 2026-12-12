@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Loader2, Search } from 'lucide-react'
 import { api, errorText, isStale } from '../../api/client'
 import { NAME_RE, type State, type Suggestion } from '../../api/types'
-import { t } from '../../i18n'
 import { applyState } from '../../state/live'
 import { closeDialog } from '../../state/ui'
 import { DialogFoot, DialogMain } from '../../ui/Dialog'
@@ -53,15 +52,15 @@ export function DiscoverPanel({ state, onManual }: Props) {
   const selected = (picks ?? []).filter((p) => p.checked)
 
   const nameError = (p: Pick): string => {
-    if (!NAME_RE.test(p.name)) return t('form.nameInvalid')
-    if (existing.has(p.name)) return t('form.nameTaken')
-    if (selected.some((o) => o !== p && o.name === p.name)) return t('form.nameTaken')
+    if (!NAME_RE.test(p.name)) return 'Use lowercase letters, digits and hyphens (no leading or trailing hyphen).'
+    if (existing.has(p.name)) return 'A server with this name already exists.'
+    if (selected.some((o) => o !== p && o.name === p.name)) return 'A server with this name already exists.'
     return ''
   }
   const portError = (p: Pick): string => {
     if (p.s.noPort || p.port === '') return ''
     const n = Number(p.port)
-    return Number.isInteger(n) && n >= 1 && n <= 65535 ? '' : t('form.portInvalid')
+    return Number.isInteger(n) && n >= 1 && n <= 65535 ? '' : 'Enter a port between 0 and 65535.'
   }
   const invalid = selected.some((p) => nameError(p) || portError(p))
 
@@ -114,12 +113,12 @@ export function DiscoverPanel({ state, onManual }: Props) {
         }}
       >
         <div className="field grow">
-          <label htmlFor="scan-root">{t('discover.folder')}</label>
+          <label htmlFor="scan-root">Folder to scan</label>
           <input id="scan-root" className="input input--mono" value={root} onChange={(e) => setRoot(e.target.value)} spellCheck={false} />
         </div>
         <div className="field">
-          <label htmlFor="scan-group">{t('form.group')}</label>
-          <input id="scan-group" className="input" list="group-options" value={group} onChange={(e) => setGroup(e.target.value)} placeholder={t('form.groupNone')} />
+          <label htmlFor="scan-group">Group</label>
+          <input id="scan-group" className="input" list="group-options" value={group} onChange={(e) => setGroup(e.target.value)} placeholder="No group" />
           <datalist id="group-options">
             {state.groups.map((g) => (
               <option key={g} value={g} />
@@ -128,17 +127,17 @@ export function DiscoverPanel({ state, onManual }: Props) {
         </div>
         <button type="submit" className="btn" disabled={picks === null}>
           <Search size={14} aria-hidden="true" />
-          {t('discover.scan')}
+          Scan
         </button>
       </form>
 
       {picks === null && (
         <p className="scan-state" role="status">
-          <Loader2 size={15} className="spin" aria-hidden="true" /> {t('discover.scanning')}
+          <Loader2 size={15} className="spin" aria-hidden="true" /> Looking for projects...
         </p>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
-      {picks && picks.length === 0 && !error && <p className="scan-state">{t('discover.none', { root: scanned })}</p>}
+      {picks && picks.length === 0 && !error && <p className="scan-state">{`No new projects found in ${scanned}.`}</p>}
 
       {picks && picks.length > 0 && (
         <>
@@ -149,7 +148,7 @@ export function DiscoverPanel({ state, onManual }: Props) {
                 checked={picks.every((p) => p.checked)}
                 onChange={(e) => setPicks(picks.map((p) => ({ ...p, checked: e.target.checked })))}
               />
-              {t('discover.found', { n: picks.length })}
+              {picks.length === 1 ? '1 project found' : `${picks.length} projects found`}
             </label>
           </div>
           <ul className="picks">
@@ -158,24 +157,24 @@ export function DiscoverPanel({ state, onManual }: Props) {
               const pe = p.checked ? portError(p) : ''
               return (
                 <li key={`${p.s.dir}:${p.s.cmd}`} className="pick" data-checked={p.checked || undefined}>
-                  <input type="checkbox" className="pick-check" checked={p.checked} aria-label={t('discover.select', { name: p.s.name })} onChange={(e) => update(p.s, { checked: e.target.checked })} />
+                  <input type="checkbox" className="pick-check" checked={p.checked} aria-label={`Select ${p.s.name}`} onChange={(e) => update(p.s, { checked: e.target.checked })} />
                   <div className="pick-fields">
-                    <input className="input" value={p.name} aria-label={t('form.name')} aria-invalid={!!ne} onChange={(e) => update(p.s, { name: e.target.value.trim(), error: undefined })} spellCheck={false} />
+                    <input className="input" value={p.name} aria-label="Name" aria-invalid={!!ne} onChange={(e) => update(p.s, { name: e.target.value.trim(), error: undefined })} spellCheck={false} />
                     <span className="chip">{p.s.kind}</span>
                     <input
                       className="input input--mono pick-port"
                       inputMode="numeric"
                       value={p.s.noPort ? '' : p.port}
-                      placeholder={p.s.noPort ? t('detail.noPort') : t('form.portAuto')}
+                      placeholder={p.s.noPort ? 'no port' : 'auto'}
                       disabled={p.s.noPort}
-                      aria-label={t('form.port')}
+                      aria-label="Port"
                       aria-invalid={!!pe}
                       onChange={(e) => update(p.s, { port: e.target.value.trim() })}
                     />
                   </div>
                   <p className="pick-path">
                     <span className="mono">{p.s.dirDisplay}</span>
-                    {p.s.directoryConfigured && <span className="hint"> · {t('discover.directoryConfigured')}</span>}
+                    {p.s.directoryConfigured && <span className="hint"> · Folder already has servers</span>}
                   </p>
                   <p className="pick-cmd mono">{p.s.cmd}</p>
                   {(ne || pe || p.error) && <p className="form-error">{ne || pe || p.error}</p>}
@@ -189,15 +188,15 @@ export function DiscoverPanel({ state, onManual }: Props) {
     </DialogMain>
     <DialogFoot>
       <button type="button" className="btn" onClick={onManual}>
-        {t('dialog.addManually')}
+        Add manually
       </button>
       <span className="foot-spacer" />
       <button type="button" className="btn" onClick={closeDialog}>
-        {t('common.cancel')}
+        Cancel
       </button>
       <button type="button" className="btn btn--primary" disabled={adding || selected.length === 0 || invalid} onClick={addSelected}>
         {adding && <Loader2 size={14} className="spin" aria-hidden="true" />}
-        {t('discover.addSelected', { n: selected.length })}
+        {`Add selected (${selected.length})`}
       </button>
     </DialogFoot>
     </>

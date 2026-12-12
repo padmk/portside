@@ -3,7 +3,6 @@ import { KeyRound, Laptop, Loader2, Monitor, RefreshCw, Server, Smartphone, Unpl
 import { api, ApiError, errorText } from '../../api/client'
 import type { Mirror, PairedDevice, PairingCode, Peer, PeersResponse, RemoteConnection, RemoteShare } from '../../api/types'
 import { brand } from '../../brand'
-import { t } from '../../i18n'
 import { useRemote } from '../../state/live'
 import { closeDialog } from '../../state/ui'
 import { toast, toastError } from '../../state/toasts'
@@ -47,7 +46,7 @@ export function ComputersDialog() {
 
   return (
     <Dialog
-      title={t('remote.title')}
+      title="Computers"
       size="md"
       className="computers"
       onClose={closeDialog}
@@ -56,10 +55,10 @@ export function ComputersDialog() {
           <span className="foot-spacer" />
           <button type="button" className="btn" disabled={scanning} onClick={load}>
             <RefreshCw size={14} className={scanning ? 'spin' : undefined} aria-hidden="true" />
-            {t('remote.scan')}
+            Scan again
           </button>
           <button type="button" className="btn" onClick={closeDialog}>
-            {t('common.close')}
+            Close
           </button>
         </>
       }
@@ -75,18 +74,18 @@ function Connected({ remote }: { remote: RemoteConnection }) {
   const busy = useBusy('remote:disconnect')
   const name = remote.peer.name
   const since = new Date(remote.since)
-  const meta = [remote.peer.os, remote.version && `${brand.name} ${remote.version}`, !Number.isNaN(since.getTime()) && t('remote.since', { time: since.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) })].filter(Boolean)
+  const meta = [remote.peer.os, remote.version && `${brand.name} ${remote.version}`, !Number.isNaN(since.getTime()) && `since ${since.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`].filter(Boolean)
   return (
-    <section className="here" aria-label={t('remote.connectedTo', { name })}>
+    <section className="here" aria-label={`Connected to ${name}`}>
       <div className="here-head">
         <span className="here-icon"><OsIcon os={remote.peer.os} size={20} /></span>
         <div className="here-id">
-          <h3>{t('remote.connectedTo', { name })}</h3>
+          <h3>{`Connected to ${name}`}</h3>
           <p className="mono">{remote.peer.dnsName}</p>
         </div>
         <button type="button" className="btn" disabled={busy} onClick={() => void disconnectRemote()}>
           {busy ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Unplug size={14} aria-hidden="true" />}
-          {t('remote.disconnect')}
+          Disconnect
         </button>
       </div>
       <ul className="here-meta">
@@ -95,7 +94,7 @@ function Connected({ remote }: { remote: RemoteConnection }) {
       {remote.status !== 'open' && (
         <p className="here-status" role="status">
           <Loader2 size={14} className="spin" aria-hidden="true" />
-          {t(remote.status === 'connecting' ? 'remote.connecting' : 'remote.reconnecting', { name })}
+          {remote.status === 'connecting' ? `Connecting to ${name}...` : `Reconnecting to ${name}...`}
         </p>
       )}
       {remote.error && <p className="form-error" role="alert">{remote.error}</p>}
@@ -107,7 +106,7 @@ function Connected({ remote }: { remote: RemoteConnection }) {
 /** A suggestion for a busy port's local stand-in: the same digits, 10000 higher. */
 const suggestPort = (port: number) => (port + 10000 <= 65535 ? String(port + 10000) : '')
 
-const MIRROR_STATE = { mirrored: 'remote.mirrored', busy: 'remote.busy', off: 'remote.off', limit: 'remote.limit' } as const
+const MIRROR_STATE = { mirrored: 'forwarded', busy: 'busy here', off: 'off', limit: 'over the limit' } as const
 
 /** Forwarded ports, each with a switch; a busy one can be forwarded to another local port instead. */
 function Mirrors({ mirrors }: { mirrors: Mirror[] }) {
@@ -147,7 +146,7 @@ function Mirrors({ mirrors }: { mirrors: Mirror[] }) {
 
   return (
     <div className="mirrors">
-      <h4>{t('remote.ports')}</h4>
+      <h4>Ports</h4>
       <ul>
         {mirrors.map((m) => {
           const address = `127.0.0.1:${m.local ?? m.port}`
@@ -157,14 +156,14 @@ function Mirrors({ mirrors }: { mirrors: Mirror[] }) {
               <Switch
                 className="mirror-switch"
                 checked={on}
-                aria-label={t('remote.forwardPort', { port: m.port })}
+                aria-label={`Forward port ${m.port}`}
                 disabled={switching === m.port}
                 onChange={(next) => void setForwarding(m.port, next)}
               />
               <span className="mono num">{m.local ? `${m.port} → ${m.local}` : m.port}</span>
-              {m.state === 'limit' ? <span title={t('remote.limitHint')}>{t(MIRROR_STATE[m.state])}</span> : t(MIRROR_STATE[m.state])}
+              {m.state === 'limit' ? <span title="More ports are forwarded than this computer's open-file limit allows. Turn off ports you do not need, or raise the limit.">{MIRROR_STATE[m.state]}</span> : MIRROR_STATE[m.state]}
               {m.local && m.state === 'mirrored' && (
-                <CopyButton text={address} label={t('common.copyUrl', { url: address })} className="icon-btn mirror-btn" size={13} />
+                <CopyButton text={address} label={`Copy ${address}`} className="icon-btn mirror-btn" size={13} />
               )}
               {m.state === 'busy' && editing !== m.port && (
                 <button
@@ -176,11 +175,11 @@ function Mirrors({ mirrors }: { mirrors: Mirror[] }) {
                     setError('')
                   }}
                 >
-                  {t('remote.usePort')}
+                  Use another port
                 </button>
               )}
               {m.local && on && (
-                <button type="button" className="icon-btn mirror-btn" disabled={saving} aria-label={t('remote.samePort', { port: m.port })} title={t('remote.samePort', { port: m.port })} onClick={() => void forward(m.port, 0)}>
+                <button type="button" className="icon-btn mirror-btn" disabled={saving} aria-label={`Forward to port ${m.port} again`} title={`Forward to port ${m.port} again`} onClick={() => void forward(m.port, 0)}>
                   <X size={13} aria-hidden="true" />
                 </button>
               )}
@@ -196,7 +195,7 @@ function Mirrors({ mirrors }: { mirrors: Mirror[] }) {
             if (valid && !saving) void forward(editing, local)
           }}
         >
-          <label htmlFor="mirror-local">{t('remote.forwardTo', { port: editing })}</label>
+          <label htmlFor="mirror-local">{`Forward port ${editing} to local port`}</label>
           <input
             id="mirror-local"
             className="input input--mono port-input"
@@ -211,15 +210,15 @@ function Mirrors({ mirrors }: { mirrors: Mirror[] }) {
           />
           <button type="submit" className="btn btn--primary btn--sm" disabled={!valid || saving}>
             {saving && <Loader2 size={14} className="spin" aria-hidden="true" />}
-            {t('remote.forward')}
+            Forward
           </button>
           <button type="button" className="btn btn--sm" onClick={() => setEditing(null)}>
-            {t('common.cancel')}
+            Cancel
           </button>
           {error && <p className="form-error" role="alert">{error}</p>}
         </form>
       )}
-      <p className="mirrors-hint">{t('remote.portsHint')}</p>
+      <p className="mirrors-hint">Forwarded ports open at the same number on this computer, or at the port you chose. A port turned off is not reachable from here, also not through its .localhost address.</p>
     </div>
   )
 }
@@ -235,7 +234,7 @@ function Peers({ scan, remote }: { scan: PeersResponse | null; remote: RemoteCon
   if (!scan) {
     return (
       <p className="scan-state peers-state" role="status">
-        <Loader2 size={15} className="spin" aria-hidden="true" /> {t('remote.scanning')}
+        <Loader2 size={15} className="spin" aria-hidden="true" /> Looking for computers on your tailnet...
       </p>
     )
   }
@@ -245,8 +244,8 @@ function Peers({ scan, remote }: { scan: PeersResponse | null; remote: RemoteCon
   if (scan.peers.length === 0) {
     return (
       <div className="peers-empty">
-        <p>{t('remote.none')}</p>
-        <p className="peers-detail">{t('remote.noneHint')}</p>
+        <p>No other computer is sharing its dashboard.</p>
+        <p className="peers-detail">The other computer needs sharing turned on and the same Tailscale account. Turn it on there in this window or run:</p>
         <code className="mono peers-cmd">{brand.name} share on</code>
         <AgentPrompt prompt={scan.prompt} />
       </div>
@@ -276,7 +275,7 @@ function Peers({ scan, remote }: { scan: PeersResponse | null; remote: RemoteCon
   }
 
   return (
-    <ul className="peers" aria-label={t('remote.title')}>
+    <ul className="peers" aria-label="Computers">
       {scan.peers.map((p) => {
         // The live connection decides, so a disconnect shows at once without a new scan.
         const current = p.dnsName === remote?.peer.dnsName
@@ -294,41 +293,41 @@ function Peers({ scan, remote }: { scan: PeersResponse | null; remote: RemoteCon
             </div>
             <span className="peer-servers">
               {!p.paired || !p.servers
-                ? t('remote.notPaired')
+                ? 'Not paired'
                 : p.servers.total > 0
-                  ? t('remote.servers', { running: p.servers.running, n: p.servers.total })
-                  : t('remote.noServers')}
+                  ? `${p.servers.running} of ${p.servers.total} running`
+                  : 'No servers'}
             </span>
             {current ? (
-              <span className="chip peer-chip">{t('remote.connected')}</span>
+              <span className="chip peer-chip">Connected</span>
             ) : reason ? (
               <button type="button" className="btn btn--sm" onClick={() => showPairing(p.dnsName, null)}>
-                {t('common.cancel')}
+                Cancel
               </button>
             ) : p.paired ? (
               <button
                 type="button"
                 className="btn btn--primary btn--sm"
                 disabled={connecting !== null}
-                aria-label={t('remote.connectTo', { name: p.name })}
+                aria-label={`Connect to ${p.name}`}
                 onClick={() => void connect(p)}
               >
                 {connecting === p.dnsName && <Loader2 size={14} className="spin" aria-hidden="true" />}
-                {t('remote.connect')}
+                Connect
               </button>
             ) : (
               <button
                 type="button"
                 className="btn btn--sm"
                 disabled={connecting !== null}
-                aria-label={t('remote.pairWith', { name: p.name })}
+                aria-label={`Pair with ${p.name}`}
                 onClick={() => {
                   setError(p.dnsName, '')
                   showPairing(p.dnsName, 'new')
                 }}
               >
                 <KeyRound size={14} aria-hidden="true" />
-                {t('remote.pair')}
+                Pair
               </button>
             )}
             {reason && <PairForm peer={p} reason={reason} />}
@@ -366,7 +365,7 @@ function PairForm({ peer, reason }: { peer: Peer; reason: PairReason }) {
     try {
       await pairWith(peer.dnsName, code)
     } catch (e) {
-      setError(e instanceof ApiError && e.code === 'pairing_failed' ? t('remote.pairingFailed') : (errorText(e) ?? ''))
+      setError(e instanceof ApiError && e.code === 'pairing_failed' ? 'That code is wrong or has expired.' : (errorText(e) ?? ''))
       setBusy(false)
     }
   }
@@ -379,13 +378,13 @@ function PairForm({ peer, reason }: { peer: Peer; reason: PairReason }) {
         void submit()
       }}
     >
-      {reason === 'required' && <p className="pair-note" role="status">{t('remote.pairingRequired', { name: peer.name })}</p>}
+      {reason === 'required' && <p className="pair-note" role="status">{`Pairing needed. Enter a new code from ${peer.name}.`}</p>}
       <div className="pair-row">
         <input
           className="input input--mono pair-input"
           value={code}
           placeholder="XXXX-XXXX"
-          aria-label={t('remote.codeFrom', { name: peer.name })}
+          aria-label={`Pairing code from ${peer.name}`}
           aria-describedby={`${id}-hint`}
           aria-invalid={!!error}
           autoFocus
@@ -406,12 +405,12 @@ function PairForm({ peer, reason }: { peer: Peer; reason: PairReason }) {
         />
         <button type="submit" className="btn btn--primary btn--sm" disabled={!complete || busy}>
           {busy && <Loader2 size={14} className="spin" aria-hidden="true" />}
-          {t('remote.pairConnect')}
+          Pair and connect
         </button>
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <p className="pair-hint" id={`${id}-hint`}>
-        {t('remote.pairHint', { name: peer.name })} <code className="mono">{brand.name} share code</code>
+        {`Get a code on ${peer.name}: open Computers there, or run`} <code className="mono">{brand.name} share code</code>
       </p>
     </form>
   )
@@ -478,14 +477,14 @@ function ShareSection() {
 
   return (
     <section className="share" aria-labelledby="share-title">
-      <h3 id="share-title">{t('remote.thisComputer')}</h3>
+      <h3 id="share-title">This computer</h3>
       <Switch checked={!!share?.enabled} disabled={!share || saving} onChange={() => void toggle()}>
-        {t('remote.share')}
+        Let my other devices connect
         {saving && <Loader2 size={14} className="spin" aria-hidden="true" />}
       </Switch>
-      <p className="share-note">{t('remote.shareWarning')}</p>
-      {share?.enabled && share.active && share.url && <p className="share-url mono">{t('remote.reachable', { url: share.url })}</p>}
-      {share?.enabled && !share.active && !share.error && <p className="share-note">{t('remote.notReachable')}</p>}
+      <p className="share-note">Paired devices get full control of the dev servers on this computer.</p>
+      {share?.enabled && share.active && share.url && <p className="share-url mono">{`Reachable at ${share.url}`}</p>}
+      {share?.enabled && !share.active && !share.error && <p className="share-note">Not reachable on the tailnet yet.</p>}
       {share?.error && <p className="form-error" role="alert">{share.error}</p>}
       {share?.enabled &&
         (code ? (
@@ -497,13 +496,13 @@ function ShareSection() {
             onPaired={(next, device) => {
               setShare(next)
               setCode(null)
-              toast(t('remote.pairedWith', { name: device.name }))
+              toast(`Paired with ${device.name}`)
             }}
           />
         ) : (
           <button type="button" className="btn btn--sm" disabled={issuing} onClick={() => void issue()}>
             {issuing ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <KeyRound size={14} aria-hidden="true" />}
-            {t('remote.pairDevice')}
+            Pair a device
           </button>
         ))}
       {codeError && <p className="form-error" role="alert">{codeError}</p>}
@@ -562,14 +561,14 @@ function CodeCard({ code, known, issuing, onNew, onPaired }: CodeCardProps) {
         {formatCode(code.code)}
       </p>
       <div className="pair-code-text">
-        <p>{t('remote.codeHelp')}</p>
+        <p>Enter this code on the other computer, under Computers.</p>
         <p className="pair-code-expiry num" role={expired ? 'status' : undefined}>
-          {expired ? t('remote.codeExpired') : t('remote.codeExpires', { time: countdown(left) })}
+          {expired ? 'This code has expired.' : `Expires in ${countdown(left)}`}
         </p>
       </div>
       <button type="button" className="btn btn--sm" disabled={issuing} onClick={onNew}>
         {issuing ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <RefreshCw size={14} aria-hidden="true" />}
-        {t('remote.newCode')}
+        New code
       </button>
     </div>
   )
@@ -603,7 +602,7 @@ function Devices({ devices, onChange }: { devices: PairedDevice[]; onChange: (sh
 
   return (
     <div className="devices">
-      <h4>{t('remote.devices')}</h4>
+      <h4>Paired devices</h4>
       <ul>
         {devices.map((d) => {
           const paired = new Date(d.pairedAt)
@@ -616,28 +615,28 @@ function Devices({ devices, onChange }: { devices: PairedDevice[]; onChange: (sh
                 <span className="device-name" title={d.dnsName}>{d.name}</span>
                 <span className="device-meta">
                   {d.os && <span>{d.os}</span>}
-                  {date && <span>{t('remote.pairedOn', { date })}</span>}
+                  {date && <span>{`paired ${date}`}</span>}
                   {d.connected ? (
-                    <span className="device-live">{t('remote.connectedNow')}</span>
+                    <span className="device-live">connected now</span>
                   ) : (
-                    seen && <span>{t('remote.lastConnected', { time: seen })}</span>
+                    seen && <span>{`last connected ${seen}`}</span>
                   )}
                 </span>
               </span>
               {confirm === d.id ? (
-                <span className="device-confirm" role="group" aria-label={t('remote.removeName', { name: d.name })}>
-                  <span className="device-confirm-text">{t('remote.removeConfirm')}</span>
+                <span className="device-confirm" role="group" aria-label={`Remove ${d.name}`}>
+                  <span className="device-confirm-text">Remove access? It will need a new code.</span>
                   <button type="button" className="btn btn--danger btn--sm" disabled={removing === d.id} onClick={() => void remove(d)} autoFocus>
                     {removing === d.id && <Loader2 size={14} className="spin" aria-hidden="true" />}
-                    {t('remote.remove')}
+                    Remove
                   </button>
                   <button type="button" className="btn btn--sm" onClick={() => setConfirm(null)}>
-                    {t('common.cancel')}
+                    Cancel
                   </button>
                 </span>
               ) : (
-                <button type="button" className="btn btn--ghost btn--sm" aria-label={t('remote.removeName', { name: d.name })} onClick={() => setConfirm(d.id)}>
-                  {t('remote.remove')}
+                <button type="button" className="btn btn--ghost btn--sm" aria-label={`Remove ${d.name}`} onClick={() => setConfirm(d.id)}>
+                  Remove
                 </button>
               )}
             </li>

@@ -1,7 +1,6 @@
 import { ExternalLink, Play, RotateCw, Square, SquareTerminal, Unplug } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { ServerView } from '../../api/types'
-import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { showTerminal } from '../../state/ui'
 import { canFreePort, freeServerPort, restartServer, startServer, stopServer, useActionBusy } from './actions'
@@ -16,7 +15,7 @@ interface Props {
 /** The Stop icon button; a temporary server's Stop also removes it. */
 export function StopButton({ server: v, disabled, large }: { server: ServerView; disabled: boolean; large?: boolean }) {
   return (
-    <button type="button" className={`icon-btn icon-btn--boxed${large ? ' icon-btn--lg' : ''}`} aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={disabled} onClick={() => stopServer(v.name)}>
+    <button type="button" className={`icon-btn icon-btn--boxed${large ? ' icon-btn--lg' : ''}`} aria-label={v.temporary ? `Stop and remove ${v.name}` : `Stop ${v.name}`} title={v.temporary ? 'Stop and remove' : 'Stop'} disabled={disabled} onClick={() => stopServer(v.name)}>
       <Square size={large ? 15 : 14} fill="currentColor" />
     </button>
   )
@@ -42,11 +41,11 @@ export function StateActions({ server: v, inDetail }: Props) {
   const logs = !inDetail && (
     <button type="button" className="btn btn--lg" onClick={() => viewLogs(v.name)}>
       <SquareTerminal size={17} aria-hidden="true" />
-      {t('card.viewLogs')}
+      View logs
     </button>
   )
   const restart = (
-    <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label={t('action.restartName', { name: v.name })} title={t('action.restart')} disabled={busy} onClick={() => restartServer(v.name)}>
+    <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label={`Restart ${v.name}`} title="Restart" disabled={busy} onClick={() => restartServer(v.name)}>
       <RotateCw size={18} />
     </button>
   )
@@ -67,7 +66,7 @@ export function StateActions({ server: v, inDetail }: Props) {
   if (v.restartPending && status !== 'external') {
     return (
       <div className="actions">
-        {primary(() => void startServer(v.name), <RotateCw size={17} aria-hidden="true" />, t('action.restart'))}
+        {primary(() => void startServer(v.name), <RotateCw size={17} aria-hidden="true" />, 'Restart')}
         {logs}
         <span className="actions-spacer" />
         {stop}
@@ -82,11 +81,11 @@ export function StateActions({ server: v, inDetail }: Props) {
         <div className="actions">
           {v.url ? (
             <a className="btn btn--primary btn--lg" href={v.url} target="_blank" rel="noreferrer">
-              {t('common.open')}
+              Open
               <ExternalLink size={17} aria-hidden="true" />
             </a>
           ) : (
-            (logs || <span className="actions-note">{t('detail.noPort')}</span>)
+            (logs || <span className="actions-note">no port</span>)
           )}
           <span className="actions-spacer" />
           {restart}
@@ -96,7 +95,7 @@ export function StateActions({ server: v, inDetail }: Props) {
     case 'starting':
       return (
         <div className="actions">
-          {progress(t(v.oneshot && v.pid ? 'card.taskRunning' : 'card.starting'))}
+          {progress(v.oneshot && v.pid ? 'Running...' : 'Starting...')}
           {stop}
         </div>
       )
@@ -104,23 +103,23 @@ export function StateActions({ server: v, inDetail }: Props) {
       // A Stop cancels the start that follows a restart's stop.
       return (
         <div className="actions">
-          {progress(t('card.stopping'))}
+          {progress('Stopping...')}
           {v.canStop && stop}
         </div>
       )
     case 'crashed':
       return (
         <div className="actions">
-          {primary(() => void startServer(v.name), <RotateCw size={17} aria-hidden="true" />, t('action.restart'))}
+          {primary(() => void startServer(v.name), <RotateCw size={17} aria-hidden="true" />, 'Restart')}
           {logs}
         </div>
       )
     case 'blocked':
     case 'external': {
       let main: ReactNode
-      if (!v.external) main = primary(() => void startServer(v.name), <Play size={16} fill="currentColor" aria-hidden="true" />, t('action.start'))
-      else if (reason) main = <span className="actions-note">{t('card.protected')}</span>
-      else main = primary(() => freeServerPort(v), <Unplug size={17} aria-hidden="true" />, t('free.action'), busy || reason !== null || !canFreePort(v))
+      if (!v.external) main = primary(() => void startServer(v.name), <Play size={16} fill="currentColor" aria-hidden="true" />, 'Start')
+      else if (reason) main = <span className="actions-note">Protected process</span>
+      else main = primary(() => freeServerPort(v), <Unplug size={17} aria-hidden="true" />, 'Free port', busy || reason !== null || !canFreePort(v))
       return (
         <div className="actions">
           {main}
@@ -135,6 +134,6 @@ export function StateActions({ server: v, inDetail }: Props) {
       )
     }
     default:
-      return <div className="actions">{primary(() => void startServer(v.name), <Play size={16} fill="currentColor" aria-hidden="true" />, t('action.start'))}</div>
+      return <div className="actions">{primary(() => void startServer(v.name), <Play size={16} fill="currentColor" aria-hidden="true" />, 'Start')}</div>
   }
 }

@@ -34,7 +34,7 @@ import (
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
-// The quality bar of design/tui.md: every frame at the three sizes, in
+// The quality bar of docs/tui.md: every frame at the three sizes, in
 // every theme family and variant, every glyph set and without colors, is
 // exactly the screen's size, its panes' borders line up, it carries no
 // control sequence but SGR and OSC 8, and the ASCII set draws ASCII only.

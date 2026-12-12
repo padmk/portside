@@ -3,7 +3,7 @@ package keymap
 import "strings"
 
 // Default is the action table. The keys follow lazygit and lazydocker
-// (design/tui.md "Keys"): h and l or the arrows move between panes, [ and ]
+// (docs/tui.md "Keys"): h and l or the arrows move between panes, [ and ]
 // between tabs, J and K scroll the main panel from anywhere, x opens the
 // focused pane's menu, ? lists the keys, : runs a command and ctrl+p finds
 // an action or a server in the palette.

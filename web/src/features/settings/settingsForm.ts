@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError, errorText } from '../../api/client'
 import type { Settings, SettingsView } from '../../api/types'
-import { t } from '../../i18n'
 import { toast } from '../../state/toasts'
 import { envMap, envRows, type EnvRow } from '../../ui/EnvEditor'
 import { listOf, listText } from '../../ui/listText'
@@ -83,7 +82,7 @@ export function useSettingsForm() {
   const save = async () => {
     if (!view || !form) return
     if (portOf(form.port) === null) {
-      setError(t('settings.portInvalid'))
+      setError('The port must be a number from 1 to 65535.')
       return
     }
     setSaving(true)
@@ -93,7 +92,7 @@ export function useSettingsForm() {
       const next = await saveConfig(() => api.saveSettings(valuesOf(form), view.revision))
       await load()
       if (next.warnings?.length) setWarnings(next.warnings)
-      else toast(t('settings.saved'), 'info')
+      else toast('Settings saved', 'info')
     } catch (e) {
       // A conflict keeps the values entered so far; Reload replaces them with the file's.
       if (e instanceof ApiError && e.status === 409) setConflict(true)

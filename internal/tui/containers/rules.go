@@ -1,5 +1,5 @@
 // Package containers is the terminal UI's containers pane and the right
-// pane for a selected container (design/tui.md "Containers"): the
+// pane for a selected container (docs/tui.md "Containers"): the
 // daemon's Docker containers grouped by Compose project, their actions,
 // logs, details, shell and compose jobs. The rules for which action
 // applies when follow the dashboard (web/src/features/containers).

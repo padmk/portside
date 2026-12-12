@@ -1,6 +1,5 @@
 import { ArrowLeft } from 'lucide-react'
 import type { DockerState } from '../../api/types'
-import { t } from '../../i18n'
 import { closeServer } from '../../state/route'
 import { ContainersView } from './ContainersView'
 
@@ -8,16 +7,16 @@ import { ContainersView } from './ContainersView'
 export function ContainersPage({ docker }: { docker: DockerState }) {
   const running = docker.containers.filter((c) => c.state === 'running').length
   return (
-    <section className="detail ct-page" aria-label={t('containers.title')}>
+    <section className="detail ct-page" aria-label="Containers">
       <header className="detail-head">
-        <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label={t('detail.back')} title={t('detail.backHint')} onClick={closeServer}>
+        <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label="All servers" title="Back to the overview (Esc)" onClick={closeServer}>
           <ArrowLeft size={19} />
         </button>
         <div className="detail-title">
-          <h2>{t('containers.title')}</h2>
+          <h2>Containers</h2>
           <p className="ct-engine-line">
             {docker.status === 'ready'
-              ? [docker.engine, docker.version, docker.context && t('containers.context', { name: docker.context }), t('containers.runningOf', { r: running, n: docker.containers.length })]
+              ? [docker.engine, docker.version, docker.context && `context ${docker.context}`, `${running} of ${docker.containers.length} running`]
                   .filter(Boolean)
                   .join(' · ')
               : docker.engine}

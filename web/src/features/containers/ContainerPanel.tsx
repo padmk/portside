@@ -2,7 +2,6 @@ import { lazy, Suspense, useState } from 'react'
 import { ExternalLink, Hammer, MoreHorizontal, Play, RefreshCcw, RotateCw, Square, X } from 'lucide-react'
 import { api } from '../../api/client'
 import type { ContainerView } from '../../api/types'
-import { t } from '../../i18n'
 import { isMirrored, useRemote } from '../../state/live'
 import { setContainerTab, useUi, type ContainerTab } from '../../state/ui'
 import { Lamp } from '../../ui/Lamp'
@@ -16,7 +15,9 @@ import { composeFix } from '../servers/exposure'
 import { NetworkBadge } from '../servers/NetworkBadge'
 import { busyKey, containerAction, dismissJob, recreate } from './actions'
 import { ContainerDetailsTab } from './ContainerDetailsTab'
-import { containerStatus, failed } from './status'
+import { containerStatus, failed, JOB_LABEL } from './status'
+
+const TAB_LABEL: Record<ContainerTab, string> = { logs: 'Logs', shell: 'Shell', details: 'Details', job: 'Job' }
 
 const TerminalPane = lazy(() => import('../terminal/TerminalPane').then((m) => ({ default: m.TerminalPane })))
 
@@ -36,36 +37,36 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
   const opensHere = (port: number) => !remote || isMirrored(remote, port)
   const portHint = (p: { public: number; private: number }) =>
     opensHere(p.public)
-      ? t('container.portHint', { public: p.public, private: p.private })
-      : t('container.portRemote', { public: p.public, private: p.private, name: remote?.peer.name ?? '' })
+      ? `localhost:${p.public} to port ${p.private} in the container`
+      : `Port ${p.public} on ${remote?.peer.name ?? ''}, to port ${p.private} in the container. Not forwarded to this computer.`
 
   let when = ''
-  if (running && c.startedAt) when = t('container.upFor', { time: formatUptime(c.startedAt, now) })
-  else if (c.finishedAt) when = t('card.ago', { ago: formatAgo(c.finishedAt, now) })
+  if (running && c.startedAt) when = `up ${formatUptime(c.startedAt, now)}`
+  else if (c.finishedAt) when = `${formatAgo(c.finishedAt, now)} ago`
 
   const rebuild = (build: boolean, pull = false) => {
     void recreate(c.name, build, pull).then((r) => r && setContainerTab('job'))
   }
 
   return (
-    <section className="ct-panel" aria-label={t('container.title', { name: c.name })}>
+    <section className="ct-panel" aria-label={`Container ${c.name}`}>
       <header className="ct-head">
         <div className="ct-title">
           <h3>
             {c.name}
-            <CopyButton text={c.name} label={t('container.copyName')} />
+            <CopyButton text={c.name} label="Copy container name" />
           </h3>
           <p className={`ct-state status-text--${st.lamp}`}>
-            <Lamp status={st.lamp} label={t(st.label)} decorative large />
-            <span className="state-label">{t(st.label)}</span>
-            {failed(c) && c.exitCode !== undefined && <span className="chip chip--bad">{t('container.exitCode', { code: c.exitCode })}</span>}
-            {c.oomKilled && <span className="chip chip--bad">{t('container.oom')}</span>}
+            <Lamp status={st.lamp} label={st.label} decorative large />
+            <span className="state-label">{st.label}</span>
+            {failed(c) && c.exitCode !== undefined && <span className="chip chip--bad">{`code ${c.exitCode}`}</span>}
+            {c.oomKilled && <span className="chip chip--bad">out of memory</span>}
             {when && <span className="ct-when num">{when}</span>}
           </p>
           <p className="ct-image mono" title={c.image}>{c.image}</p>
         </div>
         {web.length > 0 && (
-          <ul className="ct-ports" aria-label={t('container.ports')}>
+          <ul className="ct-ports" aria-label="Ports">
             {web.map((p) => (
               <li key={`${p.public}/${p.proto}`}>
                 {running && opensHere(p.public) ? (
@@ -85,36 +86,36 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
         <div className="ct-actions">
           {running || c.state === 'restarting' ? (
             <>
-              <button type="button" className="icon-btn icon-btn--boxed" aria-label={t('action.restartName', { name: c.name })} title={t('action.restart')} disabled={busy || jobRunning} onClick={() => containerAction(c.name, 'restart')}>
+              <button type="button" className="icon-btn icon-btn--boxed" aria-label={`Restart ${c.name}`} title="Restart" disabled={busy || jobRunning} onClick={() => containerAction(c.name, 'restart')}>
                 <RotateCw size={16} />
               </button>
-              <button type="button" className="icon-btn icon-btn--boxed" aria-label={t('action.stopName', { name: c.name })} title={t('action.stop')} disabled={busy || jobRunning} onClick={() => containerAction(c.name, 'stop')}>
+              <button type="button" className="icon-btn icon-btn--boxed" aria-label={`Stop ${c.name}`} title="Stop" disabled={busy || jobRunning} onClick={() => containerAction(c.name, 'stop')}>
                 <Square size={14} fill="currentColor" />
               </button>
             </>
           ) : (
             <button type="button" className="btn btn--primary" disabled={busy || jobRunning || c.state === 'removing'} onClick={() => containerAction(c.name, 'start')}>
               <Play size={14} fill="currentColor" aria-hidden="true" />
-              {t('action.start')}
+              Start
             </button>
           )}
           {c.project && c.service && c.workingDir && !c.oneOff && (
-            <Menu label={t('detail.more')} trigger={<MoreHorizontal size={18} />} className="icon-btn icon-btn--boxed">
-              <MenuItem icon={<RefreshCcw size={16} />} disabled={busy || jobRunning} onSelect={() => rebuild(false)}>{t('container.recreate')}</MenuItem>
+            <Menu label="More actions" trigger={<MoreHorizontal size={18} />} className="icon-btn icon-btn--boxed">
+              <MenuItem icon={<RefreshCcw size={16} />} disabled={busy || jobRunning} onSelect={() => rebuild(false)}>Recreate</MenuItem>
               {c.buildable ? (
-                <MenuItem icon={<Hammer size={16} />} disabled={busy || jobRunning} onSelect={() => rebuild(true)}>{t('container.rebuild')}</MenuItem>
+                <MenuItem icon={<Hammer size={16} />} disabled={busy || jobRunning} onSelect={() => rebuild(true)}>Rebuild and recreate</MenuItem>
               ) : (
-                <MenuItem icon={<RefreshCcw size={16} />} disabled={busy || jobRunning} onSelect={() => rebuild(false, true)}>{t('container.pull')}</MenuItem>
+                <MenuItem icon={<RefreshCcw size={16} />} disabled={busy || jobRunning} onSelect={() => rebuild(false, true)}>Pull and recreate</MenuItem>
               )}
             </Menu>
           )}
         </div>
       </header>
 
-      <Tabs tabs={tabs} current={tab} select={setContainerTab} label={t('container.title', { name: c.name })} prefix="c" className="tabs ct-tabs">
+      <Tabs tabs={tabs} current={tab} select={setContainerTab} label={`Container ${c.name}`} prefix="c" className="tabs ct-tabs">
         {(id) => (
           <>
-            {id === 'job' && c.job ? t(`job.${c.job.kind}`) : t(`container.tab.${id}`)}
+            {id === 'job' && c.job ? JOB_LABEL[c.job.kind].name : TAB_LABEL[id]}
             {id === 'job' && jobRunning && <span className="ct-busy" aria-hidden="true" />}
           </>
         )}
@@ -128,20 +129,20 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
               resume
               interactive={false}
               input="none"
-              emptyText={t('container.noLogs')}
-              waitingText={t('terminal.waiting')}
+              emptyText="No logs."
+              waitingText="Waiting for output..."
             />
           )}
-          {tab === 'shell' && (running ? <Shell name={c.name} /> : <p className="ct-none">{t('container.shellOff')}</p>)}
+          {tab === 'shell' && (running ? <Shell name={c.name} /> : <p className="ct-none">Start the container to open a shell.</p>)}
           {tab === 'details' && <ContainerDetailsTab container={c} />}
           {tab === 'job' && c.job && (
             <>
               <div className={`banner ${c.job.error ? 'banner--bad' : 'banner--info'} ct-job`} role="status">
                 <div className="body">
-                  {c.job.running ? t(`job.${c.job.kind}Running`) : c.job.error ? t('job.failed', { error: c.job.error }) : t('job.done')}
+                  {c.job.running ? JOB_LABEL[c.job.kind].running : c.job.error ? `Failed: ${c.job.error}` : 'Done.'}
                 </div>
                 {!c.job.running && (
-                  <button type="button" className="icon-btn" aria-label={t('common.dismiss')} title={t('common.dismiss')} onClick={() => dismissJob(c.name)}>
+                  <button type="button" className="icon-btn" aria-label="Dismiss" title="Dismiss" onClick={() => dismissJob(c.name)}>
                     <X size={16} />
                   </button>
                 )}
@@ -151,8 +152,8 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
                 source={api.containerJobPath(c.name)}
                 interactive={false}
                 input="none"
-                emptyText={t('terminal.waiting')}
-                waitingText={t('terminal.waiting')}
+                emptyText="Waiting for output..."
+                waitingText="Waiting for output..."
               />
             </>
           )}
@@ -173,10 +174,10 @@ function Shell({ name }: { name: string }) {
       input="always"
       reconnect={false}
       emptyText=""
-      waitingText={t('container.shellStarting')}
+      waitingText="Opening a shell..."
       ended={
         <button type="button" className="btn btn--primary" onClick={() => setSession((n) => n + 1)}>
-          {t('container.newShell')}
+          New session
         </button>
       }
     />

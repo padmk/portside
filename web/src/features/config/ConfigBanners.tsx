@@ -1,6 +1,5 @@
 import { AlertTriangle, Info } from 'lucide-react'
 import type { ConfigInfo } from '../../api/types'
-import { t } from '../../i18n'
 import { openDialog } from '../../state/ui'
 
 export function ConfigBanners({ config }: { config: ConfigInfo }) {
@@ -10,11 +9,11 @@ export function ConfigBanners({ config }: { config: ConfigInfo }) {
         <div className="banner banner--bad" role="alert">
           <AlertTriangle size={16} aria-hidden="true" />
           <div className="body">
-            <strong>{t('config.errorTitle')}</strong> {t('config.errorBody')}
+            <strong>The config has an error.</strong> The daemon keeps running the last working version.
             <pre>{config.error}</pre>
           </div>
           <button type="button" className="btn" onClick={() => openDialog({ kind: 'config' })}>
-            {t('menu.editConfig')}
+            Edit config
           </button>
         </div>
       )}

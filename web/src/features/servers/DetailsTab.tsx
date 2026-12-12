@@ -3,12 +3,12 @@ import { useLive } from '../../state/live'
 import { FolderOpen } from 'lucide-react'
 import { api } from '../../api/client'
 import type { ServerView, Spec } from '../../api/types'
-import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { openOnDesktop } from './actions'
 import { CopyButton } from '../../ui/CopyButton'
 import { Charts } from './Charts'
 import { EnvTable } from './EnvTable'
+import { RESTART_LABEL } from './format'
 
 export function DetailsTab({ server: v, servers }: { server: ServerView; servers: ServerView[] }) {
   const [spec, setSpec] = useState<Spec | null>(null)
@@ -32,39 +32,39 @@ export function DetailsTab({ server: v, servers }: { server: ServerView; servers
       <Charts server={v} />
 
       <dl className="props">
-        <dt>{t('detail.command')}</dt>
+        <dt>Command</dt>
         <dd className="cmd">
           <code><span aria-hidden="true">$ </span>{v.cmd}</code>
-          <CopyButton text={v.cmd} label={t('common.copy')} />
+          <CopyButton text={v.cmd} label="Copy" />
         </dd>
 
-        <dt>{t('detail.directory')}</dt>
+        <dt>Directory</dt>
         <dd className="dir">
           <code>{v.dirDisplay}</code>
           {!remote && (
-            <button type="button" className="icon-btn icon-btn--sm" aria-label={t('menu.openFolder')} title={t('menu.openFolder')} onClick={() => openOnDesktop('folder', v.name)}>
+            <button type="button" className="icon-btn icon-btn--sm" aria-label="Open folder" title="Open folder" onClick={() => openOnDesktop('folder', v.name)}>
               <FolderOpen size={16} />
             </button>
           )}
         </dd>
 
-        <dt>{t('detail.port')}</dt>
+        <dt>Port</dt>
         <dd>
-          {v.port > 0 ? <><code>{v.port}</code>{v.portAuto && <span className="chip">{t('detail.portAuto')}</span>}</> : <span className="muted">{t('detail.noPort')}</span>}
-          {v.listenPorts?.length ? <span className="chip chip--warn">{t('detail.listensOn', { ports: v.listenPorts.join(', ') })}</span> : null}
+          {v.port > 0 ? <><code>{v.port}</code>{v.portAuto && <span className="chip">auto</span>}</> : <span className="muted">no port</span>}
+          {v.listenPorts?.length ? <span className="chip chip--warn">{`listening on ${v.listenPorts.join(', ')}`}</span> : null}
         </dd>
 
-        <dt>{t('detail.pid')}</dt>
+        <dt>PID</dt>
         <dd>{v.pid ? <code>{v.pid}</code> : <span className="muted">–</span>}</dd>
 
         {!!v.pid && v.tool && (
           <>
-            <dt>{t('detail.tool')}</dt>
+            <dt>Runs under</dt>
             <dd><code>{v.tool}</code></dd>
           </>
         )}
 
-        <dt>{t('detail.dependsOn')}</dt>
+        <dt>Depends on</dt>
         <dd className="deps">
           {v.dependsOn?.length ? (
             v.dependsOn.map((d) =>
@@ -77,32 +77,32 @@ export function DetailsTab({ server: v, servers }: { server: ServerView; servers
               ),
             )
           ) : (
-            <span className="muted">{t('detail.none')}</span>
+            <span className="muted">None</span>
           )}
         </dd>
 
-        <dt>{t('detail.restartPolicy')}</dt>
-        <dd>{t(`restart.${v.restart === 'on-failure' || v.restart === 'always' ? v.restart : 'no'}`)}</dd>
+        <dt>Restart policy</dt>
+        <dd>{RESTART_LABEL[v.restart === 'on-failure' || v.restart === 'always' ? v.restart : 'no']}</dd>
 
         {spec?.health && (
           <>
-            <dt>{t('detail.health')}</dt>
+            <dt>Health check</dt>
             <dd><code>{spec.health}</code></dd>
           </>
         )}
         {spec?.stopTimeout && (
           <>
-            <dt>{t('detail.stopTimeout')}</dt>
+            <dt>Stop timeout</dt>
             <dd><code>{spec.stopTimeout}</code></dd>
           </>
         )}
 
-        <dt>{t('detail.env')}</dt>
+        <dt>Environment</dt>
         <dd>
           {env.length ? (
             <EnvTable env={env} />
           ) : (
-            <span className="muted">{t('detail.none')}</span>
+            <span className="muted">None</span>
           )}
         </dd>
       </dl>

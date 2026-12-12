@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { Loader2, RefreshCw, OctagonX } from 'lucide-react'
 import { api } from '../../api/client'
 import type { ListenerView } from '../../api/types'
-import { t } from '../../i18n'
 import { closeDialog } from '../../state/ui'
 import { selectServer } from '../../state/route'
 import { toast, toastError } from '../../state/toasts'
@@ -36,34 +35,34 @@ export function PortsDialog() {
 
   return (
     <Dialog
-      title={t('ports.title')}
+      title="Listening ports"
       size="lg"
       onClose={closeDialog}
       footer={
         <>
-          <span className="foot-note">{rows ? t('ports.count', { n: rows.length }) : ''}</span>
+          <span className="foot-note">{rows ? `Listening ports: ${rows.length}` : ''}</span>
           <span className="foot-spacer" />
           <button type="button" className="btn" disabled={loading} onClick={load}>
             <RefreshCw size={14} className={loading ? 'spin' : undefined} aria-hidden="true" />
-            {t('common.refresh')}
+            Refresh
           </button>
         </>
       }
     >
       {rows === null ? (
-        <p className="scan-state"><Loader2 size={15} className="spin" aria-hidden="true" /> {t('common.loading')}</p>
+        <p className="scan-state"><Loader2 size={15} className="spin" aria-hidden="true" /> Loading...</p>
       ) : rows.length === 0 ? (
-        <p className="empty-note">{t('ports.none')}</p>
+        <p className="empty-note">Nothing is listening.</p>
       ) : (
         <table className="ports">
           <thead>
             <tr>
-              <th scope="col">{t('ports.port')}</th>
-              <th scope="col">{t('ports.process')}</th>
-              <th scope="col">{t('ports.pid')}</th>
-              <th scope="col">{t('ports.cwd')}</th>
-              <th scope="col">{t('ports.owner')}</th>
-              <th scope="col"><span className="sr-only">{t('ports.kill')}</span></th>
+              <th scope="col">Port</th>
+              <th scope="col">Process</th>
+              <th scope="col">PID</th>
+              <th scope="col">Directory</th>
+              <th scope="col">Owner</th>
+              <th scope="col"><span className="sr-only">Kill</span></th>
             </tr>
           </thead>
           <tbody>
@@ -77,16 +76,16 @@ export function PortsDialog() {
                   <Owner row={r} />
                 </td>
                 <td className="kill">
-                  <span title={r.protected ? t('ports.protected', { reason: r.protected }) : undefined}>
+                  <span title={r.protected ? `Protected: ${r.protected}` : undefined}>
                     <button
                       type="button"
                       className="btn btn--danger"
                       disabled={!!r.protected}
-                      aria-label={t('ports.killNamed', { process: r.command, port: r.port })}
+                      aria-label={`Kill ${r.command} on port ${r.port}`}
                       onClick={() => setKill(r)}
                     >
                       <OctagonX size={13} aria-hidden="true" />
-                      {t('ports.kill')}
+                      Kill
                     </button>
                   </span>
                 </td>
@@ -104,7 +103,7 @@ export function PortsDialog() {
             setKill(null)
             void load()
           }}
-          onFreed={() => toast(t('ports.killed', { process: kill.command, port: kill.port }))}
+          onFreed={() => toast(`Killed ${kill.command} on port ${kill.port}`)}
         />
       )}
     </Dialog>
@@ -128,7 +127,7 @@ function Owner({ row }: { row: ListenerView }) {
   if (ct)
     return (
       <span className="chip chip--info">
-        {t('ports.container')}{' '}
+        container{' '}
         <button
           type="button"
           className="link"
@@ -146,7 +145,7 @@ function Owner({ row }: { row: ListenerView }) {
         {ct.server && <> ({link(ct.server)})</>}
       </span>
     )
-  if (row.managed && row.server) return <span className="chip chip--ok">{t('ports.managed')} {link(row.server)}</span>
-  if (row.server) return <span className="chip chip--warn">{t('ports.blocks')} {link(row.server)}</span>
-  return <span className="chip">{t('ports.unmanaged')}</span>
+  if (row.managed && row.server) return <span className="chip chip--ok">managed {link(row.server)}</span>
+  if (row.server) return <span className="chip chip--warn">blocks {link(row.server)}</span>
+  return <span className="chip">unmanaged</span>
 }

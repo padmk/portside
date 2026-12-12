@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowLeftRight, Info, Plug } from 'lucide-react'
 import type { ServerView } from '../../api/types'
-import { t } from '../../i18n'
+import { STATUS_LABEL } from '../../ui/statusLabel'
 import { useLive } from '../../state/live'
 import { selectServer } from '../../state/route'
 import { Lamp } from '../../ui/Lamp'
@@ -36,9 +36,9 @@ export function ServerCard({ server: v, density, now, cursor }: Props) {
   const note = serverNote(v)
   const degraded = isDegraded(v, note)
   const held = v.external
-    ? t('banner.portUsed', { port: v.port, process: v.external.command, pid: v.external.pid })
+    ? `Port ${v.port} is used by ${v.external.command} (pid ${v.external.pid})`
     : v.forwardedFrom
-      ? t('banner.forwarded', { port: v.port, computer: v.forwardedFrom })
+      ? `Port ${v.port} is forwarded from ${v.forwardedFrom}`
       : ''
   const ago = !alive ? formatAgo(v.exitedAt, now) : ''
   const containers = containersOf(useLive().state?.docker, v.name)
@@ -52,15 +52,15 @@ export function ServerCard({ server: v, density, now, cursor }: Props) {
             <ProjectTile server={v} size={density === 'solo' ? 56 : 48} />
             <div className="card-title">
               <h3>
-                <button type="button" className="card-open" onClick={() => selectServer(v.name)} aria-label={t('card.open', { name: v.name })}>
+                <button type="button" className="card-open" onClick={() => selectServer(v.name)} aria-label={`Show details for ${v.name}`}>
                   {v.name}
                 </button>
               </h3>
               <p className={`card-state status-text--${status}`}>
                 <Lamp status={status} decorative large />
-                <span className="state-label">{t(`status.${status}`)}</span>
+                <span className="state-label">{STATUS_LABEL[status]}</span>
                 {alive && v.startedAt && <span className="state-time num">{formatUptime(v.startedAt, now)}</span>}
-                {!alive && ago && <span className="state-time">{t('card.ago', { ago })}</span>}
+                {!alive && ago && <span className="state-time">{`${ago} ago`}</span>}
               </p>
             </div>
             <div className="card-flags">
@@ -77,15 +77,15 @@ export function ServerCard({ server: v, density, now, cursor }: Props) {
           {density === 'solo' && alive && (
             <dl className="card-vitals">
               <div>
-                <dt>{t('detail.uptime')}</dt>
+                <dt>Uptime</dt>
                 <dd className="num">{v.startedAt ? formatUptime(v.startedAt, now) : '–'}</dd>
               </div>
               <div>
-                <dt>{t('detail.pid')}</dt>
+                <dt>PID</dt>
                 <dd className="num mono">{v.pid ?? '–'}</dd>
               </div>
               <div>
-                <dt>{t('detail.restarts')}</dt>
+                <dt>Restarts</dt>
                 <dd className="num">{v.restarts ?? 0}</dd>
               </div>
             </dl>
@@ -94,24 +94,24 @@ export function ServerCard({ server: v, density, now, cursor }: Props) {
             {alive ? (
               <>
                 <span className="stat">
-                  <span className="stat-label">{t('detail.cpu')}</span>
+                  <span className="stat-label">CPU</span>
                   <Sparkline values={cpu} className="stat-spark stat-spark--cpu" width={88} height={26} />
                   <span className="num stat-value">{formatCpu(v.cpu)}</span>
                 </span>
                 <span className="stat">
-                  <span className="stat-label">{t('detail.memory')}</span>
+                  <span className="stat-label">Memory</span>
                   <Sparkline values={mem} className="stat-spark stat-spark--mem" width={88} height={26} />
                   <span className="num stat-value">{formatBytes(v.mem)}</span>
                 </span>
                 {v.pid ? (
                   <span className="stat stat--pid">
-                    <span className="stat-label">{t('detail.pid')}</span>
+                    <span className="stat-label">PID</span>
                     <span className="num stat-value mono">{v.pid}</span>
                   </span>
                 ) : null}
               </>
             ) : (
-              <span className="stat-idle">{t('card.notRunning')}</span>
+              <span className="stat-idle">Not running</span>
             )}
           </div>
 
@@ -146,7 +146,7 @@ export function ServerCard({ server: v, density, now, cursor }: Props) {
           {issue && !note && (
             <p className="note note--crashed">
               <AlertTriangle size={16} aria-hidden="true" />
-              <span>{t('containers.issueOne', { name: shortName(issue), status: t(containerStatus(issue).label) })}</span>
+              <span>{`Container ${shortName(issue)}: ${containerStatus(issue).label}`}</span>
             </p>
           )}
           {held && !note && !issue && (

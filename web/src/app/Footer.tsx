@@ -1,5 +1,4 @@
 import type { RemoteConnection, State } from '../api/types'
-import { t } from '../i18n'
 import type { Connection } from '../state/live'
 import { Lamp } from '../ui/Lamp'
 import { formatBytes, formatCpu } from '../features/servers/format'
@@ -15,8 +14,8 @@ export function Footer({ state, connection, remote }: { state: State; connection
         {remote ? `${remote.peer.dnsName}:${state.daemon.port}` : `127.0.0.1:${state.daemon.port}`}
       </span>
       <span className="spacer" />
-      <span>{t('footer.cpu')} <span className="num">{formatCpu(cpu)}</span></span>
-      <span>{t('footer.memory')} <span className="num">{formatBytes(mem)}</span></span>
+      <span>CPU <span className="num">{formatCpu(cpu)}</span></span>
+      <span>Memory <span className="num">{formatBytes(mem)}</span></span>
     </footer>
   )
 }

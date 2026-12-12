@@ -1,5 +1,5 @@
-// Package edit is the terminal UI's config editing (design/tui.md "Forms
-// and dialogs"): `:config` runs the user's editor on the config text and
+// Package edit is the terminal UI's config editing (docs/tui.md
+// "Editing the config"): `:config` runs the user's editor on the config text and
 // saves it through the API with its revision, and the server, new server
 // and settings forms are overlays over a dimmed screen. Everything goes
 // through the daemon's API, so it works with --on, and the daemon

@@ -1,6 +1,6 @@
 import { ExternalLink, Play, RotateCw, Unplug } from 'lucide-react'
 import type { ServerView } from '../../api/types'
-import { t } from '../../i18n'
+import { STATUS_LABEL } from '../../ui/statusLabel'
 import { useLive } from '../../state/live'
 import { selectServer } from '../../state/route'
 import { Lamp } from '../../ui/Lamp'
@@ -41,23 +41,23 @@ export function ServerRow({ server: v, now, cursor }: Props) {
       <ProjectTile server={v} size={36} />
       <div className="row-id">
         <h3 className="row-name">
-          <button type="button" className="card-open" onClick={open} aria-label={t('card.open', { name: v.name })}>
+          <button type="button" className="card-open" onClick={open} aria-label={`Show details for ${v.name}`}>
             {v.name}
           </button>
           <ServerBadges server={v} now={now} />
           <ContainerCount server={v} containers={containers} />
         </h3>
         <p className="row-sub">
-          <span className={`status-text--${status}`}>{t(`status.${status}`)}</span>
+          <span className={`status-text--${status}`}>{STATUS_LABEL[status]}</span>
           {alive && v.startedAt && <span className="num dim">{formatUptime(v.startedAt, now)}</span>}
           {note && <span className={isDegraded(v, note) ? 'status-text--starting row-note' : 'dim row-note'}>{note}</span>}
-          {!note && v.forwardedFrom && <span className="dim row-note">{t('banner.forwarded', { port: v.port, computer: v.forwardedFrom })}</span>}
+          {!note && v.forwardedFrom && <span className="dim row-note">{`Port ${v.port} is forwarded from ${v.forwardedFrom}`}</span>}
         </p>
       </div>
       <div className="row-addr mono">
         {v.url ? (
           reachable ? (
-            <a href={v.url} target="_blank" rel="noreferrer" title={t('common.openUrl', { url: v.url })}>
+            <a href={v.url} target="_blank" rel="noreferrer" title={`Open ${v.url}`}>
               {bareUrl(v.url)}
               <ExternalLink size={14} aria-hidden="true" />
             </a>
@@ -65,7 +65,7 @@ export function ServerRow({ server: v, now, cursor }: Props) {
             <span className="dim">{bareUrl(v.url)}</span>
           )
         ) : (
-          <span className="dim">{t('detail.noPort')}</span>
+          <span className="dim">no port</span>
         )}
       </div>
       <p className="row-log mono" title={lastLine}>{lastLine}</p>
@@ -84,27 +84,27 @@ export function ServerRow({ server: v, now, cursor }: Props) {
         {controls ? (
           <>
             {reachable && v.url && (
-              <a className="icon-btn icon-btn--boxed" href={v.url} target="_blank" rel="noreferrer" aria-label={t('common.openUrl', { url: v.url })} title={t('common.open')}>
+              <a className="icon-btn icon-btn--boxed" href={v.url} target="_blank" rel="noreferrer" aria-label={`Open ${v.url}`} title="Open">
                 <ExternalLink size={16} />
               </a>
             )}
-            <button type="button" className="icon-btn icon-btn--boxed" aria-label={t('action.restartName', { name: v.name })} title={t('action.restart')} disabled={busy || !v.canRestart} onClick={() => restartServer(v.name)}>
+            <button type="button" className="icon-btn icon-btn--boxed" aria-label={`Restart ${v.name}`} title="Restart" disabled={busy || !v.canRestart} onClick={() => restartServer(v.name)}>
               <RotateCw size={16} />
             </button>
             <StopButton server={v} disabled={stopping || !v.canStop} />
           </>
         ) : v.external ? (
           <>
-            <button type="button" className="btn btn--primary btn--sm" disabled={busy || reason !== null || !canFreePort(v)} onClick={() => freeServerPort(v)} title={reason ? t('banner.protected', { reason }) : undefined}>
+            <button type="button" className="btn btn--primary btn--sm" disabled={busy || reason !== null || !canFreePort(v)} onClick={() => freeServerPort(v)} title={reason ? `It cannot be stopped from here: ${reason}.` : undefined}>
               <Unplug size={15} aria-hidden="true" />
-              {t('free.action')}
+              Free port
             </button>
             {v.heldWhileRetrying && <StopButton server={v} disabled={stopping} />}
           </>
         ) : (
-          <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => startServer(v.name)} aria-label={t(status === 'crashed' ? 'action.restartName' : 'action.startName', { name: v.name })}>
+          <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => startServer(v.name)} aria-label={status === 'crashed' ? `Restart ${v.name}` : `Start ${v.name}`}>
             {status === 'crashed' ? <RotateCw size={15} aria-hidden="true" /> : <Play size={14} fill="currentColor" aria-hidden="true" />}
-            {t(status === 'crashed' ? 'action.restart' : 'action.start')}
+            {status === 'crashed' ? 'Restart' : 'Start'}
           </button>
         )}
       </div>

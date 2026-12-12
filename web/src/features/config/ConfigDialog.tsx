@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2 } from 'lucide-react'
 import { api, ApiError, errorText } from '../../api/client'
-import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { closeDialog } from '../../state/ui'
 import { toast } from '../../state/toasts'
@@ -76,7 +75,7 @@ export function ConfigDialog() {
       // than was saved (such as automatic ports).
       base.current = after.config.revision
       setConflict(false)
-      toast(t('config.saved'))
+      toast('Config saved')
       if (after.config.revision === (await revisionOf(text))) setSaved(text)
       else await load()
       // An edit made elsewhere after the save.
@@ -94,30 +93,30 @@ export function ConfigDialog() {
   const close = () => (dirty ? setDiscard(true) : closeDialog())
 
   return (
-    <Dialog title={t('config.title')} size="full" onClose={close} plain>
+    <Dialog title="Config" size="full" onClose={close} plain>
       <DialogMain className="config-main">
         <p className="config-path mono" title={path}>{path}</p>
         {conflict && (
           <div className="form-error form-error--block form-conflict config-conflict" role="alert">
-            <span>{t('conflict.body')}</span>
+            <span>The config file changed since you opened it.</span>
             <span className="config-conflict-actions">
               <button type="button" className="btn btn--sm" disabled={saving} onClick={() => void load()}>
-                {t('config.reloadDiscard')}
+                Reload (discard mine)
               </button>
               <button type="button" className="btn btn--sm" disabled={saving} onClick={() => void save(true)}>
-                {t('config.overwrite')}
+                Overwrite
               </button>
             </span>
           </div>
         )}
         {saved === null && !error ? (
-          <p className="scan-state"><Loader2 size={15} className="spin" aria-hidden="true" /> {t('common.loading')}</p>
+          <p className="scan-state"><Loader2 size={15} className="spin" aria-hidden="true" /> Loading...</p>
         ) : (
           <textarea
             className="textarea textarea--mono config-text"
             value={text}
             spellCheck={false}
-            aria-label={t('config.title')}
+            aria-label="Config"
             aria-invalid={!!error}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
@@ -134,23 +133,23 @@ export function ConfigDialog() {
         {!remote && (
           <button type="button" className="btn" onClick={() => openOnDesktop('config')}>
             <ExternalLink size={14} aria-hidden="true" />
-            {t('config.openEditor')}
+            Open in editor
           </button>
         )}
         <span className="foot-spacer" />
         <button type="button" className="btn" onClick={close}>
-          {t('common.close')}
+          Close
         </button>
         <button type="button" className="btn btn--primary" disabled={!dirty || saving || conflict} onClick={() => void save()}>
           {saving && <Loader2 size={14} className="spin" aria-hidden="true" />}
-          {t('common.save')}
+          Save
         </button>
       </DialogFoot>
       {discard && (
         <ConfirmDialog
-          title={t('config.discardTitle')}
-          message={t('config.discardBody')}
-          confirmLabel={t('config.discard')}
+          title="Discard changes?"
+          message="Your edits to the config have not been saved."
+          confirmLabel="Discard"
           onConfirm={closeDialog}
           onClose={() => setDiscard(false)}
         />

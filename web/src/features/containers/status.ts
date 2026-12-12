@@ -1,29 +1,40 @@
 import type { ContainerView, DisplayStatus, DockerState, ServerView } from '../../api/types'
-import type { Key } from '../../i18n'
 
 /** An exited container that failed rather than finished or was stopped; the daemon decides. */
 export const failed = (c: ContainerView) => !!c.failed
 
 /** The lamp and label a container is shown with. Health refines a running container. */
-export function containerStatus(c: ContainerView): { lamp: DisplayStatus; label: Key } {
+export function containerStatus(c: ContainerView): { lamp: DisplayStatus; label: string } {
   switch (c.state) {
     case 'running':
-      if (c.health === 'unhealthy') return { lamp: 'crashed', label: 'container.unhealthy' }
-      if (c.health === 'starting') return { lamp: 'starting', label: 'container.healthStarting' }
-      return { lamp: 'running', label: 'status.running' }
+      if (c.health === 'unhealthy') return { lamp: 'crashed', label: 'unhealthy' }
+      if (c.health === 'starting') return { lamp: 'starting', label: 'checking health' }
+      return { lamp: 'running', label: 'running' }
     case 'restarting':
-      return { lamp: 'starting', label: 'container.restarting' }
+      return { lamp: 'starting', label: 'restarting' }
     case 'removing':
-      return { lamp: 'stopping', label: 'container.removing' }
+      return { lamp: 'stopping', label: 'removing' }
     case 'paused':
-      return { lamp: 'stopped', label: 'container.paused' }
+      return { lamp: 'stopped', label: 'paused' }
     case 'created':
-      return { lamp: 'stopped', label: 'container.created' }
+      return { lamp: 'stopped', label: 'created' }
     case 'dead':
-      return { lamp: 'crashed', label: 'container.dead' }
+      return { lamp: 'crashed', label: 'dead' }
     default:
-      return failed(c) ? { lamp: 'crashed', label: 'container.failed' } : { lamp: 'exited', label: 'container.exited' }
+      return failed(c) ? { lamp: 'crashed', label: 'crashed' } : { lamp: 'exited', label: 'stopped' }
   }
+}
+
+type JobKind = NonNullable<ContainerView['job']>['kind']
+
+/** What each compose job is called, and what it shows while it runs. */
+export const JOB_LABEL: Record<JobKind, { name: string; running: string }> = {
+  pull: { name: 'Pull and recreate', running: 'Pulling and recreating...' },
+  start: { name: 'Start project', running: 'Starting project...' },
+  stop: { name: 'Stop project', running: 'Stopping project...' },
+  down: { name: 'Remove containers', running: 'Removing containers...' },
+  recreate: { name: 'Recreate', running: 'Recreating the service...' },
+  rebuild: { name: 'Rebuild', running: 'Building the image and recreating the service...' },
 }
 
 export const isRunning = (c: ContainerView) => c.state === 'running' || c.state === 'restarting' || c.state === 'paused'

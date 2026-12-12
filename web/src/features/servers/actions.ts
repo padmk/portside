@@ -5,7 +5,6 @@ import { isSelected, selectServer } from '../../state/route'
 import { createStore, useStore } from '../../state/store'
 import { toast, toastError } from '../../state/toasts'
 import { openDialog, resetTerminal } from '../../state/ui'
-import { t } from '../../i18n'
 
 /** The keys whose request is in flight. */
 const busy = createStore<ReadonlySet<string>>(new Set())
@@ -114,8 +113,8 @@ export async function saveConfig(save: () => Promise<State>): Promise<State> {
   applyState(after)
   const names = after.servers.filter((v) => v.stale && v.hasProcess && !was.has(v.name)).map((v) => v.name)
   if (names.length === 0 || !isCurrent(after)) return after
-  toast(t('stale.toast', { n: names.length }), 'info', {
-    label: t('action.restart'),
+  toast(names.length === 1 ? '1 server uses the old config' : `${names.length} servers use the old config`, 'info', {
+    label: 'Restart',
     run: () => void bulk('stale', 'restart', { servers: names }),
   })
   return after
@@ -152,5 +151,5 @@ export const openOnDesktop = (target: OpenTarget, name?: string) =>
 export const stopDaemon = () =>
   run('daemon', async () => {
     await api.shutdown()
-    toast(t('menu.daemonStopped'))
+    toast('Daemon is stopping')
   })

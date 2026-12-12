@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, errorText } from '../../api/client'
 import type { ContainerDetails, ContainerView } from '../../api/types'
-import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { Charts } from '../servers/Charts'
 import { CopyButton } from '../../ui/CopyButton'
@@ -28,22 +27,22 @@ export function ContainerDetailsTab({ container: c }: { container: ContainerView
   return (
     <div className="details">
       <dl className="props">
-        <dt>{t('container.image')}</dt>
+        <dt>Image</dt>
         <dd><code>{c.image}</code></dd>
 
         {d?.command && (
           <>
-            <dt>{t('detail.command')}</dt>
+            <dt>Command</dt>
             <dd className="cmd">
               <code>{d.command}</code>
-              <CopyButton text={d.command} label={t('common.copy')} />
+              <CopyButton text={d.command} label="Copy" />
             </dd>
           </>
         )}
 
         {c.project && (
           <>
-            <dt>{t('container.compose')}</dt>
+            <dt>Project / service</dt>
             <dd>
               <code>{c.project}{c.service ? ` / ${c.service}` : ''}</code>
               {c.server && (
@@ -56,7 +55,7 @@ export function ContainerDetailsTab({ container: c }: { container: ContainerView
         )}
         {d?.configFiles?.length ? (
           <>
-            <dt>{t('container.files')}</dt>
+            <dt>Compose files</dt>
             <dd className="ct-stack">
               {d.configFiles.map((f) => <code key={f}>{f}</code>)}
             </dd>
@@ -65,11 +64,11 @@ export function ContainerDetailsTab({ container: c }: { container: ContainerView
 
         {d?.health && (
           <>
-            <dt>{t('container.health')}</dt>
+            <dt>Health check</dt>
             <dd className="ct-stack">
               <span>
-                {t(`container.health.${d.health.status === 'healthy' || d.health.status === 'unhealthy' || d.health.status === 'starting' ? d.health.status : 'none'}`)}
-                {d.health.failingStreak > 0 && <span className="muted"> · {t('container.failingStreak', { n: d.health.failingStreak })}</span>}
+                {d.health.status === 'healthy' || d.health.status === 'unhealthy' ? d.health.status : d.health.status === 'starting' ? 'checking' : 'none'}
+                {d.health.failingStreak > 0 && <span className="muted"> · {d.health.failingStreak === 1 ? '1 failure in a row' : `${d.health.failingStreak} failures in a row`}</span>}
               </span>
               {d.health.output && <pre className="ct-output">{d.health.output}</pre>}
             </dd>
@@ -77,25 +76,25 @@ export function ContainerDetailsTab({ container: c }: { container: ContainerView
         )}
         {d?.error && (
           <>
-            <dt>{t('container.error')}</dt>
+            <dt>Error</dt>
             <dd><pre className="ct-output">{d.error}</pre></dd>
           </>
         )}
 
         {d?.restartPolicy && (
           <>
-            <dt>{t('detail.restartPolicy')}</dt>
+            <dt>Restart policy</dt>
             <dd><code>{d.restartPolicy}</code></dd>
           </>
         )}
         {(c.restarts ?? 0) > 0 && (
           <>
-            <dt>{t('detail.restarts')}</dt>
+            <dt>Restarts</dt>
             <dd className="num">{c.restarts}</dd>
           </>
         )}
 
-        <dt>{t('container.ports')}</dt>
+        <dt>Ports</dt>
         <dd>
           {c.ports?.length ? (
             c.ports.map((p) => (
@@ -104,13 +103,13 @@ export function ContainerDetailsTab({ container: c }: { container: ContainerView
               </span>
             ))
           ) : (
-            <span className="muted">{t('detail.none')}</span>
+            <span className="muted">None</span>
           )}
         </dd>
 
         {d && (
           <>
-            <dt>{t('container.networks')}</dt>
+            <dt>Networks</dt>
             <dd className="ct-stack">
               {d.networks.length ? (
                 d.networks.map((n) => (
@@ -121,11 +120,11 @@ export function ContainerDetailsTab({ container: c }: { container: ContainerView
                   </span>
                 ))
               ) : (
-                <span className="muted">{t('detail.none')}</span>
+                <span className="muted">None</span>
               )}
             </dd>
 
-            <dt>{t('container.mounts')}</dt>
+            <dt>Volumes</dt>
             <dd className="ct-stack">
               {d.mounts.length ? (
                 d.mounts.map((m) => (
@@ -133,16 +132,16 @@ export function ContainerDetailsTab({ container: c }: { container: ContainerView
                     <span>{m.type === 'volume' && m.name ? m.name : m.source}</span>
                     <span className="muted"> → </span>
                     <span>{m.destination}</span>
-                    {m.readOnly && <span className="chip">{t('container.readOnly')}</span>}
+                    {m.readOnly && <span className="chip">read-only</span>}
                   </span>
                 ))
               ) : (
-                <span className="muted">{t('detail.none')}</span>
+                <span className="muted">None</span>
               )}
             </dd>
 
-            <dt>{t('detail.env')}</dt>
-            <dd>{d.env.length ? <EnvTable env={d.env} /> : <span className="muted">{t('detail.none')}</span>}</dd>
+            <dt>Environment</dt>
+            <dd>{d.env.length ? <EnvTable env={d.env} /> : <span className="muted">None</span>}</dd>
           </>
         )}
         {error && (

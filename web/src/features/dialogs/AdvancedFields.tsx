@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react'
-import { t, type Key } from '../../i18n'
 import { TextField } from '../../ui/TextField'
 import { HOOKS, type Form, type Hook } from './serverForm'
 
@@ -22,7 +21,7 @@ interface Props {
   onToggle: (open: boolean) => void
 }
 
-const HOOK_LABEL: Record<Hook, Key> = { onCrash: 'settings.onCrash', onUnready: 'settings.onUnready', onRecover: 'settings.onRecover' }
+const HOOK_LABEL: Record<Hook, string> = { onCrash: 'On crash', onUnready: 'When not responding', onRecover: 'On recovery' }
 
 type TextKey = 'readyLog' | 'readyAfter' | 'stopTimeout' | 'memoryLimit' | 'schedule' | 'umask' | 'open' | 'icon' | 'projects' | 'unreadyAfter'
 const INHERITED = ['stopTimeout', 'memoryLimit', 'unreadyAfter', 'umask'] as const
@@ -31,76 +30,76 @@ const isInherited = (k: TextKey): k is (typeof INHERITED)[number] => (INHERITED 
 /** The server keys most entries leave alone, grouped in a disclosure below the common fields. */
 export function AdvancedFields({ form, set, inherited, open, onToggle }: Props) {
   const task = form.oneshot
-  const field = (k: TextKey, label: Key, hint: Key, placeholder?: string) => (
-    <TextField id={`f-${k}`} label={t(label)} hint={t(hint)} value={form[k]} onChange={(v) => set(k, v)} placeholder={placeholder ?? (isInherited(k) ? inherited[k] : undefined)} />
+  const field = (k: TextKey, label: string, hint: string, placeholder?: string) => (
+    <TextField id={`f-${k}`} label={label} hint={hint} value={form[k]} onChange={(v) => set(k, v)} placeholder={placeholder ?? (isInherited(k) ? inherited[k] : undefined)} />
   )
   return (
     <details className="advanced" open={open} onToggle={(e) => onToggle(e.currentTarget.open)}>
-      <summary>{t('form.advanced')}</summary>
+      <summary>Advanced</summary>
       <div className="advanced-body">
         {!task && (
-          <Group legend={t('form.readiness')}>
-            {field('readyLog', 'form.readyLog', 'form.readyLogHint', 'Listening on')}
-            {field('readyAfter', 'form.readyAfter', 'form.readyAfterHint', '10s')}
+          <Group legend="Readiness">
+            {field('readyLog', 'Ready when a line matches', 'Regular expression for a whole line of output.', 'Listening on')}
+            {field('readyAfter', 'Ready after', 'How long the process must run first, such as 10s.', '10s')}
           </Group>
         )}
 
-        <Group legend={t('form.lifecycle')}>
-          {field('stopTimeout', 'settings.stopTimeout', 'settings.stopTimeoutHint')}
-          {field('memoryLimit', 'settings.memoryLimit', 'form.memoryLimitHint')}
+        <Group legend="Lifecycle and limits">
+          {field('stopTimeout', 'Stop timeout', 'How long to wait after Ctrl-C, such as 30s.')}
+          {field('memoryLimit', 'Memory limit', 'Such as 2GB; 0 turns the inherited limit off.')}
           <div className="field">
             <label className="check">
               <input type="checkbox" checked={form.enabled} onChange={(e) => set('enabled', e.target.checked)} aria-describedby="f-enabled-hint" />
-              {t('form.enabled')}
+              Enabled
             </label>
-            <span className="hint" id="f-enabled-hint">{t('form.enabledHint')}</span>
+            <span className="hint" id="f-enabled-hint">Off: left out of --all, restore and the schedule.</span>
           </div>
         </Group>
 
-        <Group legend={t('form.scheduleWatch')}>
-          {field('schedule', 'form.schedule', 'form.scheduleHint', '0 9 * * mon-fri')}
+        <Group legend="Schedule and file watching">
+          {field('schedule', 'Schedule (cron)', 'Local time, such as 30 2 * * * for 02:30 every day.', '0 9 * * mon-fri')}
           <div className="field">
-            <label htmlFor="f-watch">{t('form.watch')}</label>
+            <label htmlFor="f-watch">Restart when these files change</label>
             <textarea id="f-watch" className="textarea textarea--mono" rows={2} value={form.watch} onChange={(e) => set('watch', e.target.value)} spellCheck={false} placeholder="src/**/*.py" aria-describedby="f-watch-hint" />
-            <span className="hint" id="f-watch-hint">{t('form.watchHint')}</span>
+            <span className="hint" id="f-watch-hint">One pattern per line, relative to the directory, such as src/**/*.py.</span>
           </div>
         </Group>
 
-        <Group legend={t('form.hooks')}>
+        <Group legend="Hook commands">
           {HOOKS.map((h) => (
-            <HookField key={h} hook={h} label={t(HOOK_LABEL[h])} value={form[h]} inherited={inherited[h]} onChange={(v) => set(h, v)} />
+            <HookField key={h} hook={h} label={HOOK_LABEL[h]} value={form[h]} inherited={inherited[h]} onChange={(v) => set(h, v)} />
           ))}
-          {!task && field('unreadyAfter', 'settings.unreadyAfter', 'settings.unreadyAfterHint')}
+          {!task && field('unreadyAfter', 'Not responding after', 'How long a running server must not answer before the command runs.')}
         </Group>
 
-        <Group legend={t('form.tools')}>
+        <Group legend="Environment and tools">
           <div className="field">
-            <label htmlFor="f-wrap">{t('form.wrap')}</label>
+            <label htmlFor="f-wrap">Tool environment</label>
             <div className="inline">
               <select id="f-wrap" className="select" value={form.wrap} onChange={(e) => set('wrap', e.target.value as Form['wrap'])}>
-                <option value="auto">{t('form.wrapAuto')}</option>
-                <option value="none">{t('form.wrapNone')}</option>
-                <option value="custom">{t('form.wrapCustom')}</option>
+                <option value="auto">Detect (direnv, devbox, mise, fnm, nvm)</option>
+                <option value="none">None</option>
+                <option value="custom">Command prefix</option>
               </select>
               {form.wrap === 'custom' && (
-                <input className="input input--mono" aria-label={t('form.wrapCustom')} value={form.wrapCmd} onChange={(e) => set('wrapCmd', e.target.value)} placeholder="nix develop -c" spellCheck={false} />
+                <input className="input input--mono" aria-label="Command prefix" value={form.wrapCmd} onChange={(e) => set('wrapCmd', e.target.value)} placeholder="nix develop -c" spellCheck={false} />
               )}
             </div>
           </div>
-          {field('umask', 'settings.umask', 'settings.umaskHint')}
+          {field('umask', 'umask', 'Mode mask for files servers create, such as 0007.')}
           <div className="field">
             <label className="check">
               <input type="checkbox" checked={form.lan} onChange={(e) => set('lan', e.target.checked)} aria-describedby="f-lan-hint" />
-              {t('form.lan')}
+              Meant to be reachable from other devices
             </label>
-            <span className="hint" id="f-lan-hint">{t('form.lanHint')}</span>
+            <span className="hint" id="f-lan-hint">Listening on the network is then not pointed out.</span>
           </div>
         </Group>
 
-        <Group legend={t('form.links')}>
-          {field('open', 'form.open', 'form.openHint', '/admin')}
-          {field('icon', 'form.icon', 'form.iconHint', 'public/favicon.svg')}
-          {field('projects', 'form.projects', 'form.projectsHint', 'shop-db')}
+        <Group legend="Dashboard and containers">
+          {field('open', 'Open path', 'Appended to the URL, such as /admin.', '/admin')}
+          {field('icon', 'Icon', 'Relative to the directory or absolute; detected by default.', 'public/favicon.svg')}
+          {field('projects', 'Compose projects', 'Names separated by spaces, attached to this server.', 'shop-db')}
         </Group>
       </div>
     </details>
@@ -123,10 +122,10 @@ function HookField({ hook, label, value, inherited, onChange }: { hook: Hook; la
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <input id={id} className="input input--mono" value={value ?? ''} disabled={off} onChange={(e) => onChange(e.target.value.trim() === '' ? undefined : e.target.value)} placeholder={off ? t('settings.none') : inherited} spellCheck={false} autoComplete="off" />
+      <input id={id} className="input input--mono" value={value ?? ''} disabled={off} onChange={(e) => onChange(e.target.value.trim() === '' ? undefined : e.target.value)} placeholder={off ? 'none' : inherited} spellCheck={false} autoComplete="off" />
       <label className="check hint">
-        <input type="checkbox" checked={off} onChange={(e) => onChange(e.target.checked ? '' : undefined)} aria-label={`${label}: ${t('form.hookOff')}`} />
-        {t('form.hookOff')}
+        <input type="checkbox" checked={off} onChange={(e) => onChange(e.target.checked ? '' : undefined)} aria-label={`${label}: None for this server`} />
+        None for this server
       </label>
     </div>
   )

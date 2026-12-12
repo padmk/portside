@@ -5,7 +5,7 @@ import (
 	"github.com/padmk/portside/internal/api"
 )
 
-// Glyphs is one glyph set (design/tui.md "Glyphs"). Every state has its
+// Glyphs is one glyph set. Every state has its
 // own shape, so state never depends on color alone.
 type Glyphs struct {
 	ID string // "unicode", "nerd" or "ascii"

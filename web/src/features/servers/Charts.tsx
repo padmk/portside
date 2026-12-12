@@ -1,5 +1,4 @@
 import type { ServerView } from '../../api/types'
-import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { AreaChart } from '../../ui/charts'
 import { formatBytes, formatCpu, formatSpan } from './format'
@@ -13,24 +12,24 @@ export function Charts({ server: v }: { server: Pick<ServerView, 'cpu' | 'mem' |
   const sampleMs = useLive().state?.daemon.sampleIntervalMs ?? 2000
   const cpu = v.cpuHistory ?? []
   const mem = v.memHistory ?? []
-  const span = (n: number) => (n > 1 ? <span className="span">{t('detail.span', { span: formatSpan(n * sampleMs) })}</span> : null)
+  const span = (n: number) => (n > 1 ? <span className="span">{`Last ${formatSpan(n * sampleMs)}`}</span> : null)
   return (
     <section className="charts">
       <figure>
         <figcaption>
-          <span>{t('detail.cpu')}</span>
+          <span>CPU</span>
           <strong className="num">{cpu.length ? formatCpu(v.cpu) : '–'}</strong>
           {span(cpu.length)}
         </figcaption>
-        <AreaChart values={cpu} max={niceMax(cpu, 10, 10)} format={(x) => `${Math.round(x)}%`} label={t('detail.cpu')} />
+        <AreaChart values={cpu} max={niceMax(cpu, 10, 10)} format={(x) => `${Math.round(x)}%`} label="CPU" />
       </figure>
       <figure>
         <figcaption>
-          <span>{t('detail.memory')}</span>
+          <span>Memory</span>
           <strong className="num">{mem.length ? formatBytes(v.mem) : '–'}</strong>
           {span(mem.length)}
         </figcaption>
-        <AreaChart values={mem} max={niceMax(mem, 64 << 20, 64 << 20)} format={formatBytes} label={t('detail.memory')} />
+        <AreaChart values={mem} max={niceMax(mem, 64 << 20, 64 << 20)} format={formatBytes} label="Memory" />
       </figure>
     </section>
   )

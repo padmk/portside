@@ -26,7 +26,7 @@ pnpm --dir web check:contrast   # WCAG AA for every theme
 - Clients sign every request with the token in `<state>/auth-token` (never sent); for a manual call, `curl -H "Authorization: Bearer $(cat <state>/auth-token)"` works.
 - `scripts/linux-service-e2e.sh <binary>` runs the systemd user service end to end with the default config and state locations: run it only on a disposable machine such as an OrbStack one, never on the owner's.
 - `scripts/bench-idle.sh` measures an idle isolated daemon; its numbers are in `docs/how-it-works.md` "Periodic checks".
-- `scripts/tui-acceptance.sh <binary> <port> <work dir>` measures the terminal UI's idle CPU, a log flood and the help's latency in a pty against an isolated daemon; its numbers are in `design/tui.md` "Quality bar".
+- `scripts/tui-acceptance.sh <binary> <port> <work dir>` measures the terminal UI's idle CPU, a log flood and the help's latency in a pty against an isolated daemon; its numbers are in `docs/tui.md` "Quality bar".
 
 CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull requests: `make build`, the notices check, `go vet`, `make lint`, `make test`, `pnpm audit`, `govulncheck`, the contrast check and the Linux service end to end. The macOS job builds the app and runs `make lint` and `make test`. CodeQL scans Go and TypeScript. macOS runners are expensive, so push finished work in batches. Releases run from a `v*` tag with a `CHANGELOG.md` section; see [docs/development.md](docs/development.md#releases).
 

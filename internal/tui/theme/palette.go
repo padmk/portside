@@ -9,14 +9,13 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// Palette is one theme variant's semantic colors; design/tui.md "Themes"
-// says what each is for.
+// Palette is one theme variant's semantic colors.
 type Palette struct {
 	ID   string // the dashboard's theme id, e.g. "rose-pine-dawn"; "terminal-dark" for Terminal
 	Dark bool
 	// ANSI is set for the Terminal family, whose colors are the user's
 	// ANSI palette: their contrast is unknown, so highlights are reverse
-	// video and the selected row's text is Text (design/tui.md "Themes").
+	// video and the selected row's text is Text.
 	ANSI bool
 
 	Bg      color.Color // screen

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react'
 import { api, errorText } from '../../api/client'
 import type { AgentItem, AgentResult, AgentsView } from '../../api/types'
-import { t } from '../../i18n'
 import { CommandLine } from '../../ui/CommandLine'
+import { brand } from '../../brand'
 import { CopyButton } from '../../ui/CopyButton'
 import './agents.css'
 
@@ -12,7 +12,7 @@ const AGENTS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' }
 function label(item: AgentItem): string {
   const [agent = '', kind] = item.id.split('-')
   const name = AGENTS[agent] ?? agent
-  return t(kind === 'skill' ? 'agents.skill' : 'agents.mcp', { agent: name })
+  return kind === 'skill' ? `Skill for ${name}` : `${name} MCP server`
 }
 
 const fixable = (i: AgentItem) => i.state === 'missing' || i.state === 'outdated'
@@ -62,8 +62,8 @@ export function AgentSetup({ reveal = false }: { reveal?: boolean }) {
   }
 
   if (error) return <p ref={root} className="agents-error">{error}</p>
-  if (!view) return <p className="agents-note">{t('common.loading')}</p>
-  if (view.items.length === 0) return <p ref={root} className="agents-note">{t('agents.none')}</p>
+  if (!view) return <p className="agents-note">Loading...</p>
+  if (view.items.length === 0) return <p ref={root} className="agents-note">No coding agent (Claude Code or Codex) is installed for this account.</p>
 
   const todo = view.items.filter((i) => fixable(i) && selected.has(i.id))
   return (
@@ -83,14 +83,14 @@ export function AgentSetup({ reveal = false }: { reveal?: boolean }) {
       <div className="agents-actions">
         {view.items.some(fixable) && (
           <button type="button" className="btn btn--primary" disabled={busy || todo.length === 0} onClick={() => void connect()}>
-            {busy ? t('agents.connecting') : t('agents.connect')}
+            {busy ? 'Connecting...' : 'Connect'}
           </button>
         )}
-        <CopyButton text={view.prompt} label={t('agents.prompt')} className="btn" size={14}>
-          {t('agents.prompt')}
+        <CopyButton text={view.prompt} label="Copy prompt for your agent" className="btn" size={14}>
+          Copy prompt for your agent
         </CopyButton>
       </div>
-      <p className="agents-note">{t('agents.promptHint')}</p>
+      <p className="agents-note">Paste the prompt into your coding agent: it connects the agents, adds your projects and checks that they start.</p>
     </div>
   )
 }
@@ -108,7 +108,7 @@ function Row({ item, label, result, selected, disabled, onToggle }: {
       <span className="agents-row">
         <CheckCircle2 size={16} className="agents-ok" aria-hidden="true" />
         {label}
-        <span className="agents-state">{t('agents.connected')}</span>
+        <span className="agents-state">connected</span>
       </span>
     )
   }
@@ -116,17 +116,17 @@ function Row({ item, label, result, selected, disabled, onToggle }: {
     return (
       <label className="check agents-row">
         <input type="checkbox" checked={selected} disabled={disabled} onChange={(e) => onToggle(e.target.checked)} />
-        {item.state === 'outdated' ? t('agents.update', { label }) : label}
+        {item.state === 'outdated' ? `${label} (update)` : label}
       </label>
     )
   }
   // A failed attempt, a skill someone else wrote, or an agent CLI that was not found: the command to run by hand.
   const command = result?.command ?? item.command
   const note = result?.error
-    ? t('agents.failed', { error: result.error })
+    ? `It did not work (${result.error}). Run it yourself:`
     : item.state === 'foreign'
-      ? t('agents.foreign')
-      : t('agents.unavailable', { command: item.command.split(' ')[0] ?? '' })
+      ? `A skill with this name exists that ${brand.name} did not install. To replace it, run:`
+      : `The ${item.command.split(' ')[0] ?? ''} command was not found. Run it yourself:`
   return (
     <div className="agents-manual">
       <span className="agents-row">

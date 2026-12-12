@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 import { dismissToast, useToasts } from '../state/toasts'
-import { t } from '../i18n'
 
 export function Toasts() {
   const items = useToasts()
@@ -32,7 +31,7 @@ export function Toasts() {
               {x.action.label}
             </button>
           )}
-          <button type="button" className="icon-btn icon-btn--sm" aria-label={t('common.dismiss')} onClick={() => dismissToast(x.id)}>
+          <button type="button" className="icon-btn icon-btn--sm" aria-label="Dismiss" onClick={() => dismissToast(x.id)}>
             <X size={14} />
           </button>
         </div>

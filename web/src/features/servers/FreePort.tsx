@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import type { Listener } from '../../api/types'
-import { t } from '../../i18n'
 import { toast, toastError } from '../../state/toasts'
 import { ConfirmDialog } from '../dialogs/ConfirmDialog'
 import { freePort } from './actions'
@@ -25,10 +24,10 @@ export function FreePortConfirm({ holder, server, onClose, onFreed }: Props) {
   const h = target.holder
   const vars = { port: h.port, process: h.command, pid: h.pid, name: server ?? '' }
   const [title, message, label] = target.force
-    ? [t('free.busyTitle', vars), t('free.busyBody', vars), t('free.force')]
+    ? [`Port ${vars.port} is still busy`, `${vars.process} (pid ${vars.pid}) did not end after SIGTERM. Force kill sends SIGKILL; unsaved work in it is lost.`, 'Force kill']
     : server
-      ? [t('free.title', vars), t('free.body', vars), t('free.action')]
-      : [t('ports.confirmTitle', vars), t('ports.confirmBody', vars), t('ports.kill')]
+      ? [`Free port ${vars.port} for ${vars.name}?`, `${vars.process} (pid ${vars.pid}) is sent SIGTERM. Unsaved work in that process is lost. ${vars.name} does not start by itself.`, 'Free port']
+      : [`Kill the process on port ${vars.port}?`, `${vars.process} (pid ${vars.pid}) is sent SIGTERM. Unsaved work in that process is lost.`, 'Kill']
   return (
     <ConfirmDialog
       title={title}
@@ -50,7 +49,7 @@ export function FreePortConfirm({ holder, server, onClose, onFreed }: Props) {
           setTarget({ holder: busy, force: true })
           return false
         }
-        if (server) toast(t('free.freed', vars))
+        if (server) toast(`Port ${vars.port} is free; start ${vars.name} when you want it`)
         onFreed?.()
       }}
     />

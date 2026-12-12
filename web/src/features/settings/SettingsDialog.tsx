@@ -1,6 +1,5 @@
 import { useState, type KeyboardEvent } from 'react'
 import { Keyboard, Loader2, RotateCw } from 'lucide-react'
-import { t, type Key } from '../../i18n'
 import { useLive, useRemote } from '../../state/live'
 import { closeDialog, getUi, openDialog } from '../../state/ui'
 import { Dialog, DialogFoot, DialogMain } from '../../ui/Dialog'
@@ -15,14 +14,14 @@ import './settings.css'
 
 type Section = 'general' | 'appearance' | ConfigSection | 'agents'
 
-const LABELS: Record<Section, Key> = {
-  general: 'settings.tab.general',
-  appearance: 'settings.tab.appearance',
-  servers: 'settings.tab.servers',
-  events: 'settings.tab.events',
-  environment: 'settings.tab.environment',
-  agents: 'agents.title',
-  advanced: 'settings.tab.advanced',
+const LABELS: Record<Section, string> = {
+  general: 'General',
+  appearance: 'Appearance',
+  servers: 'Servers',
+  events: 'Events',
+  environment: 'Environment',
+  agents: 'Coding agents',
+  advanced: 'Advanced',
 }
 
 const isConfig = (s: Section): s is ConfigSection => s === 'servers' || s === 'events' || s === 'environment' || s === 'advanced'
@@ -54,9 +53,9 @@ export function SettingsDialog() {
   }
 
   return (
-    <Dialog title={t('settings.title')} size="lg" className="settings-dialog" onClose={() => leave(closeDialog)} plain>
+    <Dialog title="Settings" size="lg" className="settings-dialog" onClose={() => leave(closeDialog)} plain>
       <div className="settings-layout">
-        <div className="settings-tabs" role="tablist" aria-orientation="vertical" aria-label={t('settings.sections')} onKeyDown={onTabKey}>
+        <div className="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="Settings sections" onKeyDown={onTabKey}>
           {sections.map((s) => (
             <button
               key={s}
@@ -69,7 +68,7 @@ export function SettingsDialog() {
               className="settings-tab"
               onClick={() => setSection(s)}
             >
-              {t(LABELS[s])}
+              {LABELS[s]}
             </button>
           ))}
         </div>
@@ -84,7 +83,7 @@ export function SettingsDialog() {
                 {isConfig(section) && <ConfigSectionPanel section={section} settings={settings} leave={leave} />}
                 {section === 'agents' && (
                   <div className="settings" id="set-agents">
-                    <p className="set-intro">{t('agents.body')}</p>
+                    <p className="set-intro">The MCP server and the skill let Claude Code and Codex find, start and debug your servers.</p>
                     <AgentSetup reveal={toAgents} />
                   </div>
                 )}
@@ -95,26 +94,26 @@ export function SettingsDialog() {
         </DialogMain>
       </div>
       <DialogFoot>
-        {version && <span className="foot-note">{t('settings.version', { version })}</span>}
+        {version && <span className="foot-note">{`Version ${version}`}</span>}
         <a className="foot-link" href="/licenses.txt" target="_blank" rel="noreferrer">
-          {t('settings.licenses')}
+          Open source licenses
         </a>
         <button type="button" className="btn btn--ghost btn--sm" onClick={() => leave(() => openDialog({ kind: 'shortcuts' }))}>
           <Keyboard size={15} aria-hidden="true" />
-          {t('menu.shortcuts')}
+          Keyboard shortcuts
         </button>
         <span className="foot-spacer" />
-        {settings.dirty && <span className="foot-note settings-unsaved">{t('settings.unsaved')}</span>}
+        {settings.dirty && <span className="foot-note settings-unsaved">Unsaved changes</span>}
         <button type="button" className="btn btn--primary" disabled={!settings.dirty || settings.saving} onClick={() => void settings.save()}>
           {settings.saving && <Loader2 size={14} className="spin" aria-hidden="true" />}
-          {t('common.save')}
+          Save
         </button>
       </DialogFoot>
       {pending && (
         <ConfirmDialog
-          title={t('config.discardTitle')}
-          message={t('settings.discardBody')}
-          confirmLabel={t('config.discard')}
+          title="Discard changes?"
+          message="Your changes to the settings have not been saved."
+          confirmLabel="Discard"
           onConfirm={pending}
           onClose={() => setPending(null)}
         />
@@ -129,17 +128,17 @@ function SaveStatus({ settings }: { settings: SettingsFormState }) {
     <>
       {settings.warnings.length > 0 && (
         <div role="status" className="set-status">
-          <p>{t('settings.savedWithWarnings')}</p>
+          <p>Saved with warnings:</p>
           {settings.warnings.map((w) => <p key={w}>{w}</p>)}
         </div>
       )}
       {settings.error && <p className="form-error form-error--block set-status" role="alert">{settings.error}</p>}
       {settings.conflict && (
         <div className="form-error form-error--block form-conflict set-status" role="alert">
-          <span>{t('conflict.body')}</span>
+          <span>The config file changed since you opened it.</span>
           <button type="button" className="btn btn--sm" onClick={() => void settings.load()}>
             <RotateCw size={14} aria-hidden="true" />
-            {t('conflict.reload')}
+            Reload
           </button>
         </div>
       )}

@@ -1,4 +1,9 @@
 
+import type { RestartPolicy } from '../../api/types'
+
+/** What each restart policy is called. */
+export const RESTART_LABEL: Record<RestartPolicy, string> = { no: 'Never', 'on-failure': 'On failure', always: 'Always' }
+
 export function formatBytes(n: number): string {
   if (n <= 0) return '0 MB'
   const mb = n / (1024 * 1024)

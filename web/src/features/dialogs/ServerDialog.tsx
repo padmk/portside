@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { closeDialog } from '../../state/ui'
 import { Dialog } from '../../ui/Dialog'
@@ -17,7 +16,7 @@ export function ServerDialog({ mode: initial, edit }: Props) {
   const [mode, setMode] = useState(edit ? 'manual' : initial)
 
   if (!state) return null
-  const title = edit ? t('dialog.editServer', { name: edit }) : t('dialog.addServer')
+  const title = edit ? `Edit ${edit}` : 'Add server'
 
   return (
     <Dialog title={title} size="lg" className="server-dialog" onClose={closeDialog} plain>
@@ -26,7 +25,7 @@ export function ServerDialog({ mode: initial, edit }: Props) {
           <div className="seg" role="tablist" aria-label={title}>
             {(['discover', 'manual'] as const).map((m) => (
               <button key={m} type="button" role="tab" aria-selected={mode === m} className="seg-btn" onClick={() => setMode(m)}>
-                {t(`dialog.mode.${m}`)}
+                {m === 'discover' ? 'Discover' : 'Manual'}
               </button>
             ))}
           </div>

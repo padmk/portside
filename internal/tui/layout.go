@@ -14,7 +14,7 @@ import (
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
-// Layout sizes (design/tui.md "Layout").
+// Layout sizes.
 const (
 	wideCols   = 120
 	narrowCols = 80

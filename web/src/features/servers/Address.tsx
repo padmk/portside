@@ -1,6 +1,5 @@
 import { ExternalLink } from 'lucide-react'
 import type { ServerView } from '../../api/types'
-import { t } from '../../i18n'
 import { CopyButton } from '../../ui/CopyButton'
 import { bareUrl } from './format'
 
@@ -13,7 +12,7 @@ export function Address({ server: v }: { server: ServerView }) {
   if (!v.url) {
     return (
       <div className="addr">
-        <p className="addr--none mono">{t('detail.noPort')}</p>
+        <p className="addr--none mono">no port</p>
         <ListenPorts server={v} />
       </div>
     )
@@ -21,7 +20,7 @@ export function Address({ server: v }: { server: ServerView }) {
   return (
     <div className="addr">
       {reachable ? (
-        <a className="addr-main mono" href={v.url} target="_blank" rel="noreferrer" title={t('common.openUrl', { url: v.url })}>
+        <a className="addr-main mono" href={v.url} target="_blank" rel="noreferrer" title={`Open ${v.url}`}>
           {bareUrl(v.url)}
           <ExternalLink size={16} aria-hidden="true" />
         </a>
@@ -30,7 +29,7 @@ export function Address({ server: v }: { server: ServerView }) {
       )}
       {/* The alias reads as a quiet monospace item; the whole item copies it. */}
       {v.alias && (
-        <CopyButton text={v.alias} label={t('common.copyUrl', { url: v.alias })} className="addr-alias mono" size={14}>
+        <CopyButton text={v.alias} label={`Copy ${v.alias}`} className="addr-alias mono" size={14}>
           <span>{bareUrl(v.alias)}</span>
         </CopyButton>
       )}
@@ -43,8 +42,8 @@ export function Address({ server: v }: { server: ServerView }) {
 function ListenPorts({ server: v }: { server: ServerView }) {
   if (!v.listenPorts?.length) return null
   return (
-    <span className="chip chip--warn mono" title={t(v.port > 0 ? 'detail.listensOnHint' : 'detail.listensOnNoPort', { port: v.port })}>
-      {t('detail.listensOn', { ports: v.listenPorts.join(', ') })}
+    <span className="chip chip--warn mono" title={v.port > 0 ? `The process listens on these ports, not on the configured port ${v.port}.` : 'The process listens on these ports.'}>
+      {`listening on ${v.listenPorts.join(', ')}`}
     </span>
   )
 }

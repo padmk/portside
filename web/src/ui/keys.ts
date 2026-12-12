@@ -1,4 +1,3 @@
-import { t } from '../i18n'
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
 
@@ -6,7 +5,7 @@ export const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
 const modLabel = isMac ? '⌘' : 'Ctrl+Shift'
 
 /** How the shortcut sheet and hints write a key: 'mod' and 'Space' are translated. */
-export const keyLabel = (key: string) => (key === 'mod' ? modLabel : key === 'Space' ? t('keys.space') : key)
+export const keyLabel = (key: string) => (key === 'mod' ? modLabel : key === 'Space' ? 'Space' : key)
 
 /** The modifier with key as one label, such as ⌘K or Ctrl+Shift+Space. */
 export const modCombo = (key: string) => (isMac ? modLabel + keyLabel(key) : `${modLabel}+${keyLabel(key)}`)

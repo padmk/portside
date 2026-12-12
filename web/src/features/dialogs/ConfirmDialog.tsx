@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { t } from '../../i18n'
 import { Dialog } from '../../ui/Dialog'
 import { toastError } from '../../state/toasts'
 
@@ -40,7 +39,7 @@ export function ConfirmDialog({ title, message, confirmLabel, danger = true, onC
       footer={
         <>
           <button type="button" className="btn" disabled={busy} onClick={close}>
-            {t('common.cancel')}
+            Cancel
           </button>
           <button type="button" className={`btn ${danger ? 'btn--danger' : 'btn--primary'}`} disabled={busy} onClick={confirm} data-autofocus>
             {confirmLabel}

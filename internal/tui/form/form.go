@@ -1,6 +1,6 @@
 // Package form is the terminal UI's form: one field per row with the label
-// left and the value right, as in the dashboard's Settings (design/tui.md
-// "Forms and dialogs"). It knows nothing about what it edits; the caller
+// left and the value right, as in the dashboard's Settings.
+// It knows nothing about what it edits; the caller
 // builds the fields, reads the values on save and passes the daemon's
 // errors back, which land under the field they name.
 package form

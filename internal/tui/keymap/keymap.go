@@ -1,7 +1,7 @@
 // Package keymap is the terminal UI's one table of actions: each action has
 // its keys, its command-line name and its help text, so the footer, the
 // help overlay, the command line and the menus are
-// all generated from the same entries (design/tui.md "Keys").
+// all generated from the same entries (docs/tui.md "Keys").
 package keymap
 
 import "fmt"

@@ -1,5 +1,4 @@
 import type { ServerView } from '../../api/types'
-import { t } from '../../i18n'
 
 /**
  * The line that explains a server's state beyond its status name: the
@@ -10,7 +9,7 @@ export function serverNote(v: ServerView): string {
   const status = v.display
   if (v.note && v.note.toLowerCase() !== status) return v.note
   if (status === 'crashed' && v.exitCode !== undefined) return `exited with code ${v.exitCode}`
-  if (v.forwardedFrom && !v.hasProcess) return t('banner.forwardedFrom', { port: v.port, computer: v.forwardedFrom })
+  if (v.forwardedFrom && !v.hasProcess) return `Port ${v.port} is forwarded from ${v.forwardedFrom}`
   return ''
 }
 

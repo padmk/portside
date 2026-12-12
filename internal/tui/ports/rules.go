@@ -1,4 +1,4 @@
-// Package ports is the terminal UI's ports pane (design/tui.md "Ports"):
+// Package ports is the terminal UI's ports pane (docs/tui.md "Ports"):
 // the processes listening on TCP ports as the daemon reports them
 // (GET /api/listeners), what each is in the daemon's terms, and freeing a
 // port through the daemon's kill action, also the port of a server it

@@ -18,7 +18,6 @@ import { DetailRail } from '../features/servers/DetailRail'
 import { EmptyState } from '../features/servers/EmptyState'
 import { FreePortConfirm } from '../features/servers/FreePort'
 import { bulk } from '../features/servers/actions'
-import { t } from '../i18n'
 import { useLive, type Connection } from '../state/live'
 import { closeServer, takeSettingsLink, takeTerminalLink, useContainersPage, useSelectedName } from '../state/route'
 import { closeDialog, getUi, openDialog, showTerminal, useUi } from '../state/ui'
@@ -53,13 +52,14 @@ export function App() {
   const containersPage = useContainersPage()
 
   const servers = state?.servers ?? []
+  const stoppable = servers.filter((v) => v.canStop).length
   const groups = state?.groups ?? []
   const selected = selectedName ? servers.find((s) => s.name === selectedName) : undefined
   const offline = useOffline(connection) && !!state
   const disconnect = (
     <button type="button" className="btn" onClick={() => void disconnectRemote()}>
       <Unplug size={15} aria-hidden="true" />
-      {t('remote.disconnect')}
+      Disconnect
     </button>
   )
 
@@ -110,7 +110,7 @@ export function App() {
       {offline && (
         <div className="banner banner--warn" role="status">
           <WifiOff size={16} aria-hidden="true" />
-          <div className="body">{t('offline.banner')}</div>
+          <div className="body">Daemon unreachable, reconnecting...</div>
         </div>
       )}
       {/* While the daemon is unreachable the last state stays on screen, dimmed and out of reach. */}
@@ -119,41 +119,41 @@ export function App() {
           <div className="boot" role="status">
             <Mark className="boot-mark" />
             <p>
-              {t('auth.retired')} <code className="mono">portside open</code>
+              This dashboard address is no longer in use; reopen the dashboard with <code className="mono">portside open</code>
             </p>
           </div>
         ) : connection === 'unauthorized' ? (
           <div className="boot" role="status">
             <Mark className="boot-mark" />
-            <h1 className="boot-title">{t('auth.title')}</h1>
-            <p>{t('auth.body')}</p>
+            <h1 className="boot-title">Sign in to this dashboard</h1>
+            <p>For your safety the dashboard opens through a one-time link. Use the menu bar app, or run:</p>
             <code className="mono">portside open</code>
           </div>
         ) : older !== null ? (
           <div className={remote ? 'boot boot--remote' : 'boot'} role="status">
             <Mark className="boot-mark" />
-            <h1 className="boot-title">{remote ? t('remote.older', { name: remote.peer.name, version: older }) : t('boot.older', { version: older })}</h1>
+            <h1 className="boot-title">{remote ? `${remote.peer.name} runs ${brand.name} ${older}, too old for this dashboard.` : `The daemon runs version ${older}, older than this page.`}</h1>
             {remote ? (
               <>
-                <p>{t('remote.olderHint', { name: remote.peer.name })}</p>
+                <p>{`Update ${brand.name} on ${remote.peer.name} and restart its daemon there:`}</p>
                 <CommandLine command={`${brand.name} daemon restart`} />
                 {disconnect}
               </>
             ) : (
-              <p>{t('boot.olderHint')}</p>
+              <p>Reload the page to open the dashboard that comes with it.</p>
             )}
           </div>
         ) : !state && remote ? (
           <div className="boot boot--remote" role="status">
             <Mark className="boot-mark" />
-            <h1 className="boot-title">{t(remote.status === 'reconnecting' ? 'remote.unreachable' : 'remote.connecting', { name: remote.peer.name })}</h1>
+            <h1 className="boot-title">{remote.status === 'reconnecting' ? `${remote.peer.name} is not answering. Retrying...` : `Connecting to ${remote.peer.name}...`}</h1>
             {remote.error && <p>{remote.error}</p>}
             {disconnect}
           </div>
         ) : !state ? (
           <div className="boot" role="status">
             <Mark className="boot-mark" />
-            <p>{connection === 'connecting' ? t('top.connecting') : t('boot.unreachable')}</p>
+            <p>{connection === 'connecting' ? 'Connecting...' : 'Cannot reach the daemon. Retrying...'}</p>
           </div>
         ) : containersPage ? (
           <ContainersPage docker={state.docker} />
@@ -180,9 +180,9 @@ export function App() {
       {dialog?.kind === 'freePort' && <FreePortConfirm key={dialog.name} holder={dialog.holder} server={dialog.name} onClose={closeDialog} />}
       {dialog?.kind === 'stopAll' && (
         <ConfirmDialog
-          title={t('confirm.stopAllTitle')}
-          message={t('confirm.stopAllBody', { n: servers.filter((v) => v.canStop).length })}
-          confirmLabel={t('menu.stopAll')}
+          title="Stop all servers?"
+          message={stoppable === 1 ? '1 server is running.' : `${stoppable} servers are running.`}
+          confirmLabel="Stop all"
           onConfirm={() => bulk('all', 'stop', { all: true })}
           onClose={closeDialog}
         />
