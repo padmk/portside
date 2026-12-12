@@ -38,6 +38,9 @@ type State struct {
 	closed  bool
 	// queue holds the events for the run view not yet stepped.
 	queue []runview.Event
+	// accepting are the start waiters the current step admitted that
+	// acceptAdmitted may answer at its end.
+	accepting []admission
 	// o is the current step's output.
 	o                    Out
 	nextID, nextGen, run uint64
@@ -128,8 +131,8 @@ type Seq uint64
 type Phase uint8
 
 const (
-	// Spawning: the spawn job has not answered whether it published the
-	// run. The run holds its server's name in this state until it does.
+	// Spawning: staging, publishing, forking or awaiting the initial
+	// verdict on the shim's session.
 	Spawning Phase = iota + 1
 	// Live: published, held or recorded by the run view.
 	Live
@@ -142,7 +145,7 @@ const (
 )
 
 // Run is the loop's record of one run directory, from its spawn or its
-// introduction by the inventory until the run view releases it.
+// introduction by the inventory until cleanup or settlement releases it.
 type Run struct {
 	ID     RunID
 	Server string
@@ -155,8 +158,6 @@ type Run struct {
 	// Def is the definition the run was started from (the record's at
 	// the inventory).
 	Def ServerDef
-	// Launch is what the run's staging launches from, frozen at admission.
-	Launch Launch
 	// Stale: a reload changed the definition it was started from.
 	// Restart: it is stopped for a start that follows (a Restart, a watch
 	// restart, a stale definition); its server keeps its intent.
@@ -185,11 +186,9 @@ type Run struct {
 	// Exit is the run's end; Crash is T4's verdict (on_crash fires).
 	Exit  runview.Evidence
 	Crash bool
-	// Fail is why its staging failed, nil for no reason given.
-	Fail *StageFailure
-	// launch is the run's launch reservation; nil once no effect of it is
-	// out and the run view releases the run.
-	launch launchPhase
+	// awaitingProof stays set through a silent first dial until the
+	// first proven session of a fork this daemon dispatched.
+	awaitingProof bool
 }
 
 // StopLadder is one stop generation of a run: SIGINT, SIGTERM, SIGKILL,
@@ -345,6 +344,13 @@ func (s *State) load(img Image, found []runview.Found) {
 func (s *State) inventory(found []runview.Found) {
 	s.feed(runview.Inventoried{Found: found})
 	s.drain()
+	// Recorded has introduced each run. Its exit and readiness belong
+	// to the command that actually ran, as they do across a reload.
+	for _, f := range found {
+		if r := s.runs[f.ID]; r != nil && f.SpecOK {
+			r.Def.Task = f.Task
+		}
+	}
 }
 
 // restores says a new daemon launches sv afresh for its saved intent:
@@ -421,6 +427,10 @@ type View struct {
 	// Ready: the run serves its dependents now, ready and read running
 	// with no stop under way.
 	Ready bool
+	// CanStart, CanStop and CanRestart are the requests worth offering
+	// now: the guard takes them and they have something to do (canStart,
+	// canStop, canRestart).
+	CanStart, CanStop, CanRestart bool
 	// Done: a task whose latest end was a success. Settled and DoneAt are
 	// the logical times of the latest end and of the latest success.
 	Done              bool
@@ -448,6 +458,7 @@ func (s *State) Views() []View {
 			Note: sv.Note, Retries: sv.Retries, Crashes: sv.Crashes, RestartPending: sv.Restart != nil, Run: sv.Run,
 			LastExit: sv.LastExit, Hooks: sv.Hooks, Schedule: sv.Schedule}
 		v.Done = taskSucceeded(sv)
+		v.CanStart, v.CanStop, v.CanRestart = s.canStart(sv), s.canStop(sv), s.canRestart(sv)
 		v.SettledAt, v.DoneAt, v.Round, v.Definition = sv.SettledAt, sv.DoneAt, sv.trigger, sv.opaque
 		if sv.Start != nil {
 			v.Starting, v.WaitsFor = true, sv.Start.WaitsFor

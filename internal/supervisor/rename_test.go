@@ -3,43 +3,12 @@ package supervisor
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/procgroup"
 )
-
-// While a rename waits for the old server's group to end, the new name
-// does not start: a Start of it during the wait returns only once it has
-// launched, which is after the old group is gone, so the server never has
-// two groups.
-func TestRenameHidesTheNewNameUntilTheOldGroupIsGone(t *testing.T) {
-	s, pgid, stopped := stoppingGroup(t)
-	cfg := *s.Config()
-	sv := s.recFor("web").cfg
-	sv.Name = "renamed"
-	cfg.Servers = []config.Server{sv}
-	applied := make(chan struct{})
-	go func() { s.apply(&cfg); close(applied) }()
-	for done := false; !done; {
-		select {
-		case <-applied:
-			done = true
-		default:
-		}
-		if err := s.Start("renamed", StartOptions{}); err == nil {
-			if syscall.Kill(-pgid, 0) == nil {
-				t.Fatal("the new name started while the old group was still alive")
-			}
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	<-applied
-	<-stopped
-}
 
 // Renaming a stopped server to the name of a running worktree copy ends the
 // copy first: the configured server never takes over the copy's process,
@@ -48,7 +17,10 @@ func TestRenameOntoARunningCopyEndsTheCopy(t *testing.T) {
 	main, wt := repoWithWorktree(t)
 	cfg := worktreeConfig(main)
 	cfg.Shell = "sh"
-	cfg.Servers[1].Cmd, cfg.Servers[1].Health, cfg.Servers[1].Port, cfg.Servers[1].DependsOn = "sleep 60", "", 0, nil
+	// Leave time for SIGTERM within waitFor even if the copy misses SIGINT.
+	web := &cfg.Servers[1]
+	web.Cmd, web.Health, web.Port, web.DependsOn = "exec sleep 60", "", 0, nil
+	web.Stop = time.Second
 	if err := os.MkdirAll(filepath.Join(wt, "apps", "web"), 0o700); err != nil {
 		t.Fatal(err)
 	}

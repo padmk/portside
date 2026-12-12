@@ -18,6 +18,9 @@ func TestLaunch(t *testing.T) {
 		defs []loop.ServerDef
 		run  func(*world)
 	}{
+		{"portless starts can both reserve a run", []loop.ServerDef{srv("a", 0), srv("b", 0)}, launchPortless},
+		{"a Stop before publication discards the staged directory", []loop.ServerDef{srv("a", 1)}, launchCutStage("stop")},
+		{"a shutdown before publication discards the staged directory", []loop.ServerDef{srv("a", 1)}, launchCutStage("shutdown")},
 		{"a fork proven after its stop's deadline gets its own ladder", []loop.ServerDef{srv("a", 1)}, launchLateFork},
 		{"a Stop by the name of a removed server reaches its live run", []loop.ServerDef{srv("a", 1)}, launchNamedStop},
 		{"a publication answer after a removal never launches", []loop.ServerDef{srv("a", 1)}, launchPublishAfterRemoval},
@@ -51,8 +54,57 @@ func discardOf(run string) hold {
 	}
 }
 
-// launchOf holds the Launch of run ("" for any run).
-func launchOf(run string) hold { return runEffectOf[rv.Launch](run) }
+func publishOf(run string) hold {
+	return func(e loop.Effect) bool {
+		x, ok := e.(loop.Publish)
+		return ok && (run == "" || x.Run == run)
+	}
+}
+
+func forkOf(run string) hold {
+	return func(e loop.Effect) bool {
+		x, ok := e.(loop.Fork)
+		return ok && (run == "" || x.Run == run)
+	}
+}
+
+func launchPortless(w *world) {
+	a := w.request("start", "a")
+	b := w.request("start", "b")
+	w.runAll(nil)
+	w.expect(a, loop.OK)
+	w.expect(b, loop.OK)
+}
+
+// A Stop or shutdown delivered before staging answers must cut a start
+// without emitting even the rename.
+func launchCutStage(kind string) func(*world) {
+	return func(w *world) {
+		start := w.request("start", "a")
+		w.runAll(stageOf(""))
+		stage := w.mustHold(stageOf(""), "staging")
+		if stage == 0 {
+			return
+		}
+		run := w.out[stage].(loop.Stage).Run
+		if kind == "stop" {
+			w.request(kind, "a")
+		} else {
+			w.request(kind, "")
+		}
+		o := w.stepOut(w.carry(stageOf(run)))
+		w.expectDiscard(o, run)
+		if effectIn(o, publishOf(run)) {
+			w.fail("script: %s published a cancelled run", kind)
+		}
+		w.runAll(nil)
+		if kind == "stop" {
+			w.expect(start, loop.Withdrawn)
+		} else {
+			w.expect(start, loop.Busy)
+		}
+	}
+}
 
 // launchLateFork: the server is removed while its shim is forked but its
 // session is not proven. The stop is answered at its deadline, and the
@@ -96,16 +148,16 @@ func launchNamedStop(w *world) {
 // was removed; the publication must not launch the run.
 func launchPublishAfterRemoval(w *world) {
 	w.request("start", "a")
-	w.runAll(runEffectOf[rv.Publish](""))
-	pub := w.mustHold(runEffectOf[rv.Publish](""), "publish")
+	w.runAll(publishOf(""))
+	pub := w.mustHold(publishOf(""), "publish")
 	if pub == 0 {
 		return
 	}
-	run := rv.RunOf(w.out[pub].(loop.RunEffect).E)
+	run := w.out[pub].(loop.Publish).Run
 	w.raw("reload", "", func(id loop.WaiterID) loop.Event { return w.reloadTo(id, nil, loop.Rename{}, "") })
-	o := w.stepOut(w.carry(runEffectOf[rv.Publish]("")))
+	o := w.stepOut(w.carry(publishOf("")))
 	w.expectAccepted(o, pub, "the publication")
-	if effectIn(o, launchOf(run)) {
+	if effectIn(o, forkOf(run)) {
 		w.fail("script: a publication answer after the removal of a launched %s", run)
 	}
 	w.runAll(nil)
@@ -199,16 +251,25 @@ func viewShows(views []loop.View, name, note string) bool {
 // so nothing is left holding the server's name.
 func launchStopDuringPublish(w *world) {
 	w.request("start", "a")
-	w.runAll(runEffectOf[rv.Publish](""))
-	pub := w.mustHold(runEffectOf[rv.Publish](""), "publish")
+	w.runAll(publishOf(""))
+	pub := w.mustHold(publishOf(""), "publish")
 	if pub == 0 {
 		return
 	}
-	run := rv.RunOf(w.out[pub].(loop.RunEffect).E)
+	run := w.out[pub].(loop.Publish).Run
 	d := w.dirs[run]
-	w.request("stop", "a")
-	w.stepOut(w.carry(runEffectOf[rv.Publish](""))) // the publication answers OK
+	stop := w.request("stop", "a")
+	if _, ok := w.st.Run(run); !ok {
+		w.fail("script: Stop released the name before publication answered")
+		return
+	}
+	w.stepOut(w.carry(publishOf(""))) // the publication answers OK
+	w.runAll(retireOf(run))
+	if _, ok := w.st.Run(run); !ok || w.idOf(retireOf(run)) == 0 || w.waiters[stop].replies != 0 {
+		w.fail("script: Stop released the name or answered before retirement")
+	}
 	w.runAll(nil)
+	w.expect(stop, loop.OK)
 	if _, ok := w.st.Run(run); ok {
 		w.fail("script: the run %s still holds its name after its publication was cut by a Stop", run)
 	}
@@ -273,18 +334,22 @@ func launchForkAfterAdmission(kind string) func(*world) {
 // forkAfterAdmission is launchForkAfterAdmission's script on w.
 func forkAfterAdmission(w *world, kind string) {
 	{
-		w.request("start", "a")
-		w.runAll(runEffectOf[rv.Publish](""))
-		pub := w.mustHold(runEffectOf[rv.Publish](""), "publish")
+		start := w.request("start", "a")
+		w.runAll(publishOf(""))
+		pub := w.mustHold(publishOf(""), "publish")
 		if pub == 0 {
 			return
 		}
-		run := rv.RunOf(w.out[pub].(loop.RunEffect).E)
+		run := w.out[pub].(loop.Publish).Run
 		w.request(kind, "")
-		o := w.stepOut(w.carry(runEffectOf[rv.Publish](""))) // the publication answers OK
+		o := w.stepOut(w.carry(publishOf(""))) // the publication answers OK
 		w.expectAccepted(o, pub, "the publication")
-		if effectIn(o, launchOf(run)) {
+		if effectIn(o, forkOf(run)) {
 			w.fail("script: a publication answered after %s dispatched a fork of %s", kind, run)
+		}
+		retired := w.stepOut(w.carry(retireOf(run)))
+		if w.waiters[start].replies != 1 || w.waiters[start].outcome.Kind != loop.Busy || retired.Accepted == 0 {
+			w.fail("script: the cut start did not answer busy at retirement")
 		}
 		w.runAll(nil)
 		if d := w.dirs[run]; d != nil && d.shim {

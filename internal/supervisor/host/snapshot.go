@@ -37,9 +37,8 @@ type RunInfo struct {
 	// stopped answering.
 	Ready bool
 	Lost  string
-	// Stopping: a stop is under way; Expired: its deadline passed with
-	// the run still there.
-	Stopping, Expired bool
+	// Stopping: a stop is under way.
+	Stopping bool
 	// Meta is the shell's part of the run's spec.
 	Meta string
 }
@@ -78,7 +77,7 @@ func (h *Host) publish() {
 			info := RunInfo{
 				Server: r.Server, Record: r.Record, Phase: r.Phase, Held: r.Held, Running: r.Held && r.Snap.Phase == core.Running,
 				PGID: r.Snap.PGID, Port: r.Def.Port, Ready: r.Ready, Lost: r.Lost,
-				Stopping: r.Stop != nil, Expired: r.Stop != nil && r.Stop.Expired,
+				Stopping: r.Stop != nil,
 			}
 			if hr := h.runs[r.ID]; hr != nil {
 				info.Meta = string(hr.spec.Meta)

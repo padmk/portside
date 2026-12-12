@@ -26,7 +26,8 @@ const (
 
 // View is the public, JSON-serialisable state of one server. The daemon
 // builds it (supervisor.Supervisor.Snapshot); its methods are the rules
-// for what a client shows and offers, sent with every view.
+// for what a client shows, sent with every view, and CanStart, CanStop
+// and CanRestart what it offers, as the lifecycle loop decides them.
 type View struct {
 	Name       string `json:"name"`
 	Group      string `json:"group,omitempty"`
@@ -54,34 +55,30 @@ type View struct {
 	LastRun  *time.Time `json:"lastRun,omitempty"`
 	// Watch holds the file patterns, relative to Dir, whose changes
 	// restart the server.
-	Watch          []string   `json:"watch,omitempty"`
-	Note           string     `json:"note,omitempty"`
-	PID            int        `json:"pid,omitempty"`
-	StartedAt      *time.Time `json:"startedAt,omitempty"`
-	ReadyAt        *time.Time `json:"readyAt,omitempty"`
-	ExitedAt       *time.Time `json:"exitedAt,omitempty"`
-	ExitCode       *int       `json:"exitCode,omitempty"`
-	RestartPending bool       `json:"restartPending"`
-	// StartFollows marks a stopping server that starts again once its
-	// process exits: the stop is a Restart's, or a Restart was asked for
-	// meanwhile. A Stop cancels that start.
-	StartFollows bool            `json:"startFollows,omitempty"`
-	ListenPorts  []int           `json:"listenPorts,omitempty"`
-	Listening    bool            `json:"listening"`
-	External     *ports.Listener `json:"external,omitempty"`
-	Stale        bool            `json:"stale,omitempty"`
-	Removed      bool            `json:"removed,omitempty"`
-	Enabled      bool            `json:"enabled"`
-	DependsOn    []string        `json:"dependsOn,omitempty"`
-	Restart      string          `json:"restart"`
-	Restarts     int             `json:"restarts,omitempty"`
-	CPU          float64         `json:"cpu"`
-	Mem          int64           `json:"mem"`
-	CPUHistory   []float64       `json:"cpuHistory,omitempty"`
-	MemHistory   []int64         `json:"memHistory,omitempty"`
-	HasIcon      bool            `json:"hasIcon"`
-	Tail         []string        `json:"tail"` // last few plain output lines
-	Wanted       bool            `json:"wanted"`
+	Watch          []string        `json:"watch,omitempty"`
+	Note           string          `json:"note,omitempty"`
+	PID            int             `json:"pid,omitempty"`
+	StartedAt      *time.Time      `json:"startedAt,omitempty"`
+	ReadyAt        *time.Time      `json:"readyAt,omitempty"`
+	ExitedAt       *time.Time      `json:"exitedAt,omitempty"`
+	ExitCode       *int            `json:"exitCode,omitempty"`
+	RestartPending bool            `json:"restartPending"`
+	ListenPorts    []int           `json:"listenPorts,omitempty"`
+	Listening      bool            `json:"listening"`
+	External       *ports.Listener `json:"external,omitempty"`
+	Stale          bool            `json:"stale,omitempty"`
+	Removed        bool            `json:"removed,omitempty"`
+	Enabled        bool            `json:"enabled"`
+	DependsOn      []string        `json:"dependsOn,omitempty"`
+	Restart        string          `json:"restart"`
+	Restarts       int             `json:"restarts,omitempty"`
+	CPU            float64         `json:"cpu"`
+	Mem            int64           `json:"mem"`
+	CPUHistory     []float64       `json:"cpuHistory,omitempty"`
+	MemHistory     []int64         `json:"memHistory,omitempty"`
+	HasIcon        bool            `json:"hasIcon"`
+	Tail           []string        `json:"tail"` // last few plain output lines
+	Wanted         bool            `json:"wanted"`
 	// Tool is the environment tool the live process runs under, such as
 	// direnv or mise ("custom" for a configured wrap).
 	Tool string `json:"tool,omitempty"`
@@ -107,10 +104,18 @@ type View struct {
 	LAN            bool           `json:"lan,omitempty"`
 	Kind           string         `json:"kind,omitempty"`
 
-	// StopExpired marks a server whose run is still there after its stop's
-	// deadline: a Stop stops it again and no start launches next to it.
-	// It is not sent: clients read the rules that follow from it.
-	StopExpired bool `json:"-"`
+	// CanStart, CanStop and CanRestart are the requests the daemon
+	// offers for the server: the lifecycle loop takes them now and they
+	// have something to do (loop.View). A Start of a starting server
+	// joins its start, so it is not offered; one during an automatic
+	// restart's wait starts now. A Stop also cancels a start, a restart
+	// or the wait for an automatic restart, and stops again a run past
+	// its stop's deadline. A Restart is offered only for a server whose
+	// process runs and that the daemon would not answer busy.
+	CanStart   bool `json:"canStart"`
+	CanStop    bool `json:"canStop"`
+	CanRestart bool `json:"canRestart"`
+
 	// sent are the rules the daemon sent with a decoded view, which its
 	// methods answer with; nil for a view of this daemon's own.
 	sent *viewRules
@@ -208,58 +213,6 @@ func (v View) IsUp() bool {
 	return v.HasProcess() && v.Status != Stopping
 }
 
-// CanStart reports whether a start has something to do: no process runs,
-// no start is under way and no run of the server outlived its stop's
-// deadline. A start of a starting server, with or without its process,
-// joins the start under way; a stopping server is not offered a start
-// while it stops.
-func (v View) CanStart() bool {
-	if v.sent != nil {
-		return v.sent.CanStart
-	}
-	if v.StopExpired {
-		return false
-	}
-	switch v.Status {
-	case Running, Starting, Stopping:
-		return false
-	case Stopped, Crashed, Exited, Blocked:
-	}
-	return true
-}
-
-// CanStop reports whether a stop has something to do: a process runs that
-// is not already stopping, a start is under way, a start is to follow,
-// which the stop cancels (an automatic restart is due, or a stopping
-// server starts again once it exits: StartFollows), or a run of the
-// server outlived its stop's deadline, which the stop stops again.
-func (v View) CanStop() bool {
-	if v.sent != nil {
-		return v.sent.CanStop
-	}
-	if v.StopExpired {
-		return true
-	}
-	switch v.Status {
-	case Running, Starting:
-		return true
-	case Stopping:
-		return v.StartFollows
-	case Stopped, Crashed, Exited, Blocked:
-	}
-	return v.RestartPending
-}
-
-// CanRestart reports whether the daemon takes a restart of a running
-// server: one that is not starting, stopping, outliving its stop's deadline
-// or waiting for its automatic restart, which the daemon answers busy.
-func (v View) CanRestart() bool {
-	if v.sent != nil {
-		return v.sent.CanRestart
-	}
-	return v.Status == Running && !v.StopExpired && !v.RestartPending
-}
-
 // HeldWhileRetrying reports whether another process holds the port of a
 // server waiting for its automatic restart: ending that process (the
 // port's kill action) lets it start, since a start fails while the port is
@@ -272,9 +225,8 @@ func (v View) HeldWhileRetrying() bool {
 }
 
 // GroupTargets returns the members of a group that a group action applies
-// to, in their order: "start" takes the enabled members CanStart reports
-// for, "stop" the members CanStop and "restart" those CanRestart reports
-// for. Other verbs take none. The daemon picks a bulk request's group
+// to, in their order: "start" takes the enabled members that CanStart,
+// "stop" the members that CanStop and "restart" those that CanRestart. Other verbs take none. The daemon picks a bulk request's group
 // targets with it (Supervisor.GroupTargets) and sends how many each action
 // takes (GroupActions), so clients never pick them.
 func GroupTargets(members []View, verb string) []View {
@@ -283,11 +235,11 @@ func GroupTargets(members []View, verb string) []View {
 		var ok bool
 		switch verb {
 		case "start":
-			ok = v.Enabled && v.CanStart()
+			ok = v.Enabled && v.CanStart
 		case "stop":
-			ok = v.CanStop()
+			ok = v.CanStop
 		case "restart":
-			ok = v.CanRestart()
+			ok = v.CanRestart
 		}
 		if ok {
 			out = append(out, v)
@@ -374,9 +326,6 @@ type viewRules struct {
 	Display           Display `json:"display"`
 	HasProcess        bool    `json:"hasProcess"`
 	IsUp              bool    `json:"isUp"`
-	CanStart          bool    `json:"canStart"`
-	CanStop           bool    `json:"canStop"`
-	CanRestart        bool    `json:"canRestart"`
 	HeldWhileRetrying bool    `json:"heldWhileRetrying"`
 }
 
@@ -392,9 +341,6 @@ func (v View) MarshalJSON() ([]byte, error) {
 		Display:           v.Display(),
 		HasProcess:        v.HasProcess(),
 		IsUp:              v.IsUp(),
-		CanStart:          v.CanStart(),
-		CanStop:           v.CanStop(),
-		CanRestart:        v.CanRestart(),
 		HeldWhileRetrying: v.HeldWhileRetrying(),
 	}})
 }

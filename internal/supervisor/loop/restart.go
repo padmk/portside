@@ -52,7 +52,7 @@ func (s *State) applyExit(r *Run) {
 		sv.Status, sv.Note, sv.Done, sv.DoneAt = Exited, NoteDone, sv.Settled, at
 		if sv.Start == nil {
 			sv.Wanted = false
-			s.answerAll(sv, Outcome{Kind: OK})
+			s.answerAll(sv, Outcome{Kind: OK, Run: r.ID})
 		}
 		return
 	case !crash:
@@ -137,7 +137,7 @@ type Barrier struct {
 // released (one barrier). The guard answers busy, before anything
 // changes, every target while the daemon shuts down, and each target that
 // is in any transition (starting, restart due, stopping, restarting or
-// being renamed).
+// being renamed) or whose prerequisite stops (restartBusy).
 func (s *State) restart(e Restart) {
 	if !s.serving() {
 		for _, tg := range e.Targets {
@@ -148,12 +148,7 @@ func (s *State) restart(e Restart) {
 	busy := make([]bool, len(e.Targets))
 	for i, tg := range e.Targets {
 		if sv := s.current(tg.Name); sv != nil && sv.ID == tg.Record {
-			// A prerequisite that is stopping or being renamed would end
-			// the start busy after this stopped sv: refuse before.
-			busy[i] = s.transition(sv) != steady || slices.ContainsFunc(s.chain(sv), func(n string) bool {
-				e := s.current(n)
-				return e != nil && s.transition(e) == inStop
-			})
+			busy[i] = s.restartBusy(sv)
 		}
 	}
 	b := &Barrier{}
@@ -195,7 +190,7 @@ func (s *State) restart(e Restart) {
 			// Bound to the fresh run, never to the one this stops.
 			sv.ReadyWaiters = append(sv.ReadyWaiters, ReadyWaiter{ID: tg.Waiter})
 		default:
-			sv.StartWaiters = append(sv.StartWaiters, tg.Waiter)
+			s.waitForStart(sv, tg.Waiter, true)
 		}
 		if tg.Waiter != 0 {
 			sv.asked, sv.explicit = req, true

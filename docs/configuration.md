@@ -312,6 +312,8 @@ launchd and systemd often start the daemon with a bare environment, so it reads 
 
 A server's environment is that login-shell environment, with `path` in front of `PATH`, then the top-level `env` and the server's `env`. Portside adds `PORT` (unless the port is `0`), `FORCE_COLOR=1`, `TERM=xterm-256color` and `COLORTERM=truecolor`; commands detected as Compose stacks also get `COMPOSE_MENU=false`, which keeps interactive Compose menus out of their logs.
 
+If you change `oneshot` while a process is running, its original launch determines what a successful exit means, even across a daemon restart. Stop the old process and start the new definition. A Start or `ensure` that would join the other kind of run returns `busy`.
+
 Running servers are marked stale until restarted when the login-shell environment (or `login_env`), the top-level `env`, `path`, `shell`, a server's `cmd`, `dir`, `port`, `env`, `wrap`, `umask`, `health`, `ready_log`, `ready_after` or `oneshot`, or the tool a server would start under (such as a new `.envrc`) changes. Values that differ on every shell start do not count:
 
 - variables that changed between the first two reads;

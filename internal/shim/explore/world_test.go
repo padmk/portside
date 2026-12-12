@@ -140,6 +140,7 @@ type daemonActor struct {
 	Pid     int
 	Printer bool
 	Boot    boot
+	Mode    marker // the first shutdown request delivered to this process
 	Core    rv.Daemon
 	Queue   []rv.Effect
 	Pending []pending
@@ -168,15 +169,30 @@ const (
 
 // lifeFake plays the daemon's lifecycle core: what it learned from the
 // run view's reports and what it has sent. The adversary sends any
-// message of the contract (rv.Spawn to rv.ExitApplied) that this allows;
+// message of the contract this allows, including a fork result;
 // the fair core restores at the inventory, applies every exit it is
 // offered, escalates in a stop-all and finishes a detach.
 type lifeFake struct{ Runs []coreRun }
 
+// launchStep is the fake worker's next action. Both publishing the
+// directory and forking a shim can precede their result by a crash.
+type launchStep uint8
+
+const (
+	noLaunch launchStep = iota
+	doStage
+	doPublish
+	answerPublish
+	doFork
+	answerFork
+	answerFailedFork
+)
+
 type coreRun struct {
 	ID, Server string
 	Port       int
-	// Spawning: a Spawn awaits its result. Ended: an exit awaits
+	Launch     launchStep
+	// Spawning: a start awaits its result. Ended: an exit awaits
 	// ExitApplied.
 	Spawning, Held, Ended bool
 	// Asked is the signal of the Signal awaiting Signalled, the request
@@ -251,10 +267,8 @@ type world struct {
 	AwaitAnswer bool
 	// Ghosts: what the invariants need about the past, from what the
 	// adversary did and saw.
-	AllPids   []int    // daemons in a stop-all: asked, or the CLI
-	Closed    []int    // daemons asked to detach or stop all
-	Applied   []string // runs whose exit a core applied (durable, by key)
-	Cancelled []string // runs a core cancelled
+	AllPids []int    // daemons in a stop-all: asked, or the CLI
+	Applied []string // runs whose exit a core applied (durable, by key)
 	// Undone: runs whose F4 a reboot undid after its sync failed. Until
 	// they are settled again they may share a name with a newer run, and
 	// their effects may fire once more (2.2).
@@ -301,8 +315,8 @@ func (w *world) clone() *world {
 		c.Daemons[i].Pending = slices.Clone(c.Daemons[i].Pending)
 		c.Daemons[i].Life.Runs = slices.Clone(c.Daemons[i].Life.Runs)
 	}
-	c.ReadErr, c.Applied, c.Cancelled, c.Undone = slices.Clone(w.ReadErr), slices.Clone(w.Applied), slices.Clone(w.Cancelled), slices.Clone(w.Undone)
-	c.AllPids, c.Closed = slices.Clone(w.AllPids), slices.Clone(w.Closed)
+	c.ReadErr, c.Applied, c.Undone = slices.Clone(w.ReadErr), slices.Clone(w.Applied), slices.Clone(w.Undone)
+	c.AllPids = slices.Clone(w.AllPids)
 	c.Kills, c.Crashed, c.Recovered = slices.Clone(w.Kills), slices.Clone(w.Crashed), slices.Clone(w.Recovered)
 	c.viol = nil
 	return &c
@@ -684,11 +698,8 @@ func (w *world) prune() {
 	w.Recovered = slices.DeleteFunc(w.Recovered, func(r string) bool { return !known(r) })
 	w.Applied = slices.DeleteFunc(w.Applied, func(r string) bool { return !known(r) })
 	w.Undone = slices.DeleteFunc(w.Undone, func(r string) bool { return !known(r) })
-	w.Cancelled = slices.DeleteFunc(w.Cancelled, func(r string) bool { return !known(r) })
 	gone := func(pid int) bool { return w.daemon(pid) == nil }
-	for _, l := range []*[]int{&w.AllPids, &w.Closed} {
-		*l = slices.DeleteFunc(*l, gone)
-	}
+	w.AllPids = slices.DeleteFunc(w.AllPids, gone)
 	for i := range w.Dirs {
 		if gone(w.Dirs[i].SettledBy) {
 			w.Dirs[i].SettledBy = 0
@@ -735,7 +746,7 @@ func (w *world) daemon(pid int) *daemonActor {
 // serving is the daemon that answers requests, if any.
 func (w *world) serving() *daemonActor {
 	for i := range w.Daemons {
-		if d := &w.Daemons[i]; d.Boot == bootUp && d.Core.Mode == rv.Serving {
+		if d := &w.Daemons[i]; d.Boot == bootUp && d.Mode == markerNone {
 			return d
 		}
 	}

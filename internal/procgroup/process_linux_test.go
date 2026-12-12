@@ -27,7 +27,8 @@ func TestGroupCensusSeesAChildStartedAfterTheListing(t *testing.T) {
 		_ = cmd.Wait()                     // reaps the leader
 	})
 	forked := false
-	live, err := groupLiveAfter(pgid, func() {
+	fs := Proc
+	fs.listed = func() {
 		if forked {
 			return
 		}
@@ -38,12 +39,12 @@ func TestGroupCensusSeesAChildStartedAfterTheListing(t *testing.T) {
 		}
 		// The leader has started its child and exited, and stays a zombie
 		// until Wait reaps it.
-		var info unix.Siginfo
-		if err := unix.Waitid(unix.P_PID, pgid, &info, unix.WEXITED|unix.WNOWAIT, nil); err != nil {
+		if _, err := WaitUnreaped(pgid); err != nil {
 			t.Error(err)
 		}
-	})
-	if err != nil || !live {
-		t.Fatalf("census of a group whose child started after the listing: live %v, error %v", live, err)
+	}
+	pids, err := fs.Members(pgid)
+	if err != nil || len(pids) != 1 {
+		t.Fatalf("census of a group whose child started after the listing: members %v, error %v", pids, err)
 	}
 }

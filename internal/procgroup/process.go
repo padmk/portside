@@ -5,17 +5,23 @@ import (
 	"syscall"
 )
 
-// The platform implementations observe a child's exit without reaping it,
-// so its zombie keeps the process group ID from being reused.
+// Exit is how a child ended. Code is the shell-style exit code: the
+// child's status when it exited, 128 plus the signal when a signal ended
+// it. Signal is that signal, 0 when the child exited.
+type Exit struct {
+	Code   int
+	Signal int
+}
 
-// siginfoCode is the shell-style exit code of a child's siginfo: its
-// status for CLD_EXITED, 128 plus the signal for one a signal ended.
-func siginfoCode(code, status int32) int {
-	const cldExited = 1 // CLD_EXITED in <sys/wait.h> on Darwin and Linux
+// exitOf decodes a child's siginfo: si_code CLD_EXITED (1 in <sys/wait.h>
+// on Darwin and Linux) carries the exit status in si_status, the other
+// codes (killed, dumped) the signal.
+func exitOf(code, status int32) Exit {
+	const cldExited = 1
 	if code == cldExited {
-		return int(status)
+		return Exit{Code: int(status)}
 	}
-	return 128 + int(status)
+	return Exit{Code: 128 + int(status), Signal: int(status)}
 }
 
 // Child is the process group of a child this process started as the
@@ -41,4 +47,12 @@ func Signal(c Child, sig syscall.Signal) error {
 		return syscall.ESRCH
 	}
 	return syscall.Kill(-c.pgid, sig)
+}
+
+// Live reports whether process group pgid has a live member (Members).
+// An error means the census could not be taken, which callers treat as
+// "cannot tell".
+func Live(pgid int) (bool, error) {
+	pids, err := Members(pgid)
+	return len(pids) > 0, err
 }

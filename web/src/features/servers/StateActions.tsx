@@ -45,12 +45,13 @@ export function StateActions({ server: v, inDetail }: Props) {
     </button>
   )
   const restart = (
-    <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label={`Restart ${v.name}`} title="Restart" disabled={busy} onClick={() => restartServer(v.name)}>
+    <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label={`Restart ${v.name}`} title="Restart" disabled={busy || !v.canRestart} onClick={() => restartServer(v.name)}>
       <RotateCw size={18} />
     </button>
   )
-  const stop = <StopButton server={v} disabled={stopping} large />
-  const primary = (onClick: () => void, icon: ReactNode, label: string, disabled = busy) => (
+  const stop = <StopButton server={v} disabled={stopping || !v.canStop} large />
+  // Every primary action but Free port is a start.
+  const primary = (onClick: () => void, icon: ReactNode, label: string, disabled = busy || !v.canStart) => (
     <button type="button" className="btn btn--primary btn--lg" disabled={disabled} onClick={onClick}>
       {icon}
       {label}

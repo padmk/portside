@@ -30,10 +30,7 @@ func (d *Daemon) wait() Try { return Try{r1, d.Run("r1").Op} }
 func launched(t *testing.T) *Daemon {
 	t.Helper()
 	d := serving(t)
-	d.Step(Spawn{Lane: r1, Server: "a", Port: 1})
-	d.Step(Staged{Lane: r1, OK: true})
-	d.Step(PublishDone{Lane: r1, Outcome: PublishedOK})
-	d.Step(ShimForked{Lane: r1, OK: true})
+	d.Step(ForkResult{Lane: r1, Server: "a", Port: 1, OK: true})
 	d.Step(Dialed{Try: d.wait(), Conn: conn1})
 	return d
 }
@@ -158,10 +155,7 @@ func TestDeadlineWithNothingOutstanding(t *testing.T) {
 // starts no second dial, so one connection is open at a time.
 func TestSecondRedialDialsOnce(t *testing.T) {
 	d := serving(t)
-	d.Step(Spawn{Lane: r1, Server: "a", Port: 1})
-	d.Step(Staged{Lane: r1, OK: true})
-	d.Step(PublishDone{Lane: r1, Outcome: PublishedOK})
-	d.Step(ShimForked{Lane: r1, OK: true})
+	d.Step(ForkResult{Lane: r1, Server: "a", Port: 1, OK: true})
 	if out := d.Step(Redial{d.wait()}); len(out) != 0 {
 		t.Fatalf("redial while dialing: %v", out)
 	}
@@ -231,20 +225,12 @@ func TestAckKeepsStatusWhole(t *testing.T) {
 	}
 }
 
-// TestSpawnFailures: a failed stage answers the spawn and releases the
-// run; a failed fork is resolved by classify (review r3, finding 5).
-func TestSpawnFailures(t *testing.T) {
-	d := serving(t)
-	d.Step(Spawn{Lane: r1, Server: "a", Port: 1})
-	if out := d.Step(Staged{Lane: r1}); !slices.Equal(out, []Effect{SpawnFailed{r1, SpawnFailedStage}, Released{r1}}) || d.Run("r1") != nil {
-		t.Fatalf("stage failed: %v", out)
-	}
-	d.Step(Spawn{Lane: r1, Server: "a", Port: 1})
-	d.Step(Staged{Lane: r1, OK: true})
-	d.Step(PublishDone{Lane: r1, Outcome: PublishedOK})
-	d.Step(ShimForked{Lane: r1})
+// A failed fork is classified before the run is settled.
+func TestFailedFork(t *testing.T) {
+	var d Daemon
+	d.Step(ForkResult{Lane: r1, Server: "a", Port: 1})
 	out := d.Step(Probed{Try: d.wait(), Inputs: Inputs{Lock: LockFree, FilesOK: true}})
-	if !slices.Equal(out, []Effect{SpawnFailed{r1, SpawnNeverRan}, ReadLog{r1}}) {
+	if !slices.Equal(out, []Effect{SpawnFailed{r1}, ReadLog{r1}}) {
 		t.Fatalf("fork failed: %v", out)
 	}
 }
@@ -285,19 +271,6 @@ func TestEndCarriesUptime(t *testing.T) {
 	out := d.Step(LogRead{r1})
 	if !slices.Contains(out, Effect(RunEnded{r1, Evidence{End: ExitedRun, Known: true, UptimeMs: 61_000}})) {
 		t.Fatalf("the end: %v", out)
-	}
-}
-
-// Two portless servers run together: port 0 reserves nothing.
-func TestPortlessSpawnsShareNoPort(t *testing.T) {
-	d := serving(t, Found{ID: "r0", Server: "a", Port: 0, SpecOK: true})
-	out := d.Step(Spawn{Lane: r1, Server: "b", Port: 0})
-	if !slices.Contains(out, Effect(StageDir{Lane: r1, Server: "b", Port: 0})) {
-		t.Fatalf("a portless spawn beside a portless run: %v", out)
-	}
-	out = d.Step(Spawn{Lane: Lane{Run: "r2"}, Server: "c", Port: 0})
-	if !slices.Contains(out, Effect(StageDir{Lane: Lane{Run: "r2"}, Server: "c", Port: 0})) {
-		t.Fatalf("a second portless spawn: %v", out)
 	}
 }
 

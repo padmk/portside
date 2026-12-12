@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/padmk/portside/internal/procgroup"
 )
 
 func TestScopeTexts(t *testing.T) {
@@ -42,13 +44,15 @@ func fakeProc(procs string, stats map[int][2]string) procFS {
 	}
 	return procFS{
 		self: 1,
-		readFile: func(name string) ([]byte, error) {
-			if text, ok := files[name]; ok {
-				return []byte(text), nil
-			}
-			return nil, os.ErrNotExist
+		ProcFS: procgroup.ProcFS{
+			ReadFile: func(name string) ([]byte, error) {
+				if text, ok := files[name]; ok {
+					return []byte(text), nil
+				}
+				return nil, os.ErrNotExist
+			},
+			ReadDir: func(string, int) ([]string, error) { return names, nil },
 		},
-		readDir: func(string, int) ([]string, error) { return names, nil },
 	}
 }
 

@@ -37,10 +37,19 @@ func (h *Host) Fence() { h.fenced.Store(true) }
 // goroutine that sees false ran before the shutdown was accepted.
 func (h *Host) Fenced() bool { return h.fenced.Load() }
 
+// Answer is a waiter's answer with the snapshot the host published in the
+// step that gave it: the views and runs as they were when the loop
+// answered, so a reply built from it describes the record and run that
+// answered, not whatever holds the name later.
+type Answer struct {
+	loop.Outcome
+	Snap *Snapshot
+}
+
 // waiter registers a new waiter on the host goroutine.
-func (h *Host) Waiter() (loop.WaiterID, <-chan loop.Outcome) {
+func (h *Host) Waiter() (loop.WaiterID, <-chan Answer) {
 	h.nextWaiter++
-	ch := make(chan loop.Outcome, 1)
+	ch := make(chan Answer, 1)
 	h.waiters[h.nextWaiter] = ch
 	return h.nextWaiter, ch
 }
@@ -100,7 +109,7 @@ func Call[T any](h *Host, deadline time.Time, f func(*Host) T) (T, error) {
 // ask steps the loop with the event mk builds for a new waiter and waits
 // for the loop's answer until deadline.
 func (h *Host) Ask(deadline time.Time, mk func(loop.WaiterID) loop.Event) (loop.Outcome, error) {
-	ch, err := Call(h, deadline, func(h *Host) <-chan loop.Outcome {
+	ch, err := Call(h, deadline, func(h *Host) <-chan Answer {
 		id, ch := h.Waiter()
 		h.Step(mk(id))
 		return ch
@@ -111,12 +120,12 @@ func (h *Host) Ask(deadline time.Time, mk func(loop.WaiterID) loop.Event) (loop.
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
-	case o := <-ch:
-		return o, nil
+	case a := <-ch:
+		return a.Outcome, nil
 	case <-h.done:
 		select {
-		case o := <-ch: // the loop answers every waiter before it closes
-			return o, nil
+		case a := <-ch: // the loop answers every waiter before it closes
+			return a.Outcome, nil
 		default:
 			return loop.Outcome{}, ErrBusy
 		}

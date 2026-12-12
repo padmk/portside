@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/padmk/portside/internal/procgroup"
 	"github.com/padmk/portside/internal/shim"
 	"github.com/padmk/portside/internal/supervisor/runview"
 )
@@ -113,11 +114,11 @@ func plainObs(pgid int) runview.GroupObs {
 	case err != nil && !gone(err):
 		return runview.GroupObs{Census: -1}
 	}
-	n, err := shim.GroupMembers(pgid)
+	pids, err := procgroup.Members(pgid)
 	if err != nil {
-		n = -1
+		return runview.GroupObs{Census: -1}
 	}
-	return runview.GroupObs{Census: n}
+	return runview.GroupObs{Census: len(pids)}
 }
 
 // gone reports an error that says the process does not exist.

@@ -137,37 +137,49 @@ func (s *State) certify() {
 	}
 }
 
-// durable says the committed image and every save in flight agree that
-// sv is wanted (want) or not. After a failed write the file may hold
-// either image, so nothing is durable until a later write succeeds.
+// durable checks the intent against the committed image and every save
+// in flight. After a failed write the file may hold either image, so
+// nothing is durable until a later write succeeds.
 func (s *State) durable(sv *Server, want bool) bool {
-	if s.save.lastErr != "" {
-		return false
-	}
-	if wants(s.save.committed, sv) != want {
+	if s.save.lastErr != "" || !recordsIntent(s.save.committed, sv, want) {
 		return false
 	}
 	for _, x := range s.inflight() {
-		if wants(x.Image, sv) != want {
+		if !recordsIntent(x.Image, sv, want) {
 			return false
 		}
 	}
 	return true
 }
 
-// wants says img wants the record sv: a configured server by its id in
-// Wanted, a temporary copy by its own entry.
-func wants(img Image, sv *Server) bool {
-	if sv.Origin == "" {
-		return slices.Contains(img.Wanted, sv.ID)
+// A dismissed copy must be absent or marked for removal. A Stop that
+// settled a server as Stopped must also keep that status: askRefusal
+// uses it to refuse implicit starts even when the intent was already off.
+func recordsIntent(img Image, sv *Server, want bool) bool {
+	if sv.Origin != "" {
+		i := slices.IndexFunc(img.Copies, func(c ImageCopy) bool { return c.ID == sv.ID })
+		if i < 0 {
+			return !want
+		}
+		c := img.Copies[i]
+		if c.Dismissed || sv.dismiss {
+			return !want && c.Dismissed && !c.Wanted
+		}
+		if c.Wanted != want {
+			return false
+		}
+	} else if slices.Contains(img.Wanted, sv.ID) != want {
+		return false
 	}
-	return slices.ContainsFunc(img.Copies, func(c ImageCopy) bool { return c.ID == sv.ID && c.Wanted })
+	return want || !slices.ContainsFunc(img.Servers, func(e ImageServer) bool {
+		return e.ID == sv.ID && (e.RestartPending || sv.Status == Stopped && e.Status != Stopped)
+	})
 }
 
 // answer gives each Start its answer once its server's run holds a
 // proven session and the committed image wants it, each start until
 // ready the answer of the run it is bound to (answerReady), and each Stop once
-// its run is released and the committed image lacks its server, or once
+// its run is released and its Stop is durable, or once
 // the write that would drop it failed with nothing newer in flight.
 func (s *State) answer() {
 	if s.shut != nil && s.shut.Stage != draining {
@@ -177,7 +189,7 @@ func (s *State) answer() {
 		if r := s.runs[sv.Run]; r != nil && running(r) && r.Stop == nil &&
 			sv.Start == nil && sv.Wanted && s.durable(sv, true) {
 			for _, w := range sv.StartWaiters {
-				s.reply(w, Outcome{Kind: OK})
+				s.reply(w, Outcome{Kind: OK, Run: r.ID})
 			}
 			sv.StartWaiters = nil
 		}

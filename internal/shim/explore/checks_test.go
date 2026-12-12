@@ -21,7 +21,7 @@ func (w *world) checkState() {
 			continue
 		}
 		for _, b := range w.Dirs[i+1:] {
-			if b.Where == visible && !b.Settled && !slices.Contains(w.Undone, b.ID) && (a.Server == b.Server || a.Port == b.Port) {
+			if b.Where == visible && !b.Settled && !slices.Contains(w.Undone, b.ID) && (a.Server == b.Server || a.Port != 0 && a.Port == b.Port) {
 				w.fail("I1: %s and %s both name %s or port %d", a.ID, b.ID, a.Server, a.Port)
 			}
 		}
@@ -63,8 +63,8 @@ func (w *world) mayHold(pid int, d dir) bool {
 	if dm == nil {
 		return false
 	}
-	r := dm.Core.Run(d.ID)
-	return r != nil && (r.Kind == rv.Reserved || r.Kind == rv.Cancelled || r.Kind == rv.Published)
+	r := dm.Life.run(d.ID)
+	return r != nil && r.Launch != noLaunch
 }
 
 // progress is P1 to P4, and the run view's side of the contract, checked
@@ -200,19 +200,12 @@ func (w *world) quiet(t *topo) bool {
 	return true
 }
 
-// checkLane is I18: a run's lane is a function of its own run, so the
-// order of lanes cannot matter. For every event of a run's lane but
-// Spawn, a daemon holding only that run (with the same flags) gives the
-// same run and the same lane effects and reports. Every other run is
-// unchanged, also by Spawn, whose reservation alone reads other runs; the
-// daemon itself changes only by the end of a stop-all, whose effects are
-// its verdict, for the CLI, and the exit. An event of a run the daemon no
-// longer holds changes nothing. The inventory gives each run what it
-// gives the run found alone, with admission as the whole inventory left
-// it.
+// checkLane is I18: every event in a run's lane, including the first
+// fork result, gives the same run and effects as it would in isolation
+// and leaves the other runs alone. The inventory is checked separately.
 func (w *world) checkLane(before, after rv.Daemon, ev rv.Event, out []rv.Effect) {
 	if inv, ok := ev.(rv.Inventoried); ok {
-		w.checkInventory(before, after, inv, out)
+		w.checkInventory(after, inv, out)
 		return
 	}
 	id := rv.RunOf(ev)
@@ -220,7 +213,7 @@ func (w *world) checkLane(before, after rv.Daemon, ev rv.Event, out []rv.Effect)
 		return
 	}
 	r := before.Run(id)
-	_, spawn := ev.(rv.Spawn)
+	_, spawn := ev.(rv.ForkResult)
 	if r == nil && !spawn {
 		if !sameDaemon(before, after) || len(out) != 0 {
 			w.fail("I18: %T of %s, which the daemon no longer holds, changes it or returns %v", ev, id, out)
@@ -228,14 +221,15 @@ func (w *world) checkLane(before, after rv.Daemon, ev rv.Event, out []rv.Effect)
 		return
 	}
 	a, aok := find(after, id)
+	var solo rv.Daemon
 	if !spawn {
-		solo := rv.Daemon{Mode: before.Mode, Runs: []rv.Run{*r}}
-		soloOut := solo.Step(ev)
-		b, bok := find(solo, id)
-		if a != b || aok != bok || !slices.Equal(laneEffects(out), laneEffects(soloOut)) {
-			w.fail("I18: %T of %s depends on another run:\n  %+v %v\n  %+v %v", ev, id, a, laneEffects(out), b, laneEffects(soloOut))
-			return
-		}
+		solo.Runs = []rv.Run{*r}
+	}
+	soloOut := solo.Step(ev)
+	b, bok := find(solo, id)
+	if a != b || aok != bok || !slices.Equal(laneEffects(out), laneEffects(soloOut)) {
+		w.fail("I18: %T of %s depends on another run:\n  %+v %v\n  %+v %v", ev, id, a, laneEffects(out), b, laneEffects(soloOut))
+		return
 	}
 	n := 0
 	for _, o := range before.Runs {
@@ -248,7 +242,7 @@ func (w *world) checkLane(before, after rv.Daemon, ev rv.Event, out []rv.Effect)
 		}
 		n++
 	}
-	if len(after.Runs) != n+btoi(aok) || after.Mode != before.Mode {
+	if len(after.Runs) != n+btoi(aok) {
 		w.fail("I18: %T of %s changes the daemon", ev, id)
 		return
 	}
@@ -259,9 +253,9 @@ func (w *world) checkLane(before, after rv.Daemon, ev rv.Event, out []rv.Effect)
 
 // checkInventory is I18 at the inventory, which has no lane: each run it
 // finds gets the run and the effects it would get found alone.
-func (w *world) checkInventory(before, after rv.Daemon, e rv.Inventoried, out []rv.Effect) {
+func (w *world) checkInventory(after rv.Daemon, e rv.Inventoried, out []rv.Effect) {
 	for _, f := range e.Found {
-		solo := rv.Daemon{Mode: before.Mode}
+		var solo rv.Daemon
 		soloOut := solo.Step(rv.Inventoried{Found: []rv.Found{f}})
 		a, _ := find(after, f.ID)
 		b, _ := find(solo, f.ID)
@@ -274,7 +268,7 @@ func (w *world) checkInventory(before, after rv.Daemon, e rv.Inventoried, out []
 
 // sameDaemon is whether two daemons are equal in every field.
 func sameDaemon(a, b rv.Daemon) bool {
-	return a.Mode == b.Mode && slices.Equal(a.Runs, b.Runs)
+	return slices.Equal(a.Runs, b.Runs)
 }
 
 // effectsOf is the effects of run id's lane.
@@ -364,7 +358,7 @@ func (w *world) checkStale(before, after rv.Daemon, ev rv.Event) {
 		if d, ok := p.(rv.Dialed); ok && d.Conn != 0 {
 			want = []rv.Effect{rv.CloseConn{Lane: l, Conn: d.Conn}}
 		}
-		if x, _ := find(c, id); x != *r || c.Mode != after.Mode || !slices.Equal(got, want) {
+		if !sameDaemon(c, after) || !slices.Equal(got, want) {
 			w.fail("I22: a stale %T%+v changes %s or returns %v", p, p, id, got)
 			return
 		}

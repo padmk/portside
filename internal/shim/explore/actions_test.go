@@ -38,7 +38,7 @@ const (
 	aServiceStart
 	// Requests, and the core's messages the adversary sends.
 	aSpawn
-	aCancel
+	aLaunchStep
 	aSignal
 	aDetach
 	aStopAll
@@ -77,7 +77,7 @@ var actNames = map[actKind]string{
 	aApply: "core applies the exit", aEscalate: "core escalates", aFinalSave: "core's final save and exit",
 	aDaemonTimer: "timer", aStopTimeout: "stop-all deadline", aShimRecount: "shim recount",
 	aServiceStart: "service starts daemon",
-	aSpawn:        "core spawns", aCancel: "core cancels", aSignal: "core signals", aDetach: "daemon stop", aStopAll: "daemon stop --all",
+	aSpawn:        "core spawns", aLaunchStep: "spawn worker", aSignal: "core signals", aDetach: "daemon stop", aStopAll: "daemon stop --all",
 	aExplicitStart: "explicit daemon start", aReload: "reload", aSecondStart: "second daemon start",
 	aLeaderExit: "leader exits 1", aFork: "fork", aForkHandler: "fork a member that handles signals",
 	aHandle: "leader handles SIGHUP, SIGINT and SIGTERM", aLeave: "member leaves group", aMemberDie: "member dies",
@@ -167,7 +167,7 @@ func (w *world) spend(c cost) {
 // so other lanes run between the effect and its result.
 func split(e rv.Effect) bool {
 	switch e.(type) {
-	case rv.Publish, rv.Launch, rv.CreateReady, rv.CreateSettled:
+	case rv.CreateReady, rv.CreateSettled:
 		return true
 	}
 	return false
@@ -235,9 +235,9 @@ func (w *world) enumerate(t *topo) []action {
 			lanes = append(lanes, lane)
 			add(action{Kind: aDaemonEffect, Pid: d.Pid, Lane: lane})
 			switch e.(type) {
-			case rv.StageDir, rv.Launch, rv.CreateReady, rv.Remove:
+			case rv.CreateReady, rv.Remove:
 				add(action{Kind: aDaemonEffect, Pid: d.Pid, Lane: lane, Fail: true, Cost: costFault})
-			case rv.Publish, rv.CreateSettled:
+			case rv.CreateSettled:
 				add(action{Kind: aDaemonEffect, Pid: d.Pid, Lane: lane, Fail: true, Cost: costFault})
 				add(action{Kind: aDaemonEffect, Pid: d.Pid, Lane: lane, Sync: true, Cost: costFault})
 			}
@@ -282,7 +282,7 @@ func (w *world) enumerate(t *topo) []action {
 		for _, ev := range d.Core.Timers() {
 			add(action{Kind: aDaemonTimer, Pid: d.Pid, Timer: ev, Cost: timerCost})
 		}
-		if d.Boot == bootUp && d.Core.Mode == rv.StopAll {
+		if d.Boot == bootUp && d.Mode == markerAll {
 			add(action{Kind: aStopTimeout, Pid: d.Pid, Cost: timerCost})
 		}
 	}
@@ -297,9 +297,6 @@ func (w *world) enumerate(t *topo) []action {
 	}
 	for _, d := range w.Daemons {
 		for _, r := range d.Life.Runs {
-			if r.Spawning {
-				add(action{Kind: aCancel, Pid: d.Pid, Arg: r.ID, Cost: costReq})
-			}
 			if r.Held && r.Asked == 0 {
 				// The fake kernel treats SIGTERM as SIGINT.
 				for _, sig := range []core.Sig{core.SigInt, core.SigKill} {
@@ -458,16 +455,27 @@ func (w *world) readyMatch(d *daemonActor, r rv.Run) bool {
 // signal at a time, and end a detach with its final save. They are free:
 // the core may do them at any time.
 func (w *world) fairCore(d *daemonActor, add func(action)) {
-	c := &d.Core
 	for _, r := range d.Life.Runs {
+		if r.Launch != noLaunch {
+			a := action{Kind: aLaunchStep, Pid: d.Pid, Arg: r.ID}
+			add(a)
+			if r.Launch == doStage || r.Launch == doPublish || r.Launch == doFork {
+				a.Fail, a.Cost = true, costFault
+				add(a)
+				if r.Launch == doPublish {
+					a.Fail, a.Sync = false, true
+					add(a)
+				}
+			}
+		}
 		if r.Ended {
 			add(action{Kind: aApply, Pid: d.Pid, Arg: r.ID})
 		}
-		if c.Mode == rv.StopAll && r.Held && r.Asked == 0 && r.Kind < core.SigKill {
+		if d.Mode == markerAll && r.Held && r.Asked == 0 && r.Kind < core.SigKill {
 			add(action{Kind: aEscalate, Pid: d.Pid, Arg: r.ID, Sig: r.Kind + 1})
 		}
 	}
-	if c.Mode == rv.Detaching {
+	if d.Mode == markerDetach {
 		add(action{Kind: aFinalSave, Pid: d.Pid})
 	}
 }
@@ -532,13 +540,17 @@ func (w *world) apply(a action, t *topo) {
 		} else {
 			w.AskDetach = false
 		}
-		w.Closed = addInt(w.Closed, d.Pid)
-		w.stepDaemon(d.Pid, rv.CloseAdmission{All: all})
+		if d.Mode == markerNone {
+			d.Mode = markerDetach
+			if all {
+				d.Mode = markerAll
+			}
+		}
+		w.finish(d.Pid, false)
 	case aSpawn:
 		w.spawnRun(a.Pid, a.Arg)
-	case aCancel:
-		w.Cancelled = addStr(w.Cancelled, a.Arg)
-		w.stepDaemon(a.Pid, rv.Cancel{Lane: rv.Lane{Run: a.Arg}})
+	case aLaunchStep:
+		w.launch(a.Pid, a.Arg, a, t)
 	case aSignal, aEscalate:
 		r := w.daemon(a.Pid).Life.run(a.Arg)
 		r.Asked, r.Kind = a.Sig, max(r.Kind, a.Sig)
@@ -644,31 +656,94 @@ func (w *world) apply(a action, t *topo) {
 // server that no run names.
 func (w *world) restore(pid int, t *topo) {
 	d := w.daemon(pid)
-	if d == nil || !d.Core.Admitting() {
+	if d == nil || d.Mode != markerNone {
 		return
 	}
 	for _, s := range w.Config {
-		if slices.Contains(t.Wanted, s.Name) && !slices.ContainsFunc(w.daemon(pid).Life.Runs, func(r coreRun) bool { return r.Server == s.Name || r.Port == s.Port }) {
+		if slices.Contains(t.Wanted, s.Name) {
 			w.spawnRun(pid, s.Name)
 		}
 	}
 }
 
-// spawnRun is a core's Spawn of server.
+// The fake core admits only disjoint reservations. The lifecycle loop's
+// checker tests this rule and the cuts made by Stop, reload and shutdown.
 func (w *world) spawnRun(pid int, name string) {
 	d := w.daemon(pid)
 	s := w.server(name)
-	w.NextRun++
-	id := "r" + strconv.Itoa(w.NextRun)
-	d.Life.Runs = append(d.Life.Runs, coreRun{ID: id, Server: name, Port: s.Port, Spawning: true})
-	w.stepDaemon(pid, rv.Spawn{Lane: rv.Lane{Run: id}, Server: name, Port: s.Port})
-	if d := w.daemon(pid); d != nil && d.Core.Run(id) != nil { // accepted: the reservation holds until Released
-		for _, o := range d.Life.Runs {
-			if o.ID != id && (o.Server == name || o.Port == s.Port) {
-				w.fail("I8: daemon %d reserves %s while %s holds %s or port %d", pid, id, o.ID, name, s.Port)
-			}
+	for _, r := range d.Life.Runs {
+		if r.Server == name || s.Port != 0 && r.Port == s.Port {
+			return
 		}
 	}
+	w.NextRun++
+	id := "r" + strconv.Itoa(w.NextRun)
+	d.Life.Runs = append(d.Life.Runs, coreRun{ID: id, Server: name, Port: s.Port, Spawning: true, Launch: doStage})
+}
+
+// launch models the worker up to the handoff to the run view. Each
+// action is a separate crash point, including after a rename or fork
+// but before the daemon takes its result.
+func (w *world) launch(pid int, id string, a action, t *topo) {
+	d := w.daemon(pid)
+	r := d.Life.run(id)
+	dd := w.dir(id)
+	switch r.Launch {
+	case doStage:
+		if !a.Fail && d.Mode == markerNone {
+			w.Dirs = append(w.Dirs, dir{ID: id, Where: staging, Server: r.Server, Port: r.Port, Boot: w.Boot, Scope: t.Scope, Lock: []int{pid}})
+			slices.SortFunc(w.Dirs, func(a, b dir) int { return strings.Compare(a.ID, b.ID) })
+			r.Launch = doPublish
+			return
+		}
+	case doPublish:
+		if !a.Fail {
+			for _, o := range w.Dirs {
+				if o.Where == visible && !o.Settled && (o.Server == dd.Server || dd.Port != 0 && o.Port == dd.Port) {
+					w.fail("I8: %s published while %s still names %s or port %d", id, o.ID, dd.Server, dd.Port)
+				}
+			}
+			dd.Where, dd.Unsynced = visible, a.Sync
+			r.Launch = answerPublish
+			return
+		}
+	case answerPublish:
+		if d.Mode == markerNone {
+			r.Launch = doFork
+			return
+		}
+	case doFork:
+		if dd.Where != visible {
+			w.fail("I21: shim of %s started from a staging directory", id)
+		}
+		if a.Fail {
+			r.Launch = answerFailedFork
+			return
+		}
+		p := w.spawn(proc{Kind: pShim, Run: id, Scope: dd.Scope})
+		if slices.Contains(dd.Lock, pid) {
+			dd.Lock = append(dd.Lock, p.Pid)
+		} else {
+			w.fail("I5: %s forked without the spawn worker holding its lock", id)
+		}
+		w.Shims = append(w.Shims, shimActor{Pid: p.Pid, Run: id})
+		w.stepShim(p.Pid, core.Boot{ID: id})
+		r.Launch = answerFork
+		return
+	case answerFork, answerFailedFork:
+		dd.Lock = slices.DeleteFunc(dd.Lock, func(h int) bool { return h == pid })
+		ok := r.Launch == answerFork
+		r.Launch = noLaunch
+		w.stepDaemon(pid, rv.ForkResult{Lane: rv.Lane{Run: id}, Server: r.Server, Port: r.Port, OK: ok})
+		return
+	case noLaunch:
+		w.fail("unexpected launch action for %s", id)
+		return
+	}
+	// A cut after staging or publication leaves no process to settle.
+	w.Dirs = slices.DeleteFunc(w.Dirs, func(x dir) bool { return x.ID == id })
+	d.Life.Runs = slices.DeleteFunc(d.Life.Runs, func(x coreRun) bool { return x.ID == id })
+	w.finish(pid, false)
 }
 
 func (w *world) shim(pid int) *shimActor {
@@ -727,7 +802,8 @@ func (w *world) boot(d *daemonActor, t *topo) {
 		}
 		w.stepDaemon(pid, rv.Inventoried{Found: found})
 		if slices.Contains(w.AllPids, pid) {
-			w.stepDaemon(pid, rv.CloseAdmission{All: true})
+			d.Mode = markerAll
+			w.finish(pid, false)
 		}
 		w.restore(pid, t)
 		return
@@ -743,10 +819,13 @@ func (w *world) boot(d *daemonActor, t *topo) {
 // reason.
 func (w *world) finish(pid int, timeout bool) {
 	d := w.daemon(pid)
-	if d == nil || d.Boot != bootUp || d.Core.Mode != rv.StopAll {
+	if d == nil || d.Boot != bootUp || d.Mode != markerAll {
 		return
 	}
-	ended := true
+	ended := !slices.ContainsFunc(d.Life.Runs, func(r coreRun) bool { return r.Launch != noLaunch })
+	if !timeout && !ended {
+		return
+	}
 	for _, r := range d.Core.Runs {
 		_, idle := r.Session.(rv.Idle)
 		if !timeout && (d.Printer || r.Kind != rv.Watched || !idle) {
@@ -1221,7 +1300,7 @@ func (w *world) daemonRead(pid int, run string) {
 }
 
 // perfDaemon carries out the head effect of one lane of a daemon. The
-// result of a write or a fork reaches the daemon as a step of its own.
+// result of a write reaches the daemon as a step of its own.
 func (w *world) perfDaemon(pid int, lane string, a action, t *topo) {
 	d := w.daemon(pid)
 	if d.Boot < bootUp {
@@ -1244,18 +1323,12 @@ func (w *world) perfDaemon(pid int, lane string, a action, t *topo) {
 	w.fuse(pid, lane, t)
 }
 
-// deliver hands a daemon the result of an effect it carried out; the
-// result of a fork closes the daemon's copy of the lock.
+// deliver hands a daemon the result of an effect it carried out.
 func (w *world) deliver(pid int, lane string, t *topo) {
 	d := w.daemon(pid)
 	i := slices.IndexFunc(d.Pending, func(p pending) bool { return p.Lane == lane })
 	ev := d.Pending[i].Ev
 	d.Pending = slices.Delete(d.Pending, i, i+1)
-	if _, ok := ev.(rv.ShimForked); ok {
-		if dd := w.dir(lane); dd != nil {
-			dd.Lock = slices.DeleteFunc(dd.Lock, func(h int) bool { return h == pid })
-		}
-	}
 	w.stepDaemon(pid, ev)
 	w.fuse(pid, lane, t)
 }
@@ -1283,32 +1356,6 @@ func invisibleDaemon(e rv.Effect) bool {
 func (w *world) effect(d *daemonActor, e rv.Effect, a action, t *topo) rv.Event {
 	pid := d.Pid
 	switch e := e.(type) {
-	case rv.StageDir:
-		if a.Fail { // the worker removes what it made
-			return rv.Staged{Lane: e.Lane}
-		}
-		w.Dirs = append(w.Dirs, dir{ID: e.Run, Where: staging, Server: e.Server, Port: e.Port, Boot: w.Boot, Scope: t.Scope, Lock: []int{pid}})
-		slices.SortFunc(w.Dirs, func(a, b dir) int { return strings.Compare(a.ID, b.ID) })
-		return rv.Staged{Lane: e.Lane, OK: true}
-	case rv.Publish:
-		return w.publish(d, e.Run, a)
-	case rv.Launch:
-		dd := w.dir(e.Run)
-		if dd.Where != visible {
-			w.fail("I21: shim of %s started from a staging directory", e.Run)
-		}
-		if a.Fail { // the fork failed; the result closes the worker's lock
-			return rv.ShimForked{Lane: e.Lane}
-		}
-		p := w.spawn(proc{Kind: pShim, Run: e.Run, Scope: dd.Scope})
-		if slices.Contains(dd.Lock, pid) { // the shim inherits the description
-			dd.Lock = append(dd.Lock, p.Pid)
-		} else {
-			w.fail("I5: %s forked without the spawn worker holding its lock", e.Run)
-		}
-		w.Shims = append(w.Shims, shimActor{Pid: p.Pid, Run: e.Run})
-		w.stepShim(p.Pid, core.Boot{ID: e.Run})
-		return rv.ShimForked{Lane: e.Lane, OK: true}
 	case rv.ProbeRun:
 		return rv.Probed{Try: e.Try, Inputs: w.inputs(e.Run)}
 	case rv.Dial:
@@ -1382,33 +1429,6 @@ func (w *world) effect(d *daemonActor, e rv.Effect, a action, t *topo) rv.Event 
 		}
 	}
 	return nil
-}
-
-// publish is step d2, under the admission lock.
-func (w *world) publish(d *daemonActor, run string, a action) rv.Event {
-	dd := w.dir(run)
-	l := rv.Lane{Run: run}
-	if !d.Core.MayPublish(run) {
-		w.Dirs = slices.DeleteFunc(w.Dirs, func(x dir) bool { return x.ID == run })
-		return rv.PublishDone{Lane: l, Outcome: rv.PublishCancelled}
-	}
-	if a.Fail {
-		w.Dirs = slices.DeleteFunc(w.Dirs, func(x dir) bool { return x.ID == run })
-		return rv.PublishDone{Lane: l, Outcome: rv.PublishFailed}
-	}
-	if slices.Contains(w.Cancelled, run) {
-		w.fail("Cancel: %s published after its core cancelled it", run)
-	}
-	if slices.Contains(w.Closed, d.Pid) || d.Printer {
-		w.fail("I20: %s published by daemon %d after admission closed", run, d.Pid)
-	}
-	for _, o := range w.Dirs {
-		if o.Where == visible && !o.Settled && (o.Server == dd.Server || o.Port == dd.Port) {
-			w.fail("I8: %s published while %s still names %s or port %d", run, o.ID, dd.Server, dd.Port)
-		}
-	}
-	dd.Where, dd.Unsynced = visible, a.Sync
-	return rv.PublishDone{Lane: l, Outcome: rv.PublishedOK}
 }
 
 // inputs is what classify reads for run: the lock first, then the files,

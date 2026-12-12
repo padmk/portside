@@ -87,6 +87,14 @@ func (h *Host) carry(e loop.Effect) {
 			}
 			return loop.RunResult{ID: x.ID}
 		})
+	case loop.Publish:
+		st := h.staged[x.Run]
+		h.async(func() loop.Event {
+			return loop.Published{ID: x.ID, Run: x.Run, OK: st != nil && st.Publish() == nil}
+		})
+	case loop.Fork:
+		h.launch(x, h.staged[x.Run])
+		delete(h.staged, x.Run)
 	case loop.Stage:
 		h.stage(x)
 	case loop.RunEffect:
@@ -111,18 +119,6 @@ func (h *Host) runEffect(id loop.EffectID, e runview.Effect) {
 	run := runview.RunOf(e)
 	dir := RunDir(h.cfg.Shims, run)
 	switch x := e.(type) {
-	case runview.Publish:
-		st := h.staged[run]
-		h.async(func() loop.Event {
-			out := runview.PublishedOK
-			if st == nil || st.Publish() != nil {
-				out = runview.PublishFailed
-			}
-			return result(runview.PublishDone{Lane: x.Lane, Outcome: out})
-		})
-	case runview.Launch:
-		h.launch(id, x, h.staged[run])
-		delete(h.staged, run)
 	case runview.ProbeRun:
 		h.async(func() loop.Event {
 			in, _ := shimclient.Probe(dir, h.cfg.Boot)
@@ -246,7 +242,7 @@ func (h *Host) stage(x loop.Stage) {
 				go st.Discard()
 			}
 		}
-		res := loop.RunResult{ID: x.ID, Ev: runview.Staged{Lane: runview.Lane{Run: x.Run}, OK: fail == nil}, Fail: fail}
+		res := loop.Staged{ID: x.ID, Run: x.Run, Fail: fail}
 		posted := h.Post(func() { h.answer(x.ID, res, keep, drop) })
 		if !posted {
 			drop()
@@ -256,18 +252,18 @@ func (h *Host) stage(x loop.Stage) {
 
 // launch is d3. The fork's result comes first; the shim's end, waited for
 // so it does not stay a zombie, after it as a frame.
-func (h *Host) launch(id loop.EffectID, x runview.Launch, st *shimclient.Staged) {
+func (h *Host) launch(x loop.Fork, st *shimclient.Staged) {
 	go func() {
 		var proc *os.Process
 		if st != nil {
 			proc, _ = h.cfg.Launcher.Start(h.cfg.Exe, st) // a failed fork is written to shim.log
 		}
-		h.Post(func() { h.Step(loop.RunResult{ID: id, Ev: runview.ShimForked{Lane: x.Lane, OK: proc != nil}}) })
+		h.Post(func() { h.Step(loop.Forked{ID: x.ID, Run: x.Run, OK: proc != nil}) })
 		if proc == nil {
 			return
 		}
 		_, _ = proc.Wait() // a hint only: classify reads the facts
-		h.Post(func() { h.Step(loop.Frame{Ev: runview.ChildExited(x)}) })
+		h.Post(func() { h.Step(loop.Frame{Ev: runview.ChildExited{Lane: runview.Lane{Run: x.Run}}}) })
 	}()
 }
 

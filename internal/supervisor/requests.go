@@ -70,6 +70,11 @@ var ErrNotFound = errors.New("not found")
 // or a Stop a Start superseded. The error's text says which.
 var ErrOverridden = errors.New("overridden")
 
+// ErrReplacedSince is the reply to a start or restart whose server's name
+// resolves to another record by the time the reply is built (ReplyView):
+// the reply does not describe the successor.
+var ErrReplacedSince error = kindError{msg: "the server was replaced after its start was answered", kind: ErrOverridden}
+
 // ErrRunChanged is StopRun's answer when the run it was given is no longer
 // the server's: nothing was stopped.
 var ErrRunChanged = errors.New(loop.ErrRunChanged)
@@ -86,8 +91,8 @@ func (e kindError) Is(target error) bool { return target == e.kind }
 
 // submit steps the loop with the event mk builds for a new waiter and
 // returns the channel of its answer, which may already hold it.
-func (s *Supervisor) submit(mk func(*host.Host, loop.WaiterID) loop.Event) (<-chan loop.Outcome, error) {
-	return host.Call(s.h, time.Now().Add(requestWait), func(h *host.Host) <-chan loop.Outcome {
+func (s *Supervisor) submit(mk func(*host.Host, loop.WaiterID) loop.Event) (<-chan host.Answer, error) {
+	return host.Call(s.h, time.Now().Add(requestWait), func(h *host.Host) <-chan host.Answer {
 		id, ch := h.Waiter()
 		h.Step(mk(h, id))
 		return ch
@@ -119,25 +124,12 @@ func (s *Supervisor) decidedRecord(name string) loop.RecordID {
 }
 
 // await waits for an answer on ch until deadline.
-func await(ch <-chan loop.Outcome, deadline time.Time) (loop.Outcome, error) {
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	select {
-	case o := <-ch:
-		return o, nil
-	case <-timer.C:
+func await(ch <-chan host.Answer, deadline time.Time) (loop.Outcome, error) {
+	a, ok := awaitUntil(ch, deadline, nil)
+	if !ok {
 		return loop.Outcome{}, host.ErrNoAnswer
 	}
-}
-
-// answered returns the answer already in ch, if any.
-func answered(ch <-chan loop.Outcome) (loop.Outcome, bool) {
-	select {
-	case o := <-ch:
-		return o, true
-	default:
-		return loop.Outcome{}, false
-	}
+	return a.Outcome, nil
 }
 
 // inform posts ev, a finding nobody waits for, to the host.
@@ -146,16 +138,12 @@ func (s *Supervisor) inform(ev loop.Event) {
 }
 
 // outcomeErr is the error a caller gets for o: nil only for a start that
-// ran and a stop that ended its run. A start that failed because a
-// prerequisite did carries that server's last lines of output.
+// ran or was accepted and a stop that ended its run. A start's failure
+// gets its output from startErr or readyErr.
 func (s *Supervisor) outcomeErr(o loop.Outcome) error {
 	switch o.Kind {
-	case loop.OK:
+	case loop.OK, loop.Accepted:
 		return nil
-	case loop.Failed:
-		if o.Dependency != "" {
-			return errors.New(s.withTail(o.Dependency, o.Err))
-		}
 	case loop.PortBusy:
 		return kindError{msg: ErrPortBusy.Error() + ": " + o.Err, kind: ErrPortBusy}
 	case loop.RunChanged:
@@ -170,178 +158,207 @@ func (s *Supervisor) outcomeErr(o loop.Outcome) error {
 		return kindError{msg: o.Err, kind: ErrOverridden}
 	case loop.Superseded:
 		return kindError{msg: "started again before the stop ended", kind: ErrOverridden}
-	case loop.Refused, loop.NotStopped, loop.Replaced:
+	case loop.Refused, loop.Failed, loop.NotStopped, loop.Replaced:
 	}
 	return errors.New(o.Err)
 }
 
-// startsEarly says a start of v answers once it was asked for: it waits
-// for the servers it depends on, which may take minutes.
-func (s *Supervisor) startsEarly(name string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r := s.recs[name]
-	return r != nil && len(r.cfg.DependsOn) > 0
-}
-
 // Start launches a server and, first, every server it depends on. It
-// returns once the launch has been settled: the process started, or the
-// start failed, which includes a run that ended before this daemon saw it
-// running, or the start was withdrawn by a Stop or removed by a reload
-// (an error saying so). It returns nil at once when the server depends
-// on others (the start waits for them), or when it already runs; a Start of a server that is starting
-// joins that start. A server in another transition (stopping, restarting,
-// renaming), or a daemon shutting down, answers ErrBusy. With
+// returns once the loop answered the start: the run it spawned holds a
+// proven session, or the start failed, which includes a run that ended
+// before this daemon saw it running, or the start was withdrawn by a Stop
+// or removed by a reload (an error saying so). A start of a server that
+// depends on others returns nil once it was admitted (loop.Accepted): it
+// waits for them, which may take minutes. A Start of a server that
+// already runs returns nil at once, and one of a server that is starting
+// joins that start. A server in another transition (stopping,
+// restarting, renaming), or a daemon shutting down, answers ErrBusy. With
 // opt.UntilReady it returns once the run it admitted (the one already
 // running, or the one it starts) is ready, or why it is not.
 func (s *Supervisor) Start(name string, opt StartOptions) error {
-	return s.StartTogether([]string{name}, opt)[0]
+	return s.StartTogether([]string{name}, opt)[0].Err
 }
 
-// StartTogether admits every target in one step and returns the result of
-// each start in the order requested; with opt.UntilReady each waits for
-// its own admitted run, all within one deadline.
-func (s *Supervisor) StartTogether(names []string, opt StartOptions) []error {
-	errs := make([]error, len(names))
-	if len(names) == 0 {
-		return errs
-	}
-	deadline := opt.deadline(time.Now(), requestWait)
-	s.mu.Lock()
-	for _, name := range names {
-		if r := s.recs[name]; r != nil {
-			r.starts++
-		}
-	}
-	s.mu.Unlock()
-	decided := s.decidedRecords(names)
-	ws, err := s.admit(names, decided, opt, deadline, func(t []loop.Target) loop.Event { return loop.StartTogether{Targets: t} })
-	if err != nil {
-		for i := range errs {
-			errs[i] = err
-		}
-		return errs
-	}
-	if opt.UntilReady {
-		s.collectReady(names, ws, errs, opt, deadline)
-	} else {
-		s.collectStartResults(names, ws, errs, deadline)
-	}
-	return errs
+// Result is the answer to one target of a start or restart. Err is nil
+// for success, as Start returns it; the rest binds the answer to the
+// record it was decided for and to the views of the step that gave it
+// (for a target no step answered in time, the views when the wait
+// ended), which ReplyView shows.
+type Result struct {
+	Err    error
+	name   string
+	record loop.RecordID
+	snap   *host.Snapshot
+}
+
+// StartTogether admits every target in one step, at one request time, and
+// returns the result of each start in the order requested, as Start
+// returns it; with opt.UntilReady each waits for its own admitted run,
+// all within one deadline. A name given twice is started once.
+func (s *Supervisor) StartTogether(names []string, opt StartOptions) []Result {
+	return s.together(names, opt, opt.deadline(time.Now(), requestWait), func(t []loop.Target) loop.Event { return loop.StartTogether{Targets: t} })
 }
 
 // admitted is the waiter of one target the host admitted, with the
 // channel of its answer.
 type admitted struct {
 	id loop.WaiterID
-	ch <-chan loop.Outcome
+	ch <-chan host.Answer
 }
 
-// collectReady waits for the answer of each start until ready until
-// deadline, or until opt.Done closes. A waiter left without an answer is
-// abandoned (loop.Abandon): its start goes on, and its error says how far
-// the server got, even when its answer arrives in that moment (known limit
-// L29).
-func (s *Supervisor) collectReady(names []string, ws []admitted, errs []error, opt StartOptions, deadline time.Time) {
-	for i, w := range ws {
-		o, ok := awaitUntil(w.ch, deadline, opt.Done)
-		if !ok {
-			s.h.Abandon(w.id)
-			errs[i] = s.notReadyYet(names[i], opt.Timeout)
-			continue
+// together admits the targets of one Start or Restart, a name given twice
+// once, in the one event ev builds, and collects each answer until
+// deadline.
+func (s *Supervisor) together(names []string, opt StartOptions, deadline time.Time, ev func([]loop.Target) loop.Event) []Result {
+	idx := map[string]int{}
+	var unique []string
+	for _, n := range names {
+		if _, ok := idx[n]; !ok {
+			idx[n] = len(unique)
+			unique = append(unique, n)
 		}
-		errs[i] = s.readyErr(names[i], o)
+	}
+	out := make([]Result, len(names))
+	if len(unique) == 0 {
+		return out
+	}
+	s.mu.Lock()
+	for _, n := range unique {
+		if r := s.recs[n]; r != nil {
+			r.starts++
+		}
+	}
+	s.mu.Unlock()
+	decided := s.decidedRecords(unique)
+	res := make([]Result, len(unique))
+	for i, n := range unique {
+		res[i] = Result{name: n, record: decided[i]}
+	}
+	ws, err := s.admit(unique, decided, opt, deadline, ev)
+	if err != nil {
+		for i := range res {
+			res[i].Err = err
+		}
+	} else {
+		s.collect(res, ws, opt, deadline)
+	}
+	for i, n := range names {
+		out[i] = res[idx[n]]
+	}
+	return out
+}
+
+// collect waits for the answer of each target until deadline, or until
+// opt.Done closes. When each target answers is the loop's decision; a
+// start of a server that depends on others answers in the step that
+// admitted it (loop.Accepted). A waiter left without an answer is
+// abandoned (loop.Abandon): its start goes on, and a start until ready
+// says how far the server got, even when its answer arrives in that
+// moment (known limit L29).
+func (s *Supervisor) collect(res []Result, ws []admitted, opt StartOptions, deadline time.Time) {
+	for i, w := range ws {
+		a, ok := awaitUntil(w.ch, deadline, opt.Done)
+		switch {
+		case !ok:
+			s.h.Abandon(w.id)
+			// No step answered: the record shows how far it got by now.
+			s.mu.Lock()
+			res[i].snap = s.snap
+			s.mu.Unlock()
+			res[i].Err = host.ErrNoAnswer
+			if opt.UntilReady {
+				res[i].Err = s.notReadyYet(res[i].name, res[i].record, opt.Timeout)
+			}
+		case opt.UntilReady:
+			res[i].snap, res[i].Err = a.Snap, s.readyErr(res[i].name, a)
+		default:
+			res[i].snap, res[i].Err = a.Snap, s.startErr(res[i].name, a)
+		}
 	}
 }
 
 // awaitUntil waits for an answer on ch until deadline or until done
 // closes, whichever comes first; false when none came.
-func awaitUntil(ch <-chan loop.Outcome, deadline time.Time, done <-chan struct{}) (loop.Outcome, bool) {
+func awaitUntil(ch <-chan host.Answer, deadline time.Time, done <-chan struct{}) (host.Answer, bool) {
+	// A previous target may have consumed the batch deadline while
+	// this answer was already waiting in its buffered channel.
+	select {
+	case a := <-ch:
+		return a, true
+	default:
+	}
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
-	case o := <-ch:
-		return o, true
+	case a := <-ch:
+		return a, true
 	case <-timer.C:
 	case <-done:
 	}
-	return loop.Outcome{}, false
+	return host.Answer{}, false
 }
 
-// readyErr is the error of a start until ready of name with outcome o:
+// readyErr is the error of a start until ready of name with answer a:
 // nil once its run was ready, a *NotReadyError when the request was
 // admitted and its run, or its start, said otherwise; a server a reload
 // removed meanwhile is ErrNotFound, as for a start that does not wait.
 // The text of the end of a run carries that run's last lines
-// (host.withRunTail), a prerequisite's failure that server's.
-func (s *Supervisor) readyErr(name string, o loop.Outcome) error {
-	switch o.Kind {
+// (host.withRunTail), a prerequisite's failure that server's as the
+// answering step showed it.
+func (s *Supervisor) readyErr(name string, a host.Answer) error {
+	switch a.Kind {
 	case loop.OK:
 		return nil
 	case loop.Failed, loop.Withdrawn:
-		msg := o.Err
-		if o.Dependency != "" {
-			msg = s.withTail(o.Dependency, o.Err)
+		msg := a.Err
+		if a.Dependency != "" {
+			msg = s.withTail(a.Snap, a.Dependency, a.Err)
 		}
 		return &NotReadyError{Server: name, Reason: msg}
 	default:
-		return s.outcomeErr(o)
+		return s.outcomeErr(a.Outcome)
 	}
 }
 
-// notReadyYet is the error of a start until ready of name that got no
-// answer by its deadline, with the last lines of its output; the start
-// goes on.
-func (s *Supervisor) notReadyYet(name string, timeout time.Duration) error {
+// notReadyYet is the error of a start until ready of name's record rec
+// that got no answer by its deadline, with the last lines of its output
+// while the name is still that record's; the start goes on.
+func (s *Supervisor) notReadyYet(name string, rec loop.RecordID, timeout time.Duration) error {
 	msg := fmt.Sprintf("not ready after %s", timeout)
 	s.mu.Lock()
 	r := s.recs[name]
-	s.mu.Unlock()
-	if r != nil {
+	if r != nil && r.record == rec {
 		msg = strings.Join(append([]string{msg}, r.logs.Tail(5, 240)...), "\n")
 	}
+	s.mu.Unlock()
 	return &NotReadyError{Server: name, Reason: msg}
 }
 
-// collectStartResults decides early acknowledgments for every target
-// before waiting for any launch to settle.
-func (s *Supervisor) collectStartResults(names []string, ws []admitted, errs []error, deadline time.Time) {
-	var pending []int
-	for i, w := range ws {
-		if o, ok := answered(w.ch); ok {
-			errs[i] = s.startErr(names[i], o)
-		} else if !s.startsEarly(names[i]) {
-			pending = append(pending, i)
-		}
-	}
-	for _, i := range pending {
-		o, err := await(ws[i].ch, deadline)
-		if err == nil {
-			err = s.startErr(names[i], o)
-		}
-		errs[i] = err
-	}
-}
-
-// startErr is the error of a start of name with outcome o. A start that
-// failed on the run it spawned (o.Run) already carries that run's last
+// startErr is the error of a start of name with answer a. A start that
+// failed on the run it spawned (a.Run) already carries that run's last
 // lines (host.withRunTail); one that failed without naming a run carries
 // the server's.
-func (s *Supervisor) startErr(name string, o loop.Outcome) error {
-	if o.Kind == loop.Failed && o.Dependency == "" && o.Run == "" {
-		return errors.New(s.withTail(name, o.Err))
+func (s *Supervisor) startErr(name string, a host.Answer) error {
+	if a.Kind == loop.Failed && a.Dependency == "" && a.Run == "" {
+		return errors.New(s.withTail(a.Snap, name, a.Err))
 	}
-	return s.outcomeErr(o)
+	if a.Kind == loop.Failed && a.Dependency != "" {
+		return errors.New(s.withTail(a.Snap, a.Dependency, a.Err))
+	}
+	return s.outcomeErr(a.Outcome)
 }
 
 // withTail is msg with the last lines of name's output after it, when name
-// has ended.
-func (s *Supervisor) withTail(name, msg string) string {
+// had ended in snap.
+func (s *Supervisor) withTail(snap *host.Snapshot, name, msg string) string {
+	if snap == nil {
+		return msg
+	}
+	v, ok := snap.View(name)
 	s.mu.Lock()
-	v, ok := s.snap.View(name)
 	r := s.recs[name]
 	s.mu.Unlock()
-	if ok && r != nil && (v.Status == loop.Crashed || v.Status == loop.Exited) {
+	if ok && r != nil && r.record == v.ID && (v.Status == loop.Crashed || v.Status == loop.Exited) {
 		if tail := r.logs.Tail(5, 240); len(tail) > 0 {
 			return strings.TrimSpace(msg + "\n" + strings.Join(tail, "\n"))
 		}
@@ -428,40 +445,18 @@ func (s *Supervisor) stopWait() time.Duration {
 // Restart stops a server (if running) and starts it again, as
 // RestartTogether does for one.
 func (s *Supervisor) Restart(name string, opt StartOptions) error {
-	return s.RestartTogether([]string{name}, opt)[0]
+	return s.RestartTogether([]string{name}, opt)[0].Err
 }
 
 // RestartTogether restarts names as one: it stops those that run, and once
 // every stop has ended it starts them, so a dependent never comes up
 // against a dependency about to go down. Each server stays wanted
 // throughout and offers Stop; a Stop cancels its start, and a Start
-// meanwhile joins the restart. It returns the error of each name, nil for
-// none, as Start returns it; with opt.UntilReady each answers for its
-// fresh run, as StartTogether does. A name given twice is restarted once.
-func (s *Supervisor) RestartTogether(names []string, opt StartOptions) []error {
-	deadline := opt.deadline(time.Now(), s.stopWait()+requestWait)
-	idx := map[string]int{}
-	var unique []string
-	for _, n := range names {
-		if _, ok := idx[n]; !ok {
-			idx[n] = len(unique)
-			unique = append(unique, n)
-		}
-	}
-	errs := make([]error, len(unique))
-	s.mu.Lock()
-	for _, n := range unique {
-		if r := s.recs[n]; r != nil {
-			r.starts++
-		}
-	}
-	s.mu.Unlock()
-	s.restartAll(unique, errs, opt, deadline)
-	out := make([]error, len(names))
-	for i, n := range names {
-		out[i] = errs[idx[n]]
-	}
-	return out
+// meanwhile joins the restart. It returns the result of each name as
+// StartTogether does; with opt.UntilReady each answers for its fresh run.
+// A name given twice is restarted once.
+func (s *Supervisor) RestartTogether(names []string, opt StartOptions) []Result {
+	return s.together(names, opt, opt.deadline(time.Now(), s.stopWait()+requestWait), func(t []loop.Target) loop.Event { return loop.Restart{Targets: t} })
 }
 
 // admit steps the event ev builds from one target per name, each decided
@@ -494,37 +489,6 @@ func (s *Supervisor) admit(names []string, decided []loop.RecordID, opt StartOpt
 		return nil, ErrBusy
 	}
 	return res.ws, nil
-}
-
-// restartAll admits the Restart of names, whose start counts are taken,
-// and collects each one's answer until deadline.
-func (s *Supervisor) restartAll(names []string, errs []error, opt StartOptions, deadline time.Time) {
-	decided := s.decidedRecords(names)
-	ws, err := s.admit(names, decided, opt, deadline, func(t []loop.Target) loop.Event { return loop.Restart{Targets: t} })
-	if err != nil {
-		for i := range errs {
-			errs[i] = err
-		}
-		return
-	}
-	if opt.UntilReady {
-		s.collectReady(names, ws, errs, opt, deadline)
-		return
-	}
-	for i, n := range names {
-		o, ok := answered(ws[i].ch)
-		if !ok && s.startsEarly(n) {
-			continue
-		}
-		if !ok {
-			var werr error
-			if o, werr = await(ws[i].ch, deadline); werr != nil {
-				errs[i] = werr
-				continue
-			}
-		}
-		errs[i] = s.startErr(n, o)
-	}
 }
 
 // requestWait bounds a request that answers once the loop decided it

@@ -33,7 +33,7 @@ func TestKillOfEndedLeadersGroupIsEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cmd.Wait() //nolint:errcheck // the reap; the exit was read below
-	if _, err := waitLeader(cmd.Process.Pid); err != nil {
+	if _, err := procgroup.WaitUnreaped(cmd.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
 	if got := (&shell{group: procgroup.Of(cmd.Process)}).kill(core.Kill{PGID: cmd.Process.Pid, Sig: core.SigTerm}); got != core.ESRCH {

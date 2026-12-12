@@ -120,7 +120,7 @@ func ruleStageFailure(w *world) {
 			text = "port 1 is used by node (pid 7)"
 		}
 		failedAt := w.wallNow()
-		w.step(loop.RunResult{ID: stage, Ev: rv.Staged{Lane: rv.Lane{Run: e.Run}}, Fail: &loop.StageFailure{Text: text, PortBusy: busy}})
+		w.step(loop.Staged{ID: stage, Run: e.Run, Fail: &loop.StageFailure{Text: text, PortBusy: busy}})
 		w.runAll(nil)
 		kind, status := loop.Failed, loop.Crashed
 		if busy {

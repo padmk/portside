@@ -205,10 +205,10 @@ func witnessH2(w *world) {
 // is gone, and a new Start gets a single run.
 func witnessH3(w *world) {
 	w.request("start", "a")
-	w.runAll(runEffectOf[rv.Publish](""))
+	w.runAll(publishOf(""))
 	stop := w.request("stop", "a")
-	w.runAll(runEffectOf[rv.Publish](""))
-	w.take(runEffectOf[rv.Publish](""), 0) // the rename happened before the Stop's cancel
+	w.runAll(publishOf(""))
+	w.take(publishOf(""), 0) // the rename happened before the Stop's cancel
 	w.runAll(nil)
 	w.expect(stop, loop.OK)
 	w.checkLive()
@@ -250,21 +250,21 @@ func witnessH4(w *world) {
 func witnessH5(w *world) {
 	w.request("start", "a")
 	w.request("start", "b")
-	w.runAll(either(stageOf(""), runEffectOf[rv.Publish]("")))
+	w.runAll(either(stageOf(""), publishOf("")))
 	w.take(stageOf("e1-2"), 0) // b is staged; a waits for its stage
-	w.runAll(either(stageOf(""), runEffectOf[rv.Publish]("")))
+	w.runAll(either(stageOf(""), publishOf("")))
 	cl := w.request("close", "")
-	w.runAll(either(stageOf(""), runEffectOf[rv.Publish]("")))
-	w.take(runEffectOf[rv.Publish]("e1-2"), 0)
+	w.runAll(either(stageOf(""), publishOf("")))
+	w.take(publishOf("e1-2"), 0)
 	w.take(stageOf("e1-1"), 0)
 	w.runAll(nil)
 	w.expect(cl, loop.OK)
 	w.checkClosed()
 	w.down()
 	w.boot()
-	w.runAll(runEffectOf[rv.Launch](""))
+	w.runAll(forkOf(""))
 	cl = w.request("close", "")
-	w.take(runEffectOf[rv.Launch](""), 0)
+	w.take(forkOf(""), 0)
 	w.runAll(nil)
 	w.expect(cl, loop.OK)
 	w.checkClosed()

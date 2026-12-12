@@ -50,12 +50,12 @@ func TestOnReplacesTheSessionAndDropsLateReplies(t *testing.T) {
 	if historyHas(m, "restart web") || len(m.env.Pending) != 0 {
 		t.Error("the previous computer's reply reached the new session")
 	}
-	old := &api.State{Servers: []api.View{{Name: "web", Status: api.Running}}}
+	old := &api.State{Servers: []api.View{{Name: "web", Status: api.Running, CanStop: true, CanRestart: true}}}
 	m.Update(ui.GenMsg{Gen: 0, Msg: ui.StateMsg{State: old}})
 	if m.env.State != nil {
 		t.Fatal("a snapshot of the previous session's stream was taken")
 	}
-	now := &api.State{Servers: []api.View{{Name: "db", Status: api.Running}}}
+	now := &api.State{Servers: []api.View{{Name: "db", Status: api.Running, CanStop: true, CanRestart: true}}}
 	m.Update(ui.GenMsg{Gen: 1, Msg: ui.StateMsg{State: now}})
 	if m.env.State != now || m.env.Selected != ui.ServerItem("db") {
 		t.Fatalf("the new session's snapshot: state %v, selected %+v", m.env.State == now, m.env.Selected)

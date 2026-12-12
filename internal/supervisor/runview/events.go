@@ -67,30 +67,8 @@ type Found struct {
 	// Record is the record the run's spec names, "" when none.
 	Record string
 	SpecOK bool
+	Task   bool // the kind at launch, even if the configuration has changed
 }
-
-// PublishOutcome is the result of step d2.
-type PublishOutcome uint8
-
-const (
-	PublishedOK PublishOutcome = iota + 1
-	// PublishCancelled: admission was closed or the run cancelled; the
-	// start is cut as a crash would cut it.
-	PublishCancelled
-	// PublishFailed: the rename failed.
-	PublishFailed
-)
-
-// SpawnWhy is why a spawn failed.
-type SpawnWhy uint8
-
-const (
-	SpawnRefused      SpawnWhy = iota + 1 // admission closed, or the name or port taken
-	SpawnCancelled                        // cut at d2
-	SpawnFailedRename                     // d2's rename failed
-	SpawnNeverRan                         // classify found no child.json after d4
-	SpawnFailedStage                      // d1 could not stage the directory
-)
 
 // Evidence is classify's evidence for an ended run, T2's input.
 type Evidence struct {
@@ -109,18 +87,6 @@ type Evidence struct {
 
 // Messages of the lifecycle core (design section 4.4).
 type (
-	// Spawn reserves Run for Server and Port and runs d1 to d4. The core
-	// sends it only once the intent is committed.
-	Spawn struct {
-		Lane
-		Server string
-		Port   int
-		// Record is the record the run is for: its identity in the state
-		// file and in the run directory.
-		Record string
-	}
-	// Cancel makes d2 publish nothing.
-	Cancel struct{ Lane }
 	// Withdraw drops the run's signal request, sent or not; the core
 	// sends it when the stop that asked for the signal no longer stands.
 	Withdraw struct{ Lane }
@@ -130,8 +96,6 @@ type (
 		Lane
 		Sig core.Sig
 	}
-	// CloseAdmission is a detach, or with All a stop-all.
-	CloseAdmission struct{ All bool }
 	// ExitApplied says the run's exit is in a committed save; Crash is
 	// whether T4 fires on_crash.
 	ExitApplied struct {
@@ -145,21 +109,13 @@ type (
 type (
 	Inventoried struct{ Found []Found }
 
-	// Staged is d1's result: the directory is staged and locked, or with
-	// OK false the worker removed what it made.
-	Staged struct {
+	// ForkResult hands the run view a published run after the fork
+	// attempt. A failed fork is classified from the files and lock.
+	ForkResult struct {
 		Lane
-		OK bool
-	}
-	PublishDone struct {
-		Lane
-		Outcome PublishOutcome
-	}
-	// ShimForked is d3's result; with OK false the fork failed and the
-	// worker closed its copy of the lock.
-	ShimForked struct {
-		Lane
-		OK bool
+		Server, Record string
+		Port           int
+		OK             bool
 	}
 
 	Probed struct {
@@ -218,16 +174,11 @@ func (Redial) timer()       {}
 func (Backoff) timer()      {}
 func (Retry) timer()        {}
 
-func (Spawn) isEvent()          {}
-func (Cancel) isEvent()         {}
 func (Withdraw) isEvent()       {}
 func (Signal) isEvent()         {}
-func (CloseAdmission) isEvent() {}
 func (ExitApplied) isEvent()    {}
 func (Inventoried) isEvent()    {}
-func (Staged) isEvent()         {}
-func (PublishDone) isEvent()    {}
-func (ShimForked) isEvent()     {}
+func (ForkResult) isEvent()     {}
 func (Probed) isEvent()         {}
 func (Dialed) isEvent()         {}
 func (StatusFrame) isEvent()    {}
@@ -265,10 +216,8 @@ type (
 		Record string
 		Why    Why
 	}
-	SpawnFailed struct {
-		Lane
-		Why SpawnWhy
-	}
+	// SpawnFailed: classify found a published run that never ran.
+	SpawnFailed struct{ Lane }
 	// SpawnUnresolved: d4 ended without a proven session and classify
 	// found no reason to call the start failed.
 	SpawnUnresolved struct{ Lane }
@@ -288,14 +237,6 @@ type (
 
 // Run effects (lane Run).
 type (
-	StageDir struct {
-		Lane
-		Server string
-		Port   int
-		Record string
-	}
-	Publish  struct{ Lane }
-	Launch   struct{ Lane }
 	ProbeRun struct{ Try }
 	Dial     struct{ Try }
 	// CloseConn and SendSignal are Now effects.
@@ -348,9 +289,6 @@ func (SpawnUnresolved) isReport() {}
 func (Signalled) isReport()       {}
 func (RunEnded) isReport()        {}
 func (Released) isReport()        {}
-func (StageDir) isEffect()        {}
-func (Publish) isEffect()         {}
-func (Launch) isEffect()          {}
 func (ProbeRun) isEffect()        {}
 func (Dial) isEffect()            {}
 func (CloseConn) isEffect()       {}

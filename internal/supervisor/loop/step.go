@@ -51,6 +51,12 @@ func (s *State) Step(in Envelope) Out {
 		s.close(e)
 	case Abandon:
 		s.abandon(e.Waiter)
+	case Staged:
+		s.staged(e)
+	case Published:
+		s.published(e)
+	case Forked:
+		s.forked(e)
 	case RunResult:
 		s.runResult(e)
 	case Saved:
@@ -75,6 +81,7 @@ func (s *State) Step(in Envelope) Out {
 		s.scheduleRan(e)
 	}
 	s.settle()
+	s.acceptAdmitted()
 	return s.take()
 }
 
@@ -167,20 +174,10 @@ func (s *State) drain() {
 	}
 }
 
-// runEffect routes one of the run view's effects. Publish and Launch are
-// decided by the run's launch reservation (launch.go); a signal's write is
-// derived by writes; daemon-level effects belong to the start sequence,
-// which ran before New.
+// runEffect routes the run view's effects. A signal's write is derived
+// by writes, subject to the stop generation and deadline.
 func (s *State) runEffect(e runview.Effect) {
 	switch x := e.(type) {
-	case runview.Publish:
-		s.publish(x.Run)
-	case runview.Launch:
-		s.launch(x.Run)
-	case runview.StageDir:
-		if s.closing == nil {
-			s.stage(x.Run)
-		}
 	case runview.SendSignal:
 	case runview.CloseConn:
 		s.closeConn(x.Run, x.Conn)
@@ -192,41 +189,9 @@ func (s *State) runEffect(e runview.Effect) {
 	}
 }
 
-// stage hands out the staging of run's directory with the launch the run
-// was admitted with. A run is in s.runs from its spawn until its staging
-// is the only thing left, so the launch is there.
-func (s *State) stage(run RunID) {
-	launch := s.runs[run].Launch
-	s.emit(func(id EffectID) Effect { return Stage{ID: id, Run: run, Launch: launch} })
-}
-
 func (s *State) closeConn(run RunID, conn uint64) {
 	delete(s.written, conn)
 	s.emit(func(id EffectID) Effect { return CloseConn{ID: id, Run: run, Conn: conn} })
-}
-
-// publish is d2: the rename goes ahead only while the run view admits it
-// and the loop still wants the run. Otherwise the staged directory is
-// discarded, and the run view is told it was cut once the discard answers.
-func (s *State) publish(run RunID) {
-	r := s.runs[run]
-	if s.launchWanted(r) && s.rv.MayPublish(run) {
-		s.transitionLaunch(r, lEmitPublish{})
-		s.emitRun(runview.Publish{Lane: runview.Lane{Run: run}})
-		return
-	}
-	s.transitionLaunch(r, lCancelStaged{})
-}
-
-// launch is d3: the published run is forked.
-func (s *State) launch(run RunID) { s.transitionLaunch(s.runs[run], lEmitLaunch{}) }
-
-// discarded applies the answer of a staged directory's discard. A run the
-// run view already released has no record left to tell.
-func (s *State) discarded(run RunID) {
-	if r := s.runs[run]; r != nil {
-		s.transitionLaunch(r, lDiscarded{})
-	}
 }
 
 // runResult applies the result of a run effect when it is the answer the
@@ -247,30 +212,12 @@ func (s *State) runResult(e RunResult) {
 		}
 		return
 	case Discard:
-		s.discarded(x.Run)
+		s.finishCut(x.Run, x.renameFailed)
 		return
 	case CloseConn, StartFailed:
 		return
 	}
-	switch ev := e.Ev.(type) {
-	case runview.Staged:
-		// The run view releases a run only after its reservation answered
-		// every effect, so a staging always finds its run still there.
-		if r := s.runs[ev.Run]; !ev.OK && r != nil {
-			r.Fail = e.Fail
-		}
-	case runview.PublishDone:
-		// The reservation feeds the run view its publication outcome itself,
-		// once the publication is decided.
-		if r := s.runs[ev.Run]; r != nil {
-			s.transitionLaunch(r, lPublished{outcome: ev.Outcome})
-		}
-		return
-	case runview.ShimForked:
-		if r := s.runs[ev.Run]; r != nil {
-			s.transitionLaunch(r, lForked{})
-		}
-	case runview.Dialed:
+	if ev, ok := e.Ev.(runview.Dialed); ok {
 		// A connection no run takes (closing, or the run is gone) is
 		// closed here; the run view closes one its run left.
 		if s.closing != nil || s.rv.Run(ev.Run) == nil {
@@ -282,20 +229,6 @@ func (s *State) runResult(e RunResult) {
 	}
 	if e.Ev != nil {
 		s.feed(e.Ev)
-	}
-}
-
-// retiredResult applies a Retire's answer; only an outstanding Retire
-// takes one.
-func (s *State) retiredResult(e Retired) {
-	eff, ok := s.out[e.ID].(Retire)
-	if !ok {
-		return
-	}
-	delete(s.out, e.ID)
-	s.o.Accepted = e.ID
-	if r := s.runs[eff.Run]; r != nil {
-		s.transitionLaunch(r, lRetired{err: e.Err})
 	}
 }
 

@@ -34,6 +34,12 @@ func ReadInventory(stateDir string) Inventory {
 		log.Printf("shims: sweep: %v", err) // what it leaves is swept at the next start
 	}
 	inv.entries, inv.err = shimclient.Inventory(inv.shims)
+	for i := range inv.entries {
+		e := &inv.entries[i]
+		if meta := decodeMeta(e.Spec.Meta); meta != nil {
+			e.Task = meta.Def.Oneshot
+		}
+	}
 	return inv
 }
 

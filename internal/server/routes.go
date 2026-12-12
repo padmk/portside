@@ -265,15 +265,16 @@ func (s *Server) action(kind string) http.HandlerFunc {
 		}
 		switch kind {
 		case "start":
-			err = s.sup.Start(name, supervisor.StartOptions{})
-		case "stop":
-			err = s.sup.Dismiss(name) //nolint:contextcheck // a stop and the hooks it runs outlive the request
+			s.replyStart(w, s.sup.StartTogether([]string{name}, supervisor.StartOptions{})[0])
+			return
 		case "restart":
 			// With a timeout the restart answers for its fresh run once it
 			// is ready, within that one timeout.
-			err = s.sup.Restart(name, readyOptions(r, wait))
+			s.replyStart(w, s.sup.RestartTogether([]string{name}, readyOptions(r, wait))[0]) //nolint:contextcheck // the stop, start and hooks outlive the request
+			return
 		}
-		if s.failStart(w, name, err) {
+		if err := s.sup.Dismiss(name); err != nil { //nolint:contextcheck // a stop and the hooks it runs outlive the request
+			fail(w, http.StatusBadRequest, err)
 			return
 		}
 		if v := s.view(name); v != nil {
@@ -303,20 +304,23 @@ func readyOptions(r *http.Request, timeout time.Duration) supervisor.StartOption
 	return supervisor.StartOptions{UntilReady: true, Timeout: timeout, Done: r.Context().Done()}
 }
 
-// failStart answers a start or restart that failed with err, and reports
-// whether it did: a run that did not become ready is a conflict that
-// carries the server's view, any other refusal a bad request.
-func (s *Server) failStart(w http.ResponseWriter, name string, err error) bool {
-	var notReady *supervisor.NotReadyError
+// replyStart answers a start or restart with its result: the view of the
+// record it answered for, from the step that answered it. A run that did
+// not become ready is a conflict that carries that view, any other
+// refusal a bad request, and a record replaced since the answer
+// ErrReplacedSince.
+func (s *Server) replyStart(w http.ResponseWriter, res supervisor.Result) {
+	v, current := s.sup.ReplyView(res, s.opt.Port)
 	switch {
-	case err == nil:
-		return false
-	case errors.As(err, &notReady):
-		writeJSON(w, http.StatusConflict, api.StartRefusal{Error: err.Error(), Server: s.view(name)})
+	case errors.As(res.Err, new(*supervisor.NotReadyError)):
+		writeJSON(w, http.StatusConflict, api.StartRefusal{Error: res.Err.Error(), Server: v})
+	case res.Err != nil:
+		fail(w, http.StatusBadRequest, res.Err)
+	case !current:
+		fail(w, http.StatusConflict, supervisor.ErrReplacedSince)
 	default:
-		fail(w, http.StatusBadRequest, err)
+		writeJSON(w, http.StatusOK, v)
 	}
-	return true
 }
 
 // ensure starts a server if needed and waits until it is ready. Agents use
@@ -352,11 +356,7 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 		// The copy's preparation and the wait for readiness share one deadline.
 		timeout = max(time.Until(deadline), time.Millisecond)
 	}
-	err = s.sup.Start(name, readyOptions(r, timeout)) //nolint:contextcheck // a start and the hooks it runs outlive the request
-	if s.failStart(w, name, err) {
-		return
-	}
-	writeJSON(w, http.StatusOK, s.view(name))
+	s.replyStart(w, s.sup.StartTogether([]string{name}, readyOptions(r, timeout))[0]) //nolint:contextcheck // a start and the hooks it runs outlive the request
 }
 
 func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
@@ -418,34 +418,32 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 		}
 		wg.Wait()
 	}
-	switch body.Action {
-	case "start":
-		for i, err := range s.sup.StartTogether(names, opt) { //nolint:contextcheck // the starts and the hooks they run outlive the request
-			if err != nil {
-				failResult(&res[i], err)
+	together := func(results []supervisor.Result) {
+		for i, r := range results {
+			switch v, current := s.sup.ReplyView(r, s.opt.Port); {
+			case r.Err != nil:
+				failResult(&res[i], r.Err)
+			case !body.Wait:
+			case !current:
+				failResult(&res[i], supervisor.ErrReplacedSince)
+			default:
+				res[i].Server = v
 			}
 		}
+	}
+	switch body.Action {
+	case "start":
+		together(s.sup.StartTogether(names, opt)) //nolint:contextcheck // the starts and the hooks they run outlive the request
 	case "stop":
 		// Each target as the batch decided it before any Stop of the
 		// batch was sent.
 		batch := s.sup.DecideStops(names)
 		parallel(func(n string) error { return s.sup.DismissDecided(n, batch) })
 	case "restart":
-		for i, err := range s.sup.RestartTogether(names, opt) { //nolint:contextcheck // the stops, starts and the hooks they run outlive the request, as with Stop and Start
-			if err != nil {
-				failResult(&res[i], err)
-			}
-		}
+		together(s.sup.RestartTogether(names, opt)) //nolint:contextcheck // the stops, starts and the hooks they run outlive the request, as with Stop and Start
 	default:
 		fail(w, http.StatusBadRequest, fmt.Errorf("unknown action %q", body.Action))
 		return
-	}
-	if body.Wait {
-		for i := range res {
-			if res[i].Error == "" {
-				res[i].Server = s.view(res[i].Name)
-			}
-		}
 	}
 	writeJSON(w, http.StatusOK, api.BulkReply{Results: res})
 }

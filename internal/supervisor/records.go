@@ -307,8 +307,12 @@ func (s *Supervisor) liveRunLocked(name string) (*rec, loop.View, loop.RunID, ho
 }
 
 // metaLocked is the definition run started with, else nil.
-func (s *Supervisor) metaLocked(run loop.RunID) *runMeta {
-	info, ok := s.snap.Runs[run]
+func (s *Supervisor) metaLocked(run loop.RunID) *runMeta { return metaIn(s.snap, run) }
+
+// metaIn is the shell's part of run's spec as snap holds it, nil when
+// snap has no such run or its meta does not decode.
+func metaIn(snap *host.Snapshot, run loop.RunID) *runMeta {
+	info, ok := snap.Runs[run]
 	if !ok {
 		return nil
 	}

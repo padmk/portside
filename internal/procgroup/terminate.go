@@ -1,6 +1,7 @@
 package procgroup
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"syscall"
@@ -19,8 +20,17 @@ func WaitBounded(cmd *exec.Cmd, timeout, grace time.Duration) (err error, timedO
 	group := Of(cmd.Process)
 	ended := make(chan struct{})
 	go func() {
-		exitWait(pid)
-		close(ended)
+		defer close(ended)
+		// Only the end matters here, not how. ECHILD means the child was
+		// reaped elsewhere, so it has ended too; any other failure leaves
+		// the child ours, and the wait is tried again.
+		for {
+			_, err := WaitUnreaped(pid)
+			if err == nil || errors.Is(err, syscall.ECHILD) {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	}()
 	select {
 	case <-ended:

@@ -42,6 +42,7 @@ func TestBehaviour(t *testing.T) {
 		{"dependencies: a prerequisite's failure keeps its message", []loop.ServerDef{srv("db", 1), srv("app", 2, "db")}, behaveDepFailure},
 		{"dependencies: a later Stop of a prerequisite fails an earlier start", []loop.ServerDef{srv("app", 1, "first", "second"), srv("first", 2), srv("second", 3)}, behaveStopWins},
 		{"dependencies: a second Start is not failed by a Stop asked before it", []loop.ServerDef{srv("app", 1, "first", "second"), srv("first", 2), srv("second", 3)}, behaveSecondStart},
+		{"dependencies: a restored prerequisite restarts after release", []loop.ServerDef{srv("db", 1), srv("app", 2, "db")}, behaveAfterRelease},
 		{"dependencies: an automatic restart a Start waits on is the Start's own", []loop.ServerDef{srv("db", 1), onFailure("app", 2)}, behaveRetryKeepsExplicit},
 		{"reload: a rename does not start a server whose Stop ended first", []loop.ServerDef{srv("web", 1)}, behaveRenameAfterOwnStop},
 		{"dependencies: a bulk start shares its task", []loop.ServerDef{task("t"), srv("gate", 2), srv("app", 1, "gate", "t")}, behaveBulkStart},
@@ -64,11 +65,14 @@ func TestBehaviour(t *testing.T) {
 		{"reload: an ordinary run keeps readiness", []loop.ServerDef{srv("a", 0)}, func(w *world) { behaveReloadReadiness(w, false) }},
 		{"reload: a task run cannot become ready", []loop.ServerDef{task("a")}, func(w *world) { behaveReloadReadiness(w, true) }},
 		{"reload: a task success survives recovery", []loop.ServerDef{task("a")}, behaveReloadTaskSuccess},
+		{"restore: a worker cannot complete a new task", []loop.ServerDef{srv("a", 0)}, behaveKindChange},
+		{"restore: a task cannot serve a new worker", []loop.ServerDef{task("a")}, behaveKindChange},
 		{"reload: dependency timeout describes the live run", []loop.ServerDef{task("a"), srv("app", 1, "a")}, behaveReloadDeadline},
 		{"reload: automatic restart still needs a live ordinary prerequisite", []loop.ServerDef{srv("a", 0), srv("db", 1), onFailureOn("app", 2, "db")}, behaveReloadAuto},
 		{"reload: automatic restart waits for an ordinary replacement", []loop.ServerDef{task("a"), srv("db", 1), onFailureOn("app", 2, "db")}, behaveReloadReplacement},
 		{"reload: a changed launch restarts the run, an unchanged one keeps it", []loop.ServerDef{srv("a", 1)}, behaveStale},
 		{"copies: a dismissed copy stops and goes", defs, behaveDismiss},
+		{"copies: a dismiss waits for the removal of an idle copy", defs, behaveDismissIdle},
 		{"copies: a dismiss of a new copy answers by the old copy's deadline", defs, behaveDismissAgain},
 		{"copies: a dismiss that did not stop the copy can be asked again", defs, behaveDismissRetry},
 		{"copies: a copy is not brought back after a reboot", defs, behaveCopyReboot},
@@ -172,6 +176,7 @@ func (w *world) raw(kind, server string, mk func(loop.WaiterID) loop.Event) loop
 	w.waiters[id] = &waiter{epoch: w.epoch, kind: kind, server: server, asked: w.now}
 	w.log("send %s %s (w%d)", kind, server, id)
 	w.step(mk(id))
+	w.waiters[id].admitted = true
 	return id
 }
 
@@ -348,7 +353,7 @@ func behaveExitedPrereq(w *world) {
 			w.deliver(id)
 		}
 	}
-	st := w.request("start", "app")
+	st := w.request("start-ready", "app")
 	w.runAll(nil)
 	if w.dirsOf("app") != 0 {
 		w.fail("script: app started after db's child exited")
@@ -366,7 +371,7 @@ func (w *world) at(t loop.Duration) {
 }
 
 func behaveWaitAnew(w *world) {
-	st := w.request("start", "app")
+	st := w.request("start-ready", "app")
 	w.runAll(nil)
 	w.at(loop.DependencyWait - loop.Second)
 	w.ready("first")
@@ -374,12 +379,13 @@ func behaveWaitAnew(w *world) {
 	w.at(loop.DependencyWait)
 	w.ready("second")
 	w.runAll(nil)
+	w.ready("app")
 	w.expect(st, loop.OK)
 }
 
 func behaveWaitEnds(w *world) {
 	saves := func(e loop.Effect) bool { _, ok := e.(loop.Save); return ok }
-	st := w.request("start", "app")
+	st := w.request("start-ready", "app")
 	w.runAll(saves)
 	w.raw("reload", "", func(id loop.WaiterID) loop.Event {
 		return w.reloadTo(id, []loop.ServerDef{srv("db", 1), srv("app", 2)}, loop.Rename{}, "")
@@ -387,11 +393,12 @@ func behaveWaitEnds(w *world) {
 	w.runAll(saves)
 	w.at(loop.DependencyWait)
 	w.runAll(nil)
+	w.ready("app")
 	w.expect(st, loop.OK)
 }
 
 func behaveDepFailure(w *world) {
-	st := w.request("start", "app")
+	st := w.request("start-ready", "app")
 	w.runAll(stageOf(""))
 	w.take(stageOf(""), 1)
 	w.runAll(nil)
@@ -405,7 +412,7 @@ func behaveDepFailure(w *world) {
 // behaveStopWins: a Stop of a prerequisite after the start was asked is
 // final for that start.
 func behaveStopWins(w *world) {
-	st := w.request("start", "app")
+	st := w.request("start-ready", "app")
 	w.runAll(nil)
 	stop := w.request("stop", "second")
 	w.runAll(nil)
@@ -420,17 +427,37 @@ func behaveStopWins(w *world) {
 // behaveSecondStart: a second start of a dependent is not failed by a
 // Stop of its prerequisite asked before it.
 func behaveSecondStart(w *world) {
-	first := w.request("start", "app")
+	first := w.request("start-ready", "app")
 	w.runAll(nil)
 	stop := w.request("stop", "second")
 	w.runAll(nil)
 	w.expect(stop, loop.OK)
-	again := w.request("start", "app")
+	again := w.request("start-ready", "app")
 	w.runAll(nil)
 	w.ready("first")
 	w.ready("second")
+	w.ready("app")
 	w.expect(first, loop.OK)
 	w.expect(again, loop.OK)
+}
+
+// The daemon dies after signalling db but before saving the Stop. A
+// dependent started on the next daemon waits for the restored db to
+// resume after the old run settles.
+func behaveAfterRelease(w *world) {
+	w.request("start", "db")
+	w.runAll(nil)
+	w.request("stop", "db")
+	w.runAll(saves)
+	w.down()
+	w.boot()
+	st := w.request("start-ready", "app")
+	w.runAll(runEffectOf[rv.CreateSettled](""))
+	w.noReply(st)
+	w.runAll(nil)
+	w.ready("db")
+	w.ready("app")
+	w.expect(st, loop.OK)
 }
 
 // behaveRetryKeepsExplicit: the user stops db, then starts app, which
@@ -491,6 +518,8 @@ func behaveBulkStart(w *world) {
 	before := w.dirsOf("t")
 
 	app := w.request("start-together", "app+t")
+	// app waits for gate: its start is accepted in the step that admitted it.
+	w.expect(app, loop.Accepted)
 	w.runAll(nil)
 	task := w.runOf("t")
 	if task == nil || task == previous || w.dirsOf("app") != 0 || w.view("app").WaitsFor != "gate" {
@@ -509,7 +538,9 @@ func behaveBulkStart(w *world) {
 	if got := w.dirsOf("t") - before; got != 1 {
 		w.fail("script: one bulk request ran its task %d times", got)
 	}
-	w.expect(app, loop.OK)
+	if w.dirsOf("app") != 1 {
+		w.fail("script: the dependent did not start once its prerequisites were ready")
+	}
 }
 
 // behaveTaskSince: a task whose last run failed before the start runs
@@ -520,7 +551,7 @@ func behaveTaskSince(w *world) {
 	first := w.runOf("t")
 	w.childEnds(first, 1, 1000)
 	w.runAll(nil)
-	st := w.request("start", "app")
+	st := w.request("start-ready", "app")
 	w.runAll(nil)
 	again := w.runOf("t")
 	if again == nil || again == first {
@@ -529,6 +560,7 @@ func behaveTaskSince(w *world) {
 	}
 	w.childEnds(again, 0, 1000)
 	w.runAll(nil)
+	w.ready("app")
 	w.expect(st, loop.OK)
 }
 
@@ -540,7 +572,7 @@ func behaveTaskFailedAfter(w *world) {
 	w.runAll(nil)
 	t1 := w.runOf("t")
 	w.childEnds(t1, 0, 1000) // the loop learns it only after the Restart
-	st := w.request("restart", "app+t")
+	st := w.request("restart-ready", "app+t")
 	w.runAll(stageOf(""))
 	w.take(stageOf(""), 1) // the task's new run cannot be staged
 	w.runAll(nil)
@@ -610,7 +642,7 @@ func behaveBackoffKept(w *world) {
 }
 
 func behaveDeadline(w *world) {
-	st := w.request("start", "app")
+	st := w.request("start-ready", "app")
 	w.until(func() bool { return w.waiters[st].replies > 0 })
 	w.expectErr(st, loop.Failed, "dependency db did not become ready: db: not ready after 3m0s: waiting for readiness")
 }
@@ -631,7 +663,7 @@ func behavePortBusy(w *world) {
 }
 
 func behaveRemoved(w *world) {
-	st := w.request("start", "app")
+	st := w.request("start-ready", "app")
 	w.runAll(nil)
 	w.raw("reload", "", func(id loop.WaiterID) loop.Event {
 		return w.reloadTo(id, []loop.ServerDef{srv("db", 2)}, loop.Rename{}, "")
@@ -748,6 +780,22 @@ func behaveReloadReadiness(w *world, wasTask bool) {
 	}
 }
 
+func behaveKindChange(w *world) {
+	w.request("start", "a")
+	w.runAll(nil)
+	run := w.runOf("a")
+	w.down()
+	w.defs[0].Task = !run.task
+	w.boot()
+	w.runAll(nil)
+	w.expect(w.request("start-ready", "a"), loop.Busy)
+	w.childEnds(run, 0, 1000)
+	w.runAll(nil)
+	if w.view("a").Done != run.task {
+		w.fail("script: recovered exit lost its launch kind")
+	}
+}
+
 func behaveReloadTaskSuccess(w *world) {
 	w.request("start", "a")
 	w.runAll(nil)
@@ -767,7 +815,7 @@ func behaveReloadTaskSuccess(w *world) {
 }
 
 func behaveReloadDeadline(w *world) {
-	st := w.request("start", "app")
+	st := w.request("start-ready", "app")
 	w.runAll(nil)
 	w.raw("reload", "", func(id loop.WaiterID) loop.Event {
 		return w.reloadTo(id, []loop.ServerDef{srv("a", 0), srv("app", 1, "a")}, loop.Rename{}, "")
@@ -864,6 +912,18 @@ func behaveDismiss(w *world) {
 	}
 	again := w.request("addcopy", "")
 	w.expect(again, loop.OK)
+}
+
+// The save adding the copy is still in flight when the user dismisses it.
+func behaveDismissIdle(w *world) {
+	w.runAll(nil)
+	w.request("addcopy", "")
+	st := w.request("dismiss", copyDef.Name)
+	w.noReply(st)
+	w.take(saves, saveOK)
+	w.noReply(st)
+	w.take(saves, saveFailBefore)
+	w.expect(st, loop.SaveFailed)
 }
 
 // behaveDismissAgain: a copy is dismissed while its run will not stop,
@@ -1113,8 +1173,11 @@ func behaveStopStamp(w *world) {
 	w.childEnds(w.runOf("a"), 1, 1000)
 	w.runAll(nil)
 	asked := w.wallNow()
-	w.request("stop", "a")
-	w.runAll(nil)
+	st := w.request("stop", "a")
+	w.noReply(st)
+	w.take(saves, saveOK)
+	w.expect(st, loop.OK)
+	w.expect(w.request("stop", "a"), loop.OK)
 	if v := w.view("a"); v.Status != loop.Stopped || v.SettledAt != asked {
 		w.fail("script: the Stop of a with no run left a %s, stamped %d, not %d", v.Status, v.SettledAt, asked)
 	}

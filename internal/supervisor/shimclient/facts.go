@@ -217,11 +217,12 @@ type Entry struct {
 	ID   string
 	Spec shim.Spec
 	Err  error
+	Task bool // launch kind decoded by the supervisor from Spec.Meta
 }
 
 // Found is the entry as the run view takes it.
 func (e Entry) Found() runview.Found {
-	return runview.Found{ID: e.ID, Server: e.Spec.Server, Port: e.Spec.Port, Record: e.Spec.Record, SpecOK: e.Err == nil}
+	return runview.Found{ID: e.ID, Server: e.Spec.Server, Port: e.Spec.Port, Record: e.Spec.Record, SpecOK: e.Err == nil, Task: e.Task}
 }
 
 // Inventory reads spec.json of every visible run directory, eight at a

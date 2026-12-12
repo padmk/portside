@@ -26,7 +26,6 @@ func (s *State) shutdown(e Shutdown) {
 		return
 	}
 	s.shut = &shutdown{Waiter: e.Waiter, All: e.All, Stage: draining}
-	s.feed(runview.CloseAdmission{All: e.All})
 	for _, sv := range s.servers {
 		if sv.Restart != nil {
 			sv.Restart.Timer = 0

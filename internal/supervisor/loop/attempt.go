@@ -3,16 +3,11 @@ package loop
 import (
 	"slices"
 	"strconv"
-
-	"github.com/padmk/portside/internal/supervisor/runview"
 )
 
-// This file holds a start from its request until its spawn: the request
-// and its ordering, the walk over the prerequisites, the wait for runs
-// that must be gone, and the end of a start that fails. The rules are
-// the old core's (R-request, R-need, R-advance, R-deadline) on the loop's
-// records; its preflight, plans and probes are the executor's part of
-// Spawn and the readiness checks.
+// A start from request to reservation. The loop orders requests, walks
+// prerequisites and waits for conflicting runs to be released. The
+// executor performs preflight at Stage and runs the readiness checks.
 
 // Attempt is a start under way, from its request until its run spawns.
 // Its callers wait on the server (StartWaiters, ReadyWaiters).
@@ -112,7 +107,7 @@ func (s *State) resume(sv *Server) {
 // prerequisite is ready; it asks a prerequisite that is down for a start,
 // and fails when one failed after its request.
 func (s *State) advance() bool {
-	if !s.serving() || !s.rv.Admitting() {
+	if !s.serving() {
 		return false
 	}
 	progress := false
@@ -199,7 +194,7 @@ func (s *State) advanceOne(sv *Server, a *Attempt) bool {
 // restarting or starting prerequisite is joined and waited for.
 func (s *State) askRefusal(e *Server, a *Attempt) (OutcomeKind, string) {
 	switch k := s.transition(e); {
-	case k == inStop:
+	case k == inStop || s.kindChanged(e):
 		return Busy, ErrBusy
 	case !a.Explicit && !e.Wanted && e.Status == Stopped:
 		return Refused, stoppedDep(e.Def.Name)
@@ -221,14 +216,10 @@ func (s *State) spawn(sv *Server) {
 	sv.Start = nil
 	id := s.mint()
 	bindReady(sv, id)
-	s.runs[id] = &Run{ID: id, Server: sv.Def.Name, Record: sv.ID, sv: sv, Def: sv.Def, Launch: s.launchOf(sv), Phase: Spawning, launch: staging{}}
+	s.runs[id] = &Run{ID: id, Server: sv.Def.Name, Record: sv.ID, sv: sv, Def: sv.Def, Phase: Spawning}
 	sv.Run, sv.Status, sv.Note = id, Starting, ""
-	s.feed(runview.Spawn{Lane: runview.Lane{Run: id}, Server: sv.Def.Name, Port: sv.Def.Port, Record: string(sv.ID)})
-}
-
-// launchOf is the record, name and port a start of sv holds.
-func (s *State) launchOf(sv *Server) Launch {
-	return Launch{Record: sv.ID, Name: sv.Def.Name, Port: sv.Def.Port}
+	launch := Launch{Record: sv.ID, Name: sv.Def.Name, Port: sv.Def.Port}
+	s.emit(func(e EffectID) Effect { return Stage{ID: e, Run: id, Launch: launch} })
 }
 
 // endAttempt is the one end of a start before its spawn: o answers its
@@ -469,6 +460,8 @@ func (s *State) need(n string, a *Attempt) (needKind, string) {
 	}
 	if r != nil && r.Phase != Applied {
 		switch {
+		case a.Explicit && s.kindChanged(e):
+			return needAsk, ""
 		case r.Stop != nil && stoppedBefore:
 			return needAsk, ""
 		case r.Stop != nil || !r.Ready || !r.checked && r.Lost == "":

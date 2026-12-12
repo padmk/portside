@@ -98,17 +98,6 @@ func (c *capped) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// decode reads a waitid result: si_code CLD_EXITED (1 on Darwin and
-// Linux) carries the exit status, the others the signal (then the code is
-// 128 plus the signal).
-func decode(code, status int32) core.Exit {
-	const cldExited = 1
-	if code == cldExited {
-		return core.Exit{Code: int(status)}
-	}
-	return core.Exit{Code: 128 + int(status), Signal: int(status)}
-}
-
 // exitRecord is how end.json and status record an exit: the code when the
 // leader exited, the signal's name when one ended it ("SIG" and its number
 // for one without a name, such as Linux's real-time signals).
@@ -465,11 +454,12 @@ func (sh *shell) release() {
 	sh.gateW = nil
 	sh.released = time.Now()
 	go func(pid int) {
-		e, err := waitLeader(pid)
+		e, err := procgroup.WaitUnreaped(pid)
 		if err != nil {
-			e = core.Exit{Code: -1} // cannot happen for an unreaped child: the code is unknown
+			sh.ended <- core.Exit{Code: -1} // cannot happen for an unreaped child: the code is unknown
+			return
 		}
-		sh.ended <- e
+		sh.ended <- core.Exit{Code: e.Code, Signal: e.Signal}
 	}(sh.leader)
 }
 

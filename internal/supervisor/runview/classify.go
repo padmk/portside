@@ -1,11 +1,8 @@
-// Package runview is the daemon's pure view of shim runs (design sections
-// 5 and 6): the inventory, classify, the spawn job, the session and
-// settlement. It owns run directories, names and
-// ports; intent, restarts, answers to the user and the stop ladder belong
-// to the lifecycle core, which it talks to through the messages and
-// reports of design section 4.4. Daemon.Step takes one event and returns
-// the effects the shell carries out; it reads no clock and touches
-// nothing of the operating system.
+// Package runview is the daemon's pure view of shim runs. It tracks
+// inventoried and forked runs through classification, the control session
+// and settlement. The lifecycle loop owns launch reservations, intent,
+// restarts, answers to the user and the stop ladder. Daemon.Step takes
+// one event and returns effects without touching the clock or the OS.
 package runview
 
 // Lock is the result of the lock test of a run directory.

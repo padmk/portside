@@ -35,8 +35,7 @@ func taskSupervisorWith(t *testing.T, migrate string, edit func(*config.Server))
 	}
 	cfg := &config.Config{Shell: "sh", Port: 19000, Env: env, Servers: []config.Server{
 		{Name: "migrate", Cmd: migrate, Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, Oneshot: true},
-		// Each copies the task's mark when it starts, so the copy exists
-		// only if the task had finished by then.
+		// Each server copies the task's mark on startup, if it exists by then.
 		{Name: "api", Cmd: `cp "$MARK" "$SEEN"; sleep 60`, Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, DependsOn: []string{"migrate"}},
 		{Name: "api2", Cmd: `cp "$MARK" "$SEEN2"; sleep 60`, Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, DependsOn: []string{"migrate"}},
 	}}
@@ -71,33 +70,22 @@ func TestDependentWaitsForTheTask(t *testing.T) {
 	}
 }
 
-// A task that fails keeps a server that depends on it from starting, and
-// the server's note says why.
-func TestTaskFailureBlocksTheDependent(t *testing.T) {
-	s, files := taskSupervisor(t, `exit 3`)
-	err := s.Start("api", untilReady(10*time.Second))
-	const want = "api: dependency migrate failed: exited with code 3"
-	if _, ok := errors.AsType[*NotReadyError](err); !ok || !strings.HasPrefix(err.Error(), want) {
-		t.Fatalf("Start(api) = %v, want %q", err, want)
+func assertTaskRuns(t *testing.T, files string, want int) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(files, "runs"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if v := viewOf(s, "api"); v.Status != api.Crashed || v.PID != 0 {
-		t.Errorf("api = %+v", v)
-	}
-	if _, err := os.Stat(filepath.Join(files, "seen")); err == nil {
-		t.Error("api ran although the task failed")
-	}
-	// Waiting for the task itself fails too, with its output.
-	if err := s.Start("migrate", untilReady(10*time.Second)); err == nil || !strings.Contains(err.Error(), "exited with code 3") {
-		t.Errorf("Start(migrate) = %v", err)
+	if got := strings.Count(string(data), "run\n"); got != want {
+		t.Fatalf("the task ran %d times, want %d", got, want)
 	}
 }
 
-// A task that fails fails each server that depends on it, which reports
-// it under its own start, whatever the task's start number. A start of
-// the server whose failure is known at once returns it. An explicit start
-// of the task itself runs it again: only a run that succeeded serves it.
+// A dependent started alone or in a batch reports the task's failure
+// under its own name. An explicit retry reruns the failed task.
 func TestFailedTaskFailsEachDependent(t *testing.T) {
-	s, files := taskSupervisor(t, `echo run >> "$RUNS"; exit 3`)
+	// Leave a mark so that a dependent started by mistake can copy it.
+	s, files := taskSupervisor(t, `touch "$MARK"; echo run >> "$RUNS"; exit 3`)
 	// Start numbers that differ from the task's.
 	for range 3 {
 		_ = s.Stop("api")
@@ -116,72 +104,40 @@ func TestFailedTaskFailsEachDependent(t *testing.T) {
 			t.Errorf("%s = %+v, want crashed", name, v)
 		}
 	}
-	for i, err := range s.StartTogether(names, untilReady(10*time.Second)) {
-		expectFailure(names[i], want[i], err)
+	expectFailure("api", dependencyFailure, s.Start("api", untilReady(10*time.Second)))
+	assertTaskRuns(t, files, 1)
+	for i, res := range s.StartTogether(names, untilReady(10*time.Second)) {
+		expectFailure(names[i], want[i], res.Err)
 	}
-	runs := func() int {
-		data, err := os.ReadFile(filepath.Join(files, "runs"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.Count(string(data), "run")
-	}
-	if n := runs(); n != 1 {
-		t.Fatalf("the task ran %d times, want one shared failure", n)
-	}
+	assertTaskRuns(t, files, 2)
 	expectFailure("migrate", taskFailure, s.Start("migrate", untilReady(10*time.Second)))
-	if n := runs(); n != 2 {
-		t.Fatalf("an explicit start ran the task %d times in all, want 2", n)
+	assertTaskRuns(t, files, 3)
+	for _, mark := range []string{"seen", "seen2"} {
+		if _, err := os.Stat(filepath.Join(files, mark)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected no mark %s after the task failed, stat returned %v", mark, err)
+		}
 	}
 }
 
 // Servers started together share one run of the task they depend on, and
-// an explicit start of the task runs it again.
+// an explicit start or restart of the task runs it again.
 func TestStartsShareOneTaskRun(t *testing.T) {
 	s, files := taskSupervisor(t, `echo run >> "$RUNS"; touch "$MARK"`)
 	names := []string{"migrate", "api", "api2"}
-	for i, err := range s.StartTogether(names, untilReady(10*time.Second)) {
-		if err != nil {
-			t.Errorf("%s: %v", names[i], err)
+	for i, res := range s.StartTogether(names, untilReady(10*time.Second)) {
+		if res.Err != nil {
+			t.Errorf("%s: %v", names[i], res.Err)
 		}
 	}
-	runs := func() int {
-		data, _ := os.ReadFile(filepath.Join(files, "runs"))
-		return strings.Count(string(data), "run")
-	}
-	if n := runs(); n != 1 {
-		t.Fatalf("the task ran %d times", n)
-	}
+	assertTaskRuns(t, files, 1)
 	if err := s.Start("migrate", untilReady(10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if n := runs(); n != 2 {
-		t.Fatalf("an explicit start ran the task %d times in all, want 2", n)
+	assertTaskRuns(t, files, 2)
+	if err := s.Restart("migrate", untilReady(10*time.Second)); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// A restart of a done task runs it again: the stop before the start is not
-// a run of the request.
-func TestRestartRunsTheTaskAgain(t *testing.T) {
-	s, files := taskSupervisor(t, `echo run >> "$RUNS"`)
-	runs := func() int {
-		data, _ := os.ReadFile(filepath.Join(files, "runs"))
-		return strings.Count(string(data), "run")
-	}
-	for want := 1; want <= 2; want++ {
-		var err error
-		if want == 1 {
-			err = s.Start("migrate", untilReady(10*time.Second))
-		} else {
-			err = s.Restart("migrate", untilReady(10*time.Second))
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n := runs(); n != want {
-			t.Fatalf("the task ran %d times, want %d", n, want)
-		}
-	}
+	assertTaskRuns(t, files, 3)
 }
 
 // A task whose directory is missing fails before any run exists, and that

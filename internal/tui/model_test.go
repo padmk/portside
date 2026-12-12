@@ -34,12 +34,12 @@ func testModel(t *testing.T) *model {
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m.Update(ui.ConnMsg{Connected: true})
 	servers := []api.View{
-		{Name: "web", Group: "shop", Enabled: true, Status: api.Running},
-		{Name: "api", Group: "shop", Enabled: true, Status: api.Running},
-		{Name: "worker", Group: "shop", Enabled: true, Status: api.Crashed},
-		{Name: "mailer", Group: "shop", Status: api.Stopped},
-		{Name: "blog", Enabled: true, Status: api.Stopped},
-		{Name: "chatty", Enabled: true, Status: api.Running},
+		{Name: "web", Group: "shop", Enabled: true, Status: api.Running, CanStop: true, CanRestart: true},
+		{Name: "api", Group: "shop", Enabled: true, Status: api.Running, CanStop: true, CanRestart: true},
+		{Name: "worker", Group: "shop", Enabled: true, Status: api.Crashed, CanStart: true},
+		{Name: "mailer", Group: "shop", Status: api.Stopped, CanStart: true},
+		{Name: "blog", Enabled: true, Status: api.Stopped, CanStart: true},
+		{Name: "chatty", Enabled: true, Status: api.Running, CanStop: true, CanRestart: true},
 	}
 	// The group actions as the daemon sends them with the state.
 	m.Update(ui.StateMsg{State: &api.State{Groups: []string{"shop"}, Servers: servers, GroupActions: api.GroupActionsOf(servers)}})

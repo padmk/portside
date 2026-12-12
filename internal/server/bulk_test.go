@@ -210,9 +210,14 @@ func TestBulkGroupsTakeGroupTargets(t *testing.T) {
 		return config.Server{Name: name, Group: group, Dir: t.TempDir(), Enabled: enabled, Restart: config.RestartNo, Stop: time.Second, Cmd: "sleep 60"}
 	}
 	// The group shop holds the server api and the disabled web; the group
-	// api, named like shop's server, holds db; blog has no group.
+	// api, named like shop's server, holds db; blog has no group. app, in
+	// the group dep, needs pg, in base, which takes a while to stop.
+	pg := server("pg", "base", true)
+	pg.Stop, pg.Cmd = 5*time.Second, `trap 'sleep 1; exit 0' INT; echo up; while :; do sleep 0.1; done`
+	app := server("app", "dep", true)
+	app.DependsOn = []string{"pg"}
 	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{
-		server("api", "shop", true), server("web", "shop", false), server("db", "api", true), server("blog", "", true),
+		server("api", "shop", true), server("web", "shop", false), server("db", "api", true), server("blog", "", true), app, pg,
 	}}
 	sup, call := apiServer(t, cfg)
 	bulk := func(body string) {
@@ -270,9 +275,43 @@ func TestBulkGroupsTakeGroupTargets(t *testing.T) {
 	if err := json.Unmarshal(out, &st); code != http.StatusOK || err != nil {
 		t.Fatalf("state: %d %v", code, err)
 	}
-	wantActions := map[string]api.GroupActions{"shop": {Start: 1}, "api": {Stop: 1, Restart: 1}, "": {Stop: 1, Restart: 1}}
+	wantActions := map[string]api.GroupActions{"shop": {Start: 1}, "api": {Stop: 1, Restart: 1}, "": {Stop: 1, Restart: 1}, "dep": {Start: 1}, "base": {Start: 1}}
 	if !maps.Equal(st.GroupActions, wantActions) {
 		t.Errorf("groupActions %+v, want %+v", st.GroupActions, wantActions)
+	}
+
+	// app runs while its prerequisite pg stops: the daemon would answer a
+	// restart of app busy, so its view offers none and a group restart
+	// takes no member.
+	bulk(`{"action":"start","groups":["dep"]}`)
+	for _, n := range []string{"pg", "app"} {
+		waitView(t, sup, n, n+" running", func(v api.View) bool { return v.Status == api.Running })
+	}
+	if v := viewNamed(t, sup, "app"); !v.CanRestart {
+		t.Fatalf("app running with pg running: CanRestart false, want true")
+	}
+	time.Sleep(300 * time.Millisecond) // pg's trap is set
+	stopped := make(chan error, 1)
+	go func() { stopped <- sup.Stop("pg") }()
+	waitView(t, sup, "pg", "stopping", func(v api.View) bool { return v.Status == api.Stopping })
+	if v := viewNamed(t, sup, "app"); v.Status != api.Running || v.CanRestart || v.CanStart || !v.CanStop {
+		t.Errorf("app while pg stops: %s, CanStart %v, CanStop %v, CanRestart %v; want running offering only Stop", v.Status, v.CanStart, v.CanStop, v.CanRestart)
+	}
+	code, out = call(http.MethodGet, "/api/state", "")
+	if err := json.Unmarshal(out, &st); code != http.StatusOK || err != nil {
+		t.Fatalf("state: %d %v", code, err)
+	}
+	if got := st.GroupActions["dep"]; got != (api.GroupActions{Stop: 1}) {
+		t.Errorf("groupActions of dep while pg stops: %+v, want only a stop", got)
+	}
+	if code, body := call(http.MethodPost, "/api/servers/app/restart", "{}"); !busyReply(code, body) {
+		t.Errorf("a restart of app while pg stops: %d %s, want 409 %s", code, body, busyBody)
+	}
+	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"restart","groups":["dep"]}`); code != http.StatusOK || bytes.Contains(body, []byte(`"name"`)) {
+		t.Errorf("a group restart of dep while pg stops: %d %s, want no target", code, body)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
 	}
 }
 

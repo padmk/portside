@@ -186,7 +186,7 @@ func (f *fakeDaemon) handler(token, epoch string) http.Handler {
 				return
 			}
 			f.text, f.rev = body.Text, "r"+strconv.Itoa(len(f.puts)+1)
-			reply(http.StatusOK, api.State{Servers: []api.View{{Name: "web", Status: api.Running, Stale: true}}})
+			reply(http.StatusOK, api.State{Servers: []api.View{{Name: "web", Status: api.Running, Stale: true, CanStop: true, CanRestart: true}}})
 		case "GET /api/free-port":
 			reply(http.StatusOK, map[string]int{"port": f.freePort})
 		case "POST /api/servers":

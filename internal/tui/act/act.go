@@ -195,7 +195,7 @@ func ConfirmDelete(env *ui.Env, v api.View) tea.Cmd {
 		return ui.Notice(ui.LevelWarn, v.Name+" is a temporary copy, not in the config; stop it to remove it.")
 	}
 	body := "Remove " + v.Name + " from the config?"
-	if v.CanStop() {
+	if v.CanStop {
 		body += " It is stopped first."
 	}
 	return msg(ui.ConfirmMsg{

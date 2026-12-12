@@ -13,9 +13,9 @@ import (
 //
 //	WriteSignal, CloseConn, Discard, StartFailed  nil acknowledgment
 //	Retire                     Retired
-//	Stage                      runview.Staged
-//	RunEffect Publish          runview.PublishDone
-//	RunEffect Launch           runview.ShimForked
+//	Stage                      Staged
+//	Publish                    Published
+//	Fork                       Forked
 //	RunEffect ProbeRun         runview.Probed, same Try
 //	RunEffect Dial             runview.Dialed, same Try
 //	RunEffect CreateReady      runview.ReadyCreated
@@ -32,9 +32,6 @@ func answersRun(eff Effect, ev runview.Event) bool {
 	switch x := eff.(type) {
 	case WriteSignal, CloseConn, Discard, StartFailed, Log:
 		return ev == nil
-	case Stage:
-		r, ok := ev.(runview.Staged)
-		return ok && r.Run == x.Run
 	case RunEffect:
 		return answersEffect(x.E, ev)
 	}
@@ -44,15 +41,6 @@ func answersRun(eff Effect, ev runview.Event) bool {
 // answersEffect is the answer table of the run view's effects.
 func answersEffect(e runview.Effect, ev runview.Event) bool {
 	switch x := e.(type) {
-	case runview.StageDir:
-		r, ok := ev.(runview.Staged)
-		return ok && r.Run == x.Run
-	case runview.Publish:
-		r, ok := ev.(runview.PublishDone)
-		return ok && r.Run == x.Run
-	case runview.Launch:
-		r, ok := ev.(runview.ShimForked)
-		return ok && r.Run == x.Run
 	case runview.ProbeRun:
 		r, ok := ev.(runview.Probed)
 		return ok && r.Try == x.Try

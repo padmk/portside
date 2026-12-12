@@ -126,6 +126,8 @@ type waiter struct {
 	gen int
 	// copyShown says the loop showed the copy when it was asked.
 	copyShown bool
+	// admitted says the step that took the request has ended.
+	admitted bool
 }
 
 // Save variants: the write works, fails before its rename (the old file
@@ -208,7 +210,7 @@ type world struct {
 	outOrder []loop.EffectID
 	// parked are results of effects carried out and not delivered yet;
 	// they are delivered in any order, or lost with the daemon.
-	parked      map[loop.EffectID]loop.Event
+	parked      map[loop.EffectID]parkedResult
 	parkedOrder []loop.EffectID
 	// now is the fake monotonic clock; due the time each timer is due.
 	// The executor delivers a due timer before any other input.
@@ -228,6 +230,12 @@ type world struct {
 
 	trace []string
 	bad   string
+}
+
+// A stage that failed still holds its port until its answer arrives.
+type parkedResult struct {
+	effect loop.Effect
+	event  loop.Event
 }
 
 func newWorld(seed uint64, defs []loop.ServerDef) *world {
@@ -303,7 +311,7 @@ func (w *world) boot() {
 	w.epoch++
 	w.shutAll, w.shutAsked, w.closeAsked = false, false, false
 	w.out, w.outOrder, w.misc = map[loop.EffectID]loop.Effect{}, nil, nil
-	w.parked, w.parkedOrder, w.due = map[loop.EffectID]loop.Event{}, nil, map[loop.EffectID]loop.Duration{}
+	w.parked, w.parkedOrder, w.due = map[loop.EffectID]parkedResult{}, nil, map[loop.EffectID]loop.Duration{}
 	var found []rv.Found
 	for _, id := range w.dirIDs() {
 		d := w.dirs[id]
@@ -321,7 +329,7 @@ func (w *world) boot() {
 				found = append(found, rv.Found{ID: id, Server: d.server, Port: d.port, Record: d.rid, SpecOK: false})
 				continue
 			}
-			found = append(found, rv.Found{ID: id, Server: d.server, Port: d.port, Record: d.rid, SpecOK: true})
+			found = append(found, rv.Found{ID: id, Server: d.server, Port: d.port, Record: d.rid, SpecOK: true, Task: d.task})
 		}
 	}
 	var img *loop.Image
@@ -473,14 +481,14 @@ func (w *world) park(id loop.EffectID, variant int) {
 	e := w.remove(id)
 	w.log("carry out %s variant %d", describe(e), variant)
 	if res := w.exec(e, variant); res != nil {
-		w.parked[id] = res
+		w.parked[id] = parkedResult{e, res}
 		w.parkedOrder = append(w.parkedOrder, id)
 	}
 }
 
 // deliverParked delivers the parked result of effect id.
 func (w *world) deliverParked(id loop.EffectID) {
-	res := w.parked[id]
+	res := w.parked[id].event
 	delete(w.parked, id)
 	w.parkedOrder = slices.DeleteFunc(w.parkedOrder, func(x loop.EffectID) bool { return x == id })
 	w.log("deliver the result of #%d", id)
@@ -597,7 +605,17 @@ func (w *world) request(kind, server string) loop.WaiterID {
 	if x, ok := ev.(loop.Restart); ok {
 		runs = w.restartTargets(x)
 	}
+	offered := map[string]loop.View{}
+	for _, t := range targets {
+		if v, ok := w.viewOf(w.recordOf(t)); ok {
+			offered[t] = v
+		}
+	}
 	w.step(ev)
+	wt.admitted = true
+	for _, t := range ids {
+		w.waiters[t].admitted = true
+	}
 	busy := map[string]bool{}
 	for _, t := range targets {
 		o := w.waiters[ids[t]].outcome
@@ -605,6 +623,9 @@ func (w *world) request(kind, server string) loop.WaiterID {
 			busy[t] = true
 			w.restoreModel(before, t)
 		}
+	}
+	for t, v := range offered {
+		w.checkOffered(kind, t, v, busy[t])
 	}
 	for _, t := range targets {
 		// An admitted target asks for its prerequisites, also one that
@@ -624,6 +645,40 @@ func (w *world) request(kind, server string) loop.WaiterID {
 		w.last[server] = wt.prev
 	}
 	return id
+}
+
+// viewOf is the view of the record with id, also a removed one.
+func (w *world) viewOf(id loop.RecordID) (loop.View, bool) {
+	for _, v := range w.st.Views() {
+		if id != "" && v.ID == id {
+			return v, true
+		}
+	}
+	return loop.View{}, false
+}
+
+// checkOffered checks I31 for a request of kind on target t, whose view
+// before the request was v and which the guard answered busy or not: a
+// request the view offers is not busy, and a Restart of a running server
+// the view offers none is busy.
+func (w *world) checkOffered(kind, t string, v loop.View, busy bool) {
+	switch kind {
+	case "start", "start-ready", "start-together":
+		if v.CanStart && busy {
+			w.fail("I31: a Start of %s that its view offered was answered busy", t)
+		}
+	case "stop", "dismiss":
+		if v.CanStop && busy {
+			w.fail("I31: a Stop of %s that its view offered was answered busy", t)
+		}
+	case "restart", "restart-ready":
+		switch {
+		case v.CanRestart && busy:
+			w.fail("I31: a Restart of %s that its view offered was answered busy", t)
+		case !v.CanRestart && !busy && !v.Dropped && v.Status == loop.Running:
+			w.fail("I31: a Restart of running %s that its view did not offer was taken", t)
+		}
+	}
 }
 
 // restartTargets lets the restart signal the targets' runs and returns
@@ -871,7 +926,39 @@ func (w *world) exec(e loop.Effect, variant int) loop.Event {
 	case loop.Log:
 		return loop.RunResult{ID: x.ID}
 	case loop.Stage:
-		return loop.RunResult{ID: x.ID, Ev: w.runEffect(stageDirOf(x), variant)}
+		l := x.Launch
+		if variant != 0 {
+			return loop.Staged{ID: x.ID, Run: x.Run, Fail: &loop.StageFailure{Text: "could not stage the run directory"}}
+		}
+		def, _ := w.defOf(l.Name)
+		w.nextSeq++
+		w.dirs[x.Run] = &dir{id: x.Run, server: l.Name, port: l.Port, rid: string(l.Record), state: staged, daemonLock: true,
+			seq: w.nextSeq, gen: w.gen[l.Name], record: w.gen[l.Name], digest: def.Digest, task: def.Task}
+		return loop.Staged{ID: x.ID, Run: x.Run}
+	case loop.Publish:
+		d := w.dirs[x.Run]
+		if d == nil || !d.daemonLock {
+			w.fail("I10: Publish of %s with its lock released", x.Run)
+		} else if variant == 0 {
+			d.state = published
+			return loop.Published{ID: x.ID, Run: x.Run, OK: true}
+		}
+		return loop.Published{ID: x.ID, Run: x.Run}
+	case loop.Fork:
+		d := w.dirs[x.Run]
+		if d == nil || !d.daemonLock || d.state != published {
+			w.fail("I10: Fork of %s with its lock released or unpublished", x.Run)
+			return loop.Forked{ID: x.ID, Run: x.Run}
+		}
+		d.daemonLock = false
+		if variant != 0 {
+			return loop.Forked{ID: x.ID, Run: x.Run}
+		}
+		d.shim, d.child, d.alive, d.epoch, d.boot = true, true, true, w.epoch, w.bootID
+		if !w.calm {
+			d.stubborn = w.rng.IntN(3)
+		}
+		return loop.Forked{ID: x.ID, Run: x.Run, OK: true}
 	case loop.RunEffect:
 		return loop.RunResult{ID: x.ID, Ev: w.runEffect(x.E, variant)}
 	}
@@ -882,11 +969,8 @@ func (w *world) exec(e loop.Effect, variant int) loop.Event {
 // releaseLock closes the daemon's lock of run; no effect may still use it.
 func (w *world) releaseLock(run, by string) {
 	for _, e := range w.out {
-		if x, ok := e.(loop.RunEffect); ok && rv.RunOf(x.E) == run {
-			switch x.E.(type) {
-			case rv.Publish, rv.Launch:
-				w.fail("I10: %s closed the lock of %s while %s uses it", by, run, describe(e))
-			}
+		if publishOf(run)(e) || forkOf(run)(e) {
+			w.fail("I10: %s closed the lock of %s while %s uses it", by, run, describe(e))
 		}
 	}
 	if d := w.dirs[run]; d != nil {
@@ -898,36 +982,6 @@ func (w *world) runEffect(e rv.Effect, variant int) rv.Event {
 	run := rv.RunOf(e)
 	d := w.dirs[run]
 	switch x := e.(type) {
-	case rv.StageDir:
-		if variant != 0 {
-			return rv.Staged{Lane: x.Lane}
-		}
-		def, _ := w.defOf(x.Server)
-		w.nextSeq++
-		w.dirs[run] = &dir{id: run, server: x.Server, port: x.Port, rid: x.Record, state: staged, daemonLock: true,
-			seq: w.nextSeq, gen: w.gen[x.Server], record: w.gen[x.Server], digest: def.Digest, task: def.Task}
-		return rv.Staged{Lane: x.Lane, OK: true}
-	case rv.Publish:
-		if d == nil || !d.daemonLock {
-			w.fail("I10: Publish of %s with its lock released", run)
-			return rv.PublishDone{Lane: x.Lane, Outcome: rv.PublishFailed}
-		}
-		if variant != 0 {
-			return rv.PublishDone{Lane: x.Lane, Outcome: rv.PublishFailed}
-		}
-		d.state = published
-		return rv.PublishDone{Lane: x.Lane, Outcome: rv.PublishedOK}
-	case rv.Launch:
-		if d == nil || !d.daemonLock || d.state != published {
-			w.fail("I10: Launch of %s with its lock released or unpublished", run)
-			return rv.ShimForked{Lane: x.Lane}
-		}
-		d.daemonLock = false
-		d.shim, d.child, d.alive, d.epoch, d.boot = true, true, true, w.epoch, w.bootID
-		if !w.calm {
-			d.stubborn = w.rng.IntN(3)
-		}
-		return rv.ShimForked{Lane: x.Lane, OK: true}
 	case rv.ProbeRun:
 		return rv.Probed{Try: x.Try, Inputs: w.inputs(d)}
 	case rv.Dial:
@@ -1123,7 +1177,7 @@ func (w *world) deliver(id uint64) {
 // daemon's locks and connections close, the replies it owed are lost.
 func (w *world) crash() {
 	w.log("crash")
-	w.parked, w.parkedOrder = map[loop.EffectID]loop.Event{}, nil
+	w.parked, w.parkedOrder = map[loop.EffectID]parkedResult{}, nil
 	for _, id := range slices.Clone(w.outOrder) {
 		e := w.remove(id)
 		if _, ok := e.(loop.Arm); ok || w.rng.IntN(2) == 0 {
@@ -1158,7 +1212,7 @@ func (w *world) down() {
 // end.json, the daemon with them, and the boot id changes.
 func (w *world) reboot() {
 	w.log("reboot")
-	w.parked, w.parkedOrder = map[loop.EffectID]loop.Event{}, nil
+	w.parked, w.parkedOrder = map[loop.EffectID]parkedResult{}, nil
 	for _, id := range w.dirIDs() {
 		if d := w.dirs[id]; d.shim || d.alive {
 			d.shim, d.alive, d.rebooted = false, false, d.end == nil

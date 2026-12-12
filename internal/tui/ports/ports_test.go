@@ -19,7 +19,7 @@ func listener(port, pid int, cmd string) Listener {
 
 func TestRolesAndOffReasons(t *testing.T) {
 	env := &ui.Env{State: &api.State{Servers: []api.View{
-		{Name: "web", Status: api.Running, PID: 10},
+		{Name: "web", Status: api.Running, PID: 10, CanStop: true, CanRestart: true},
 		{Name: "api", Status: api.Stopped, Port: 3002},
 	}}}
 	managed := listener(3001, 10, "node")
@@ -162,7 +162,7 @@ func TestRemoteAuxiliaryPortHasNoProxyFallback(t *testing.T) {
 	cn := &client.Connection{Info: remote.Info{LocalPort: 7878}}
 	cn.Peer.Name, cn.Peer.Label = "mbp", "mbp"
 	env := &ui.Env{Session: ui.Session{Computer: "mbp", Conn: cn},
-		State: &api.State{Servers: []api.View{{Name: "web", Status: api.Running, PID: 10, Port: 3000}}}}
+		State: &api.State{Servers: []api.View{{Name: "web", Status: api.Running, PID: 10, Port: 3000, CanStop: true, CanRestart: true}}}}
 	own := listener(3000, 10, "node")
 	own.Server, own.Managed = "web", true
 	aux := listener(5432, 10, "node")

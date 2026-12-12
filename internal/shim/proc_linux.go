@@ -7,11 +7,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/padmk/portside/internal/shim/core"
+	"github.com/padmk/portside/internal/procgroup"
 )
 
 // The Linux side follows the rules observed on Darwin (proc_darwin.go)
@@ -21,43 +20,10 @@ import (
 const fdDir = "/proc/self/fd"
 
 // host is this machine's /proc and cgroup tree.
-var host = procFS{readFile: os.ReadFile, readDir: readNames, self: os.Getpid()}
-
-func readNames(name string, n int) ([]string, error) {
-	dir, err := os.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	return dir.Readdirnames(n)
-}
-
-// waitLeader blocks until the child pid has ended and returns its exit,
-// leaving it unreaped: waitid with WEXITED|WNOWAIT. For SIGCHLD, si_pid,
-// si_uid and si_status follow si_signo, si_errno, si_code and the padding
-// to the union.
-func waitLeader(pid int) (core.Exit, error) {
-	for {
-		var info unix.Siginfo
-		err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil {
-			return core.Exit{}, err
-		}
-		child := (*[3]int32)(unsafe.Add(unsafe.Pointer(&info), uintptr(8)+unsafe.Sizeof(uintptr(0))))
-		if info.Signo == int32(unix.SIGCHLD) && child[0] == int32(pid) {
-			return decode(info.Code, child[2]), nil
-		}
-	}
-}
+var host = procFS{ProcFS: procgroup.Proc, self: os.Getpid()}
 
 // members counts the live members of the run (procFS.members).
 func members(pgid int, cg string) (int, error) { return host.members(pgid, cg) }
-
-// groupPids lists the live members of group pgid from one census.
-func groupPids(pgid int) ([]int, error) { return host.groupCensus(pgid) }
 
 // procStart is pid's start in clock ticks after boot, with the boot id.
 func procStart(pid int) (string, error) {
@@ -68,9 +34,12 @@ func procStart(pid int) (string, error) {
 // procState is pid's start stamp and whether it has exited unreaped (a
 // zombie). A pid no process has fails with ENOENT.
 func procState(pid int) (start string, zombie bool, err error) {
-	state, fields, err := host.procStat(pid)
+	state, fields, err := host.Stat(pid)
 	if err != nil {
 		return "", false, err
+	}
+	if len(fields) < 20 {
+		return "", false, errors.New("short /proc stat")
 	}
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {

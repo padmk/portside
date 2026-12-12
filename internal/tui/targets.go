@@ -97,7 +97,7 @@ func serverVerb(id string, v api.View) string {
 	switch {
 	case id != "toggle":
 		return id
-	case v.CanStop():
+	case v.CanStop:
 		return "stop"
 	}
 	return "start"
@@ -132,16 +132,23 @@ func (m *model) off(id string, t ui.Selection) string {
 	}
 	switch id {
 	case "start":
-		if !v.CanStart() {
+		if !v.CanStart {
 			return "already " + string(v.Display())
 		}
 	case "stop":
-		if !v.CanStop() {
+		if !v.CanStop {
 			return "not running"
 		}
 	case "restart":
-		if !v.CanRestart() && !v.Enabled {
+		switch {
+		case v.CanRestart:
+		case v.CanStart && !v.Enabled:
 			return "disabled; S starts it anyway"
+		case v.CanStart:
+		case v.Status == api.Starting || v.Status == api.Stopping:
+			return "already " + string(v.Display())
+		default:
+			return "busy, try again in a moment"
 		}
 	case "attach":
 		if !v.HasProcess() {

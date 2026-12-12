@@ -90,6 +90,9 @@ func (s *State) answerReady(sv *Server) {
 	sv.ReadyWaiters = slices.DeleteFunc(sv.ReadyWaiters, func(w ReadyWaiter) bool {
 		o, ok := s.readyVerdict(sv, w)
 		if ok {
+			if o.Kind == OK {
+				o.Run = w.Run
+			}
 			s.reply(w.ID, o)
 		}
 		return ok
@@ -141,7 +144,7 @@ func endVerdict(r *Run) Outcome {
 	case ev.Stopped:
 		return Outcome{Kind: Withdrawn, Err: ErrStoppedNotReady}
 	case ev.End == runview.NeverRan:
-		why = spawnText(runview.SpawnNeverRan)
+		why = neverRan
 	case ev.End == runview.Rebooted:
 		why = NoteRebooted
 	case ev.Known && ev.Code == 0:

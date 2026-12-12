@@ -34,7 +34,7 @@ func (s *Supervisor) Snapshot(daemonPort int) []api.View {
 		r := s.recs[lv.Name]
 		if lv.Dropped {
 			// A removed server is shown from the run it still ends.
-			m := s.metaLocked(lv.Run)
+			m := metaIn(s.snap, lv.Run)
 			if m == nil {
 				continue
 			}
@@ -46,7 +46,7 @@ func (s *Supervisor) Snapshot(daemonPort int) []api.View {
 		if r == nil {
 			continue
 		}
-		out = append(out, s.viewLocked(r, lv, daemonPort, base, volatile))
+		out = append(out, s.viewLocked(r, lv, s.snap, daemonPort, base, volatile))
 		icons = append(icons, icon{r.cfg.Dir, r.cfg.Icon})
 	}
 	s.mu.Unlock()
@@ -67,12 +67,56 @@ func viewStatus(v loop.View, info host.RunInfo, task bool) api.Status {
 	return api.Status(v.Status)
 }
 
-// viewLocked is the public view of record r, whose loop view is lv.
-func (s *Supervisor) viewLocked(r *rec, lv loop.View, daemonPort int, base []string, volatile map[string]bool) api.View {
+// ReplyView is the view a reply to res shows: the record res answered for,
+// with its run, status, port and readiness as the step that answered
+// published them (Result), and the shell's samples only while they are
+// of that run. False when res was not admitted for a record, or when the
+// name no longer resolves to that record (it was replaced or removed
+// since): a reply then says so instead of showing what holds the name
+// now.
+func (s *Supervisor) ReplyView(res Result, daemonPort int) (*api.View, bool) {
+	if res.snap == nil || res.record == "" {
+		return nil, false
+	}
+	var lv loop.View
+	found := false
+	for _, v := range res.snap.Views {
+		if v.ID == res.record && !v.Dropped {
+			lv, found = v, true
+		}
+	}
+	if !found {
+		return nil, false
+	}
+	s.mu.Lock()
+	cur := s.recs[res.name]
+	if cur == nil || cur.record != res.record {
+		s.mu.Unlock()
+		return nil, false
+	}
+	base, volatile := s.env.Cached(s.appliedLocked().OwnEnv)
+	r := *cur
+	later := r.boundRun != lv.Run
+	if later {
+		// The samples and readiness time are of a run that followed.
+		r.runDiagnostics = runDiagnostics{boundRun: lv.Run}
+	}
+	v := s.viewLocked(&r, lv, res.snap, daemonPort, base, volatile)
+	s.mu.Unlock()
+	if later {
+		v.Tail = nil // the name's output goes on with that run's
+	}
+	v.HasIcon = IconPath(r.cfg.Dir, r.cfg.Icon) != ""
+	return &v, true
+}
+
+// viewLocked is the public view of record r, whose loop view is lv in
+// snap.
+func (s *Supervisor) viewLocked(r *rec, lv loop.View, snap *host.Snapshot, daemonPort int, base []string, volatile map[string]bool) api.View {
 	c := r.cfg
-	info, live := s.snap.Runs[lv.Run]
+	info, live := snap.Runs[lv.Run]
 	live = live && (info.Phase == loop.Live || info.Phase == loop.Spawning)
-	meta := s.metaLocked(lv.Run)
+	meta := metaIn(snap, lv.Run)
 	// A live process keeps the port and path it was started with until a
 	// restart applies an edit (reported as Stale).
 	active := c
@@ -99,8 +143,9 @@ func (s *Supervisor) viewLocked(r *rec, lv loop.View, daemonPort int, base []str
 		Listening:  r.listening,
 		// A due automatic restart is announced until its start begins.
 		RestartPending: lv.RestartPending && !lv.Starting && lv.Status != loop.Starting,
-		StartFollows:   lv.Status == loop.Stopping && (lv.Starting || lv.Wanted),
-		StopExpired:    live && info.Expired,
+		CanStart:       lv.CanStart,
+		CanStop:        lv.CanStop,
+		CanRestart:     lv.CanRestart,
 		ListenPorts:    append([]int(nil), r.listenPorts...),
 		External:       r.external,
 		Removed:        lv.Dropped,

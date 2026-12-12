@@ -7,23 +7,11 @@ import (
 	"github.com/padmk/portside/internal/shim/core"
 )
 
-// Mode is what the daemon process is doing.
-type Mode uint8
-
-const (
-	Serving   Mode = iota // admitting spawns unless the inventory blocks
-	Detaching             // detach: the core's final save, then exit (6.5)
-	StopAll               // stop-all (6.5)
-)
-
 // Kind is a run's state in the daemon (section 5).
 type Kind uint8
 
 const (
-	Reserved  Kind = iota + 1 // d1 and d2 of a spawn job
-	Cancelled                 // reserved, and d2 publishes nothing
-	Published                 // F0; the shim is being forked
-	Launched                  // d3 and d4: the shim is forked, the dial loop runs
+	Launched  Kind = iota + 1 // d4: the shim is forked, the dial loop runs
 	Resolving                 // d4 ended without a session; classify decides the job's result
 	Watched                   // Held while its session is proven, otherwise Recorded
 	Ended                     // settlement T1 to T3
@@ -157,7 +145,6 @@ func (r *Run) Held() bool {
 
 // Daemon is one daemon process.
 type Daemon struct {
-	Mode Mode
 	Runs []Run
 }
 
@@ -175,15 +162,6 @@ func (d *Daemon) Run(id string) *Run {
 		}
 	}
 	return nil
-}
-
-// Admitting is whether a spawn may be published (6.5).
-func (d *Daemon) Admitting() bool { return d.Mode == Serving }
-
-// MayPublish is the check of step d2, made under the admission lock.
-func (d *Daemon) MayPublish(id string) bool {
-	r := d.Run(id)
-	return d.Admitting() && r != nil && r.Kind == Reserved
 }
 
 // Timers lists the timers armed now, as the events they deliver. A wait's
@@ -252,10 +230,15 @@ func (d *Daemon) Step(ev Event) []Effect {
 	switch e := ev.(type) {
 	case Inventoried:
 		out = d.inventoried(e, out)
-	case Spawn:
-		out = d.spawn(e, out)
-	case CloseAdmission:
-		d.closeAdmission(e)
+	case ForkResult:
+		r := Run{ID: e.Run, Server: e.Server, Port: e.Port, Record: e.Record, Kind: Launched, Session: Idle{}}
+		if e.OK {
+			out = d.dial(&r, Inputs{Lock: LockHeld, FilesOK: true, Child: true}, out)
+		} else {
+			out = d.probe(&r, out)
+		}
+		d.Runs = append(d.Runs, r)
+		d.sortRuns()
 	default:
 		out = d.runEvent(ev, out)
 	}
@@ -266,7 +249,7 @@ func (d *Daemon) inventoried(e Inventoried, out []Effect) []Effect {
 	for _, f := range e.Found {
 		d.Runs = append(d.Runs, Run{ID: f.ID, Server: f.Server, Port: f.Port, Record: f.Record, Unknown: !f.SpecOK, Kind: Watched, Session: Idle{}})
 	}
-	slices.SortFunc(d.Runs, func(a, b Run) int { return strings.Compare(a.ID, b.ID) })
+	d.sortRuns()
 	for i := range d.Runs {
 		r := &d.Runs[i]
 		why := WhyPending
@@ -279,29 +262,8 @@ func (d *Daemon) inventoried(e Inventoried, out []Effect) []Effect {
 	return out
 }
 
-// spawn is d0's part in the run view: reserve the name and port, which
-// no run may hold (section 2.3), and stage the directory. Port 0 is no
-// port: portless servers share it.
-func (d *Daemon) spawn(e Spawn, out []Effect) []Effect {
-	taken := slices.ContainsFunc(d.Runs, func(r Run) bool { return r.Server == e.Server || e.Port != 0 && r.Port == e.Port })
-	if !d.Admitting() || taken {
-		return append(out, SpawnFailed{e.Lane, SpawnRefused}, Released{e.Lane})
-	}
-	d.Runs = append(d.Runs, Run{ID: e.Run, Server: e.Server, Port: e.Port, Record: e.Record, Kind: Reserved, Session: Idle{}})
+func (d *Daemon) sortRuns() {
 	slices.SortFunc(d.Runs, func(a, b Run) int { return strings.Compare(a.ID, b.ID) })
-	return append(out, StageDir(e))
-}
-
-// closeAdmission is a detach or a stop-all; the first one asked holds.
-// d2 publishes nothing from then on.
-func (d *Daemon) closeAdmission(e CloseAdmission) {
-	switch {
-	case d.Mode != Serving:
-	case e.All:
-		d.Mode = StopAll
-	default:
-		d.Mode = Detaching
-	}
 }
 
 // probe starts a classify attempt for r (section 6.2), ending its session.
@@ -351,7 +313,7 @@ func (d *Daemon) verdict(r *Run, in Inputs, s Hello, out []Effect) []Effect {
 	switch {
 	case !job:
 	case res.Verdict == VEnded && res.End == NeverRan:
-		out = append(out, SpawnFailed{l, SpawnNeverRan})
+		out = append(out, SpawnFailed{l})
 	default:
 		out = append(out, SpawnUnresolved{l})
 	}
@@ -361,7 +323,7 @@ func (d *Daemon) verdict(r *Run, in Inputs, s Hello, out []Effect) []Effect {
 		r.enter(Idle{})
 		return append(out, Recorded{Lane: l, Server: r.Server, Port: r.Port, Record: r.Record, Why: res.Why})
 	case VSettled:
-		return d.release(r, true, out)
+		return d.release(r, out)
 	default: // VEnded; VHeld returned above
 	}
 	// A stop is the shim's record of an executed signal (end.json, or for
@@ -387,14 +349,10 @@ func (d *Daemon) held(r *Run) Held {
 
 // release drops r: it holds no name or port from now on. A settled
 // run's directory is removed, best effort.
-func (d *Daemon) release(r *Run, settled bool, out []Effect) []Effect {
+func (d *Daemon) release(r *Run, out []Effect) []Effect {
 	l := r.lane()
 	d.Runs = slices.DeleteFunc(d.Runs, func(x Run) bool { return x.ID == l.Run })
-	out = append(out, Released{l})
-	if settled {
-		out = append(out, Remove{l})
-	}
-	return out
+	return append(out, Released{l}, Remove{l})
 }
 
 func (d *Daemon) runEvent(ev Event, out []Effect) []Effect {
@@ -411,10 +369,6 @@ func (d *Daemon) runEvent(ev Event, out []Effect) []Effect {
 	}
 	l := r.lane()
 	switch e := ev.(type) {
-	case Cancel:
-		if r.Kind == Reserved {
-			r.Kind = Cancelled
-		}
 	case Withdraw:
 		// The core no longer wants the request: a later one is numbered
 		// above it, and its ack, should it come, is dropped.
@@ -432,30 +386,6 @@ func (d *Daemon) runEvent(ev Event, out []Effect) []Effect {
 			r.Sig = SigReq{Sig: e.Sig}
 			out = d.sendSignal(r, out)
 		}
-	case Staged:
-		if !e.OK {
-			out = append(out, SpawnFailed{l, SpawnFailedStage})
-			return d.release(r, false, out)
-		}
-		out = append(out, Publish{l})
-	case PublishDone:
-		switch e.Outcome {
-		case PublishedOK:
-			r.Kind = Published
-			return append(out, Launch{l})
-		case PublishFailed:
-			out = append(out, SpawnFailed{l, SpawnFailedRename})
-		case PublishCancelled:
-			out = append(out, SpawnFailed{l, SpawnCancelled})
-		}
-		return d.release(r, false, out)
-	case ShimForked:
-		if !e.OK { // classify reads the free lock and answers the job
-			r.Kind = Resolving
-			return d.probe(r, out)
-		}
-		r.Kind = Launched
-		out = d.dial(r, Inputs{Lock: LockHeld, FilesOK: true, Child: true}, out)
 	case Redial:
 		out = d.dial(r, Inputs{Lock: LockHeld, FilesOK: true, Child: true}, out)
 	case ChildExited, StartTimeout, Backoff:
@@ -623,7 +553,7 @@ func (d *Daemon) settle(r *Run, ev Event, out []Effect) []Effect {
 			out = append(out, CreateSettled{l})
 		}
 	case Fired:
-		out = d.release(r, true, out)
+		out = d.release(r, out)
 	}
 	return out
 }

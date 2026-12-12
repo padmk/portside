@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/padmk/portside/internal/procgroup"
 	"github.com/padmk/portside/internal/shim"
 	"github.com/padmk/portside/internal/supervisor/runview"
 )
@@ -45,7 +46,7 @@ func groupObs(child shim.Child) runview.GroupObs {
 // the members of its group.
 func Survivors(child shim.Child) ([]int, error) {
 	if child.Cgroup == "" {
-		return shim.GroupPids(child.PGID)
+		return procgroup.Members(child.PGID)
 	}
 	data, err := os.ReadFile(filepath.Join(cgroupRoot, child.Cgroup, "cgroup.procs"))
 	if errors.Is(err, fs.ErrNotExist) {

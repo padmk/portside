@@ -2,10 +2,10 @@ package check
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/padmk/portside/internal/supervisor/loop"
-	rv "github.com/padmk/portside/internal/supervisor/runview"
 )
 
 // The invariants, each written from the user's requests and the world's
@@ -62,8 +62,7 @@ import (
 //	I25 a task no one asked for and the state file did not want at the
 //	    daemon's start runs again only for a start that is not an
 //	    automatic restart (an automatic restart needs no fresh run of it)
-//	I26 a spawn is refused only for a name or a port (0 is none) a run
-//	    directory holds
+//	I26 only another reservation of the same nonzero port blocks a start
 //	I27 a start never fails on a Stop of a prerequisite the user asked
 //	    before it (decision 6)
 //	I28 a dismiss of a shown copy that did not stop the copy's own run
@@ -73,6 +72,12 @@ import (
 //	    daemon, of it or of a server that needs it, or for a restored
 //	    server that needs it, or for the restart of a child that ended
 //	    under it: a restore launches enabled servers only
+//	I31 a Start, Stop or Restart a server's view offers is not answered
+//	    busy, and a Restart of a running server its view does not offer
+//	    is
+//	I32 a Start or Restart is answered Accepted only when it does not
+//	    wait for readiness, its server depends on others, and only in
+//	    the step that took it
 //	L4  a daemon left quiet runs no child of a definition that changed
 //	    or left while it ran (a child of an earlier daemon excepted: its
 //	    definition is not on record)
@@ -109,19 +114,15 @@ func (w *world) onEmit(e loop.Effect) {
 		}
 	case loop.StartFailed:
 		w.checkDependencyDeadline(x)
-		w.checkRefused(x)
+		w.checkPortConflict(x)
+		w.checkStopOrder(x)
 		w.failSeq[x.Server] = w.nextSeq
 		delete(w.barrier, x.Server) // its start ended: no barrier holds the next one
 	case loop.Stage:
-		w.checkStaged(e, stageDirOf(x))
-	case loop.RunEffect:
-		switch y := x.E.(type) {
-		case rv.StageDir:
-			w.checkStaged(e, y)
-		case rv.Publish, rv.Launch:
-			if w.closeAsked {
-				w.fail("I9: %s after Close", describe(e))
-			}
+		w.checkStaged(x)
+	case loop.Publish, loop.Fork:
+		if w.closeAsked {
+			w.fail("I9: %s after Close", describe(e))
 		}
 	}
 }
@@ -138,9 +139,11 @@ func (w *world) onReply(r loop.Reply) {
 	if wt.replies > 1 {
 		w.fail("I3: waiter %d (%s %s) answered twice", r.Waiter, wt.kind, wt.server)
 	}
-	if w.last[wt.server].waiter == r.Waiter {
+	if w.last[wt.server].waiter == r.Waiter && r.Outcome.Kind != loop.Accepted {
+		// An accepted start is still owed: it goes on.
 		w.owed[wt.server] = false
 	}
+	w.checkAccepted(wt, r)
 	if k := r.Outcome.Kind; (k == loop.Refused || k == loop.Unknown || k == loop.Busy) && w.last[wt.server].waiter == r.Waiter {
 		w.last[wt.server] = wt.prev
 	}
@@ -180,6 +183,22 @@ func (w *world) onReply(r loop.Reply) {
 		if w.disk != nil && slices.Contains(w.disk.Wanted, w.recordOf(wt.server)) {
 			w.fail("I2: Stop of %s answered OK while the state file wants it", wt.server)
 		}
+	}
+}
+
+// checkAccepted checks I32 for the reply r to wt.
+func (w *world) checkAccepted(wt *waiter, r loop.Reply) {
+	if r.Outcome.Kind != loop.Accepted {
+		return
+	}
+	def, ok := w.defOf(wt.server)
+	switch {
+	case wt.kind != "start" && wt.kind != "restart" && wt.kind != "start-together":
+		w.fail("I32: %s %s answered Accepted", wt.kind, wt.server)
+	case !ok || len(def.DependsOn) == 0:
+		w.fail("I32: %s of %s, which depends on nothing, answered Accepted", wt.kind, wt.server)
+	case wt.admitted:
+		w.fail("I32: %s of %s answered Accepted after the step that took it", wt.kind, wt.server)
 	}
 }
 
@@ -285,37 +304,37 @@ func (w *world) latest(server string) *dir {
 }
 
 // checkStage is I18 to I20, I22, I23 and I25, for a run about to be staged.
-func (w *world) checkStage(y rv.StageDir) {
-	def, ok := w.defOf(y.Server)
+func (w *world) checkStage(y loop.Launch) {
+	def, ok := w.defOf(y.Name)
 	if !ok || def.Port != y.Port {
-		w.fail("I20: %s staged with port %d, and its definition is %+v (held %v)", y.Server, y.Port, def, ok)
+		w.fail("I20: %s staged with port %d, and its definition is %+v (held %v)", y.Name, y.Port, def, ok)
 		return
 	}
-	if !w.recordSaved(loop.RecordID(y.Record), y.Server) {
-		w.fail("I30: %s staged for record %s before the state file saved that record", y.Server, y.Record)
+	if !w.recordSaved(y.Record, y.Name) {
+		w.fail("I30: %s staged for record %s before the state file saved that record", y.Name, y.Record)
 	}
-	if !def.Enabled && w.askedIn[y.Server] != w.epoch && !w.neededBy(y.Server) && !(w.autoDue[y.Server] && w.autoIn[y.Server] == w.epoch) {
-		w.fail("I29: disabled %s staged while this daemon was not asked for it or a server that needs it", y.Server)
+	if !def.Enabled && w.askedIn[y.Name] != w.epoch && !w.neededBy(y.Name) && !(w.autoDue[y.Name] && w.autoIn[y.Name] == w.epoch) {
+		w.fail("I29: disabled %s staged while this daemon was not asked for it or a server that needs it", y.Name)
 	}
-	if y.Server == copyDef.Name && w.copyBoot != w.bootID {
+	if y.Name == copyDef.Name && w.copyBoot != w.bootID {
 		w.fail("I22: the temporary copy is staged under boot %d, asked under %d", w.bootID, w.copyBoot)
 	}
-	for _, id := range w.barrier[y.Server] {
+	for _, id := range w.barrier[y.Name] {
 		if w.dirs[id].alive {
-			w.fail("I19: %s staged while %s of the restart still runs", y.Server, id)
+			w.fail("I19: %s staged while %s of the restart still runs", y.Name, id)
 		}
 	}
-	delete(w.barrier, y.Server)
-	for _, id := range w.lineage[y.Server] {
+	delete(w.barrier, y.Name)
+	for _, id := range w.lineage[y.Name] {
 		if w.dirs[id].alive {
-			w.fail("I23: %s staged while %s of a record dropped before it was added still runs", y.Server, id)
+			w.fail("I23: %s staged while %s of a record dropped before it was added still runs", y.Name, id)
 		}
 	}
-	delete(w.lineage, y.Server)
-	auto := w.autoDue[y.Server]
-	w.autoDue[y.Server] = false
-	if def.Task && !w.owed[y.Server] && !w.restored[y.Server] && w.onlyAuto(y.Server) {
-		w.fail("I25: task %s runs again for automatic restarts alone", y.Server)
+	delete(w.lineage, y.Name)
+	auto := w.autoDue[y.Name]
+	w.autoDue[y.Name] = false
+	if def.Task && !w.owed[y.Name] && !w.restored[y.Name] && w.onlyAuto(y.Name) {
+		w.fail("I25: task %s runs again for automatic restarts alone", y.Name)
 	}
 	for _, n := range w.chain(def) {
 		p, ok := w.defOf(n)
@@ -327,13 +346,13 @@ func (w *world) checkStage(y rv.StageDir) {
 		case ok && task && auto && !slices.Contains(def.DependsOn, n):
 			// An automatic restart needs only its direct tasks.
 		case !ok:
-			w.fail("I18: %s staged while its prerequisite %s is not configured", y.Server, n)
+			w.fail("I18: %s staged while its prerequisite %s is not configured", y.Name, n)
 		case task:
 			if !w.taskDone(n) {
-				w.fail("I18: %s staged while its prerequisite task %s is not done", y.Server, n)
+				w.fail("I18: %s staged while its prerequisite task %s is not done", y.Name, n)
 			}
 		case !w.serverReady(n):
-			w.fail("I18: %s staged while its prerequisite %s has no run reported ready and read running", y.Server, n)
+			w.fail("I18: %s staged while its prerequisite %s has no run reported ready and read running", y.Name, n)
 		}
 	}
 }
@@ -413,19 +432,63 @@ func (w *world) followReady() {
 	}
 }
 
-// checkRefused is I26: a spawn is refused only for a name or a port (0
-// is none) a run directory holds.
-func (w *world) checkRefused(x loop.StartFailed) {
-	if x.Err != "the name or port is held by another run" {
+// checkPortConflict is I26 for a conflict detected by the loop. A
+// staging still outstanding can hold a port before it has a directory.
+func (w *world) checkPortConflict(x loop.StartFailed) {
+	portText, other, ok := strings.Cut(x.Err, " is in use by ")
+	if !ok || !strings.HasPrefix(portText, "port ") {
 		return
 	}
-	def, _ := w.defOf(x.Server)
+	def, configured := w.defOf(x.Server)
+	if !configured || def.Port == 0 || portText != "port "+strconv.Itoa(def.Port) || other == x.Server {
+		w.fail("I26: %s refused for an invalid port conflict: %s", x.Server, x.Err)
+		return
+	}
 	for _, d := range w.dirs {
-		if d.state != gone && (d.server == x.Server || def.Port != 0 && d.port == def.Port) {
+		if d.state != gone && d.server == other && d.port == def.Port {
 			return
 		}
 	}
-	w.fail("I26: the start of %s was refused while no run holds its name or port", x.Server)
+	holds := func(e loop.Effect) bool {
+		switch x := e.(type) {
+		case loop.Stage:
+			return x.Launch.Port == def.Port && x.Launch.Name == other
+		case loop.Discard:
+			// A failed rename holds the reservation until the cleanup
+			// answer, even after the worker removed the directory.
+			d := w.dirs[x.Run]
+			return d != nil && d.port == def.Port && d.server == other
+		}
+		return false
+	}
+	for _, e := range w.out {
+		if holds(e) {
+			return
+		}
+	}
+	for _, p := range w.parked {
+		if holds(p.effect) {
+			return
+		}
+	}
+	w.fail("I26: %s refused for a port no other run holds: %s", x.Server, x.Err)
+}
+
+// checkStopOrder is I27 for the failure of a user's start that is still
+// owed, also one whose waiter was answered Accepted: it never fails on a
+// Stop of a prerequisite asked before it. A failure at the dependency
+// deadline is left out: the start that fails there may be an automatic
+// restart that followed the run the request joined (I24 covers it).
+func (w *world) checkStopOrder(x loop.StartFailed) {
+	n, rest, ok := strings.Cut(strings.TrimPrefix(x.Err, "dependency "), " ")
+	st := w.last[x.Server]
+	if !ok || !strings.HasPrefix(x.Err, "dependency ") || !strings.HasSuffix(rest, ": stopped") || strings.Contains(rest, "not ready after") ||
+		st.kind != reqStart || !w.owed[x.Server] {
+		return
+	}
+	if l := w.last[n]; l.kind == reqStop && l.waiter < st.waiter {
+		w.fail("I27: the start of %s (w%d) failed on the Stop of %s (w%d), asked before it", x.Server, st.waiter, n, l.waiter)
+	}
 }
 
 // checkDependencyDeadline is I24 for a start that failed: a failure for
@@ -531,31 +594,27 @@ func (w *world) waitsForSave(server string) bool {
 		return false
 	}
 	return slices.ContainsFunc(w.outOrder, func(id loop.EffectID) bool { _, ok := w.out[id].(loop.Save); return ok }) ||
-		slices.ContainsFunc(w.parkedOrder, func(id loop.EffectID) bool { _, ok := w.parked[id].(loop.Saved); return ok })
+		slices.ContainsFunc(w.parkedOrder, func(id loop.EffectID) bool { _, ok := w.parked[id].event.(loop.Saved); return ok })
 }
 
 // checkStaged checks a directory the executor is asked to stage.
-func (w *world) checkStaged(e loop.Effect, y rv.StageDir) {
+func (w *world) checkStaged(e loop.Stage) {
+	y := e.Launch
 	if w.closeAsked {
 		w.fail("I9: %s after Close", describe(e))
 	}
-	if !w.diskWants(y.Server) {
-		w.fail("I4: %s staged while the state file does not want %s", describe(e), y.Server)
+	if !w.diskWants(y.Name) {
+		w.fail("I4: %s staged while the state file does not want %s", describe(e), y.Name)
 	}
 	w.checkStage(y)
-	if w.owed[y.Server] {
-		w.owed[y.Server], w.crashArmed[y.Server] = false, false
+	if w.owed[y.Name] {
+		w.owed[y.Name], w.crashArmed[y.Name] = false, false
 	}
-	if w.crashArmed[y.Server] {
-		w.crashArmed[y.Server] = false
-		w.auto[y.Server]++
-		if w.auto[y.Server] > loop.MaxRetries {
-			w.fail("I13: %s is restarted a %d. time in a row", y.Server, w.auto[y.Server])
+	if w.crashArmed[y.Name] {
+		w.crashArmed[y.Name] = false
+		w.auto[y.Name]++
+		if w.auto[y.Name] > loop.MaxRetries {
+			w.fail("I13: %s is restarted a %d. time in a row", y.Name, w.auto[y.Name])
 		}
 	}
-}
-
-// stageDirOf is the run view's StageDir that a Stage stands for.
-func stageDirOf(x loop.Stage) rv.StageDir {
-	return rv.StageDir{Lane: rv.Lane{Run: x.Run}, Server: x.Launch.Name, Port: x.Launch.Port, Record: string(x.Launch.Record)}
 }

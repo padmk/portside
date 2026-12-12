@@ -104,7 +104,7 @@ type Host struct {
 	connSeq atomic.Uint64
 
 	st         *loop.State
-	waiters    map[loop.WaiterID]chan loop.Outcome
+	waiters    map[loop.WaiterID]chan Answer
 	nextWaiter loop.WaiterID
 	// timers are the deadlines of the outstanding Arms, sorted by
 	// deadline then id; wakeAt the deadline the wake timer is set for.
@@ -145,7 +145,7 @@ func New(cfg Config, lc loop.Config, img *loop.Image, entries []shimclient.Entry
 	h := &Host{
 		cfg: cfg, clock: cfg.Clock, in: make(chan func(), 64), done: make(chan struct{}),
 		ctx: ctx, stop: cancel,
-		waiters: map[loop.WaiterID]chan loop.Outcome{},
+		waiters: map[loop.WaiterID]chan Answer{},
 		staged:  map[loop.RunID]*shimclient.Staged{},
 		conns:   map[uint64]liveConn{},
 		runs:    map[loop.RunID]*runState{},
@@ -258,12 +258,13 @@ func (h *Host) apply(out loop.Out) {
 		h.carry(e)
 	}
 	if len(out.Replies) > 0 {
-		// A waiter that wakes reads the views: they show what answered it.
+		// Each answer carries the views of the step that gave it: they
+		// show what answered it, whatever later steps publish.
 		h.publish()
 	}
 	for _, r := range out.Replies {
 		if ch, ok := h.waiters[r.Waiter]; ok {
-			ch <- h.withRunTail(r.Outcome) // buffered for its one answer
+			ch <- Answer{Outcome: h.withRunTail(r.Outcome), Snap: h.snap.Load()} // buffered for its one answer
 			delete(h.waiters, r.Waiter)
 		}
 	}

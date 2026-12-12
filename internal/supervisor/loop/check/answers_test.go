@@ -20,6 +20,7 @@ func TestAnswers(t *testing.T) {
 		run  func(*world)
 	}{
 		{"a result of the wrong kind is ignored", answerWrongKind},
+		{"launch answers must match the effect and run", answerWrongLaunch},
 		{"a probe or dial answer of another run or attempt is ignored", answerWrongAttempt},
 		{"a probe answer of another attempt is ignored", answerWrongProbe},
 		{"a timer is answered only by Fired", answerWrongTimer},
@@ -96,7 +97,7 @@ func answerWrongKind(w *world) {
 	lane := rv.Lane{Run: rv.RunOf(w.out[id].(loop.RunEffect).E)}
 	for _, ev := range []loop.Event{
 		loop.RunResult{ID: id},
-		loop.RunResult{ID: id, Ev: rv.Staged{Lane: lane, OK: true}},
+		loop.Staged{ID: id, Run: lane.Run},
 		loop.RunResult{ID: id, Ev: rv.Probed{Try: rv.Try{Lane: lane}}},
 		loop.Fired{ID: id},
 		loop.Saved{ID: id},
@@ -104,6 +105,29 @@ func answerWrongKind(w *world) {
 		w.expectIgnored(w.stepOut(ev), fmt.Sprintf("%T", ev))
 	}
 	w.expectAccepted(w.stepOut(w.carry(runEffectOf[rv.Dial](""))), id, "the dial's result")
+	w.runAll(nil)
+}
+
+func answerWrongLaunch(w *world) {
+	w.request("start", "b")
+	for _, h := range []hold{stageOf(""), publishOf(""), forkOf("")} {
+		w.runAll(h)
+		id := w.mustHold(h, "launch effect")
+		if id == 0 {
+			return
+		}
+		for _, ev := range []loop.Event{
+			loop.Staged{ID: id, Run: "other"},
+			loop.Published{ID: id, Run: "other", OK: true},
+			loop.Forked{ID: id, Run: "other", OK: true},
+			loop.RunResult{ID: id},
+		} {
+			w.expectIgnored(w.stepOut(ev), fmt.Sprintf("%T for another run or effect", ev))
+		}
+		result := w.carry(h)
+		w.expectAccepted(w.stepOut(result), id, "the launch effect's result")
+		w.expectIgnored(w.stepOut(result), "a duplicate launch answer")
+	}
 	w.runAll(nil)
 }
 

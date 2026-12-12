@@ -315,6 +315,11 @@ const (
 	// Busy: the server, or the daemon, is in a transition the request
 	// cannot join; the caller may retry it in a moment.
 	Busy
+	// Accepted: a Start or Restart that does not wait for readiness, of a
+	// server that depends on others, was admitted and goes on; the step
+	// that admitted it decided nothing else for it (acceptAdmitted). The
+	// server's view tells how the start ends.
+	Accepted
 )
 
 // ErrNotStopped is the error of every NotStopped outcome.
@@ -332,10 +337,11 @@ type Outcome struct {
 	Err  string
 	// Dependency names the prerequisite whose failure failed a start.
 	Dependency string
-	// Run is the run whose end or failure answered a start: the run a
-	// start until ready was bound to, or the run a start spawned that
-	// ended before its running was proven; "" for any other answer. Its
-	// output tells why.
+	// Run is the run that answered a start: the run whose session or
+	// readiness made it OK, the run a start until ready was bound to and
+	// that failed it, or the run a start spawned that ended before its
+	// running was proven; "" for any other answer. A failure's output
+	// tells why.
 	Run RunID
 }
 
@@ -498,13 +504,24 @@ type (
 	}
 	// RunResult answers a RunEffect, WriteSignal, CloseConn or Discard.
 	// Ev is the run view's result event, nil for effects that have none.
-	// Fail says why a StageDir failed (Staged with OK false), nil when the
-	// executor gives no reason.
 	RunResult struct {
+		ID EffectID
+		Ev runview.Event
+	}
+	// Staged answers Stage. A failure leaves nothing to discard.
+	Staged struct {
 		ID   EffectID
-		Ev   runview.Event
+		Run  RunID
 		Fail *StageFailure
 	}
+	// Published answers Publish. OK means the rename happened.
+	Published struct {
+		ID  EffectID
+		Run RunID
+		OK  bool
+	}
+	// Forked answers Fork. OK means the shim process was created.
+	Forked Published
 	// Saved answers a Save; Err is "" when the image is durable.
 	Saved struct {
 		ID  EffectID
@@ -545,6 +562,9 @@ func (Stop) isEvent()          {}
 func (Shutdown) isEvent()      {}
 func (Close) isEvent()         {}
 func (Abandon) isEvent()       {}
+func (Staged) isEvent()        {}
+func (Published) isEvent()     {}
+func (Forked) isEvent()        {}
 func (RunResult) isEvent()     {}
 func (Saved) isEvent()         {}
 func (Retired) isEvent()       {}
@@ -596,18 +616,20 @@ type (
 type Effect interface{ EffectID() EffectID }
 
 type (
-	// Stage stages Run's directory for the launch it was admitted with,
-	// the run view's StageDir with its frozen definition. It is answered
-	// by runview.Staged, like StageDir.
+	// Stage prepares Run's directory and lock with the frozen definition.
 	Stage struct {
 		ID     EffectID
 		Run    RunID
 		Launch Launch
 	}
-	// RunEffect is one of the run view's effects of a run (StageDir,
-	// Publish, Launch, ProbeRun, Dial, ReadLog, CreateSettled,
-	// FireEffects, Remove, CreateReady, FireRecover). Publish and Launch
-	// carry the staged lock, which the effect owns until its result.
+	// Publish renames the staged directory. Fork hands the lock to the
+	// shim and closes the daemon's copy, even on failure.
+	Publish struct {
+		ID  EffectID
+		Run RunID
+	}
+	Fork Publish
+	// RunEffect is an effect of the run view, from d4 or the inventory.
 	RunEffect struct {
 		ID EffectID
 		E  runview.Effect
@@ -629,8 +651,9 @@ type (
 	// Discard removes a staged, unpublished directory and closes its
 	// lock.
 	Discard struct {
-		ID  EffectID
-		Run RunID
+		ID           EffectID
+		Run          RunID
+		renameFailed bool
 	}
 	// Retire takes a published run directory that must not run out of
 	// the inventory, closing the daemon's lock of it first. Its answer is
@@ -667,6 +690,8 @@ type (
 	}
 )
 
+func (e Publish) EffectID() EffectID     { return e.ID }
+func (e Fork) EffectID() EffectID        { return e.ID }
 func (e Stage) EffectID() EffectID       { return e.ID }
 func (e RunEffect) EffectID() EffectID   { return e.ID }
 func (e WriteSignal) EffectID() EffectID { return e.ID }

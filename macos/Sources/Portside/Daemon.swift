@@ -213,8 +213,9 @@ struct Server: Decodable, Identifiable, Hashable {
         let oneshot: Bool?
     }
 
-    /// The answers of the daemon's rules for the server (View's methods in
-    /// internal/api/view.go), which every daemon the app drives sends.
+    /// What the daemon decides for the server (View in internal/api/view.go;
+    /// the offers come from the lifecycle loop's view), which every daemon
+    /// the app drives sends.
     struct Rules: Decodable, Hashable {
         let display: DisplayStatus
         /// A process runs, stops, or starts with its process launched; a
@@ -222,13 +223,16 @@ struct Server: Decodable, Identifiable, Hashable {
         let hasProcess: Bool
         /// The process runs and is not stopping: its address opens.
         let isUp: Bool
-        /// No process runs and no start is under way.
+        /// The daemon takes a start and it has something to do: no process
+        /// runs, no start is under way and nothing stops.
         let canStart: Bool
-        /// A process runs that is not stopping, a start is under way, or a
-        /// start is to follow, which the stop cancels.
+        /// A process runs that is not stopping, a start, restart or
+        /// automatic restart is to follow, which the stop cancels, or a
+        /// process outlived its stop's deadline.
         let canStop: Bool
-        /// As `canStop`, except for a stopping server, which a restart under
-        /// way already starts again.
+        /// The process runs and the daemon takes a restart now: not while
+        /// the server or a server it depends on is starting, stopping or
+        /// restarting.
         let canRestart: Bool
         /// Another process holds the port of a server waiting for its
         /// automatic restart or retry: taking the port over starts it.

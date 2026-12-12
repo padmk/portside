@@ -68,18 +68,19 @@ func TestViewHealthRequired(t *testing.T) {
 	}
 }
 
+// TestGroupTargets: a group action takes the members whose view offers it,
+// a start only the enabled ones; the daemon decides the offers (loop.View).
 func TestGroupTargets(t *testing.T) {
 	members := []View{
-		{Name: "web", Enabled: true, Status: Running},
-		{Name: "worker", Enabled: false, Status: Stopped},
-		{Name: "api", Enabled: true, Status: Stopped},
-		{Name: "migrate", Enabled: true, Status: Exited, Oneshot: true, Done: true},
-		{Name: "queue", Enabled: true, Status: Crashed, RestartPending: true},
-		{Name: "cron", Enabled: true, Status: Crashed},
+		{Name: "web", Enabled: true, Status: Running, CanStop: true, CanRestart: true},
+		{Name: "worker", Status: Stopped, CanStart: true},
+		{Name: "api", Enabled: true, Status: Stopped, CanStart: true},
+		{Name: "queue", Enabled: true, Status: Crashed, RestartPending: true, CanStart: true, CanStop: true},
 		{Name: "db", Enabled: true, Status: Stopping},
-		{Name: "cache", Enabled: true, Status: Starting},
-		{Name: "search", Enabled: true, Status: Starting, PID: 4242},
-		{Name: "proxy", Enabled: true, Status: Stopping, PID: 4343, StartFollows: true},
+		{Name: "cache", Enabled: true, Status: Starting, CanStop: true},
+		// Running, but its prerequisite stops: the daemon would answer a
+		// restart busy, so it offers none.
+		{Name: "app", Enabled: true, Status: Running, CanStop: true},
 	}
 	names := func(vs []View) []string {
 		var out []string
@@ -92,14 +93,8 @@ func TestGroupTargets(t *testing.T) {
 		verb string
 		want []string
 	}{
-		// A disabled member stays stopped; a member with a process or a
-		// start under way is not started again.
-		{"start", []string{"api", "migrate", "queue", "cron"}},
-		// Stop leaves stopped, done and crashed members without a pending
-		// restart alone, and a stopping one; it cancels the start that
-		// follows a stopping member's restart. Restart takes only running
-		// members: the daemon answers the others busy.
-		{"stop", []string{"web", "queue", "cache", "search", "proxy"}},
+		{"start", []string{"api", "queue"}},
+		{"stop", []string{"web", "queue", "cache", "app"}},
 		{"restart", []string{"web"}},
 		{"delete", nil},
 	}
@@ -110,16 +105,13 @@ func TestGroupTargets(t *testing.T) {
 	}
 }
 
-// TestViewRules checks every rule a view answers for each status, and that
-// its JSON carries the same answers.
+// TestViewRules checks every rule a view derives for each status, and that
+// its JSON carries the same answers with the offers as they were set.
 func TestViewRules(t *testing.T) {
 	type rules struct {
 		Display           Display `json:"display"`
 		HasProcess        bool    `json:"hasProcess"`
 		IsUp              bool    `json:"isUp"`
-		CanStart          bool    `json:"canStart"`
-		CanStop           bool    `json:"canStop"`
-		CanRestart        bool    `json:"canRestart"`
 		HeldWhileRetrying bool    `json:"heldWhileRetrying"`
 	}
 	holder := &ports.Listener{Port: 3000, PID: 999, Command: "node"}
@@ -129,42 +121,46 @@ func TestViewRules(t *testing.T) {
 		want rules
 	}{
 		{"stopped", View{Status: Stopped},
-			rules{Display: "stopped", CanStart: true}},
+			rules{Display: "stopped"}},
 		{"stopped, port held", View{Status: Stopped, External: holder},
-			rules{Display: DisplayExternal, CanStart: true}},
+			rules{Display: DisplayExternal}},
 		{"starting, waiting for its dependencies", View{Status: Starting},
-			rules{Display: "starting", CanStop: true}},
+			rules{Display: "starting"}},
 		{"starting, process launched", View{Status: Starting, PID: 4242},
-			rules{Display: "starting", HasProcess: true, IsUp: true, CanStop: true}},
+			rules{Display: "starting", HasProcess: true, IsUp: true}},
 		{"task running", View{Status: Starting, Oneshot: true, PID: 4242},
-			rules{Display: "starting", HasProcess: true, IsUp: true, CanStop: true}},
+			rules{Display: "starting", HasProcess: true, IsUp: true}},
 		{"running", View{Status: Running, PID: 4242},
-			rules{Display: "running", HasProcess: true, IsUp: true, CanStop: true, CanRestart: true}},
+			rules{Display: "running", HasProcess: true, IsUp: true}},
 		{"running, unready", View{Status: Running, PID: 4242, Unready: true},
-			rules{Display: DisplayUnready, HasProcess: true, IsUp: true, CanStop: true, CanRestart: true}},
+			rules{Display: DisplayUnready, HasProcess: true, IsUp: true}},
 		{"stopping", View{Status: Stopping, PID: 4242},
 			rules{Display: "stopping", HasProcess: true}},
-		{"stopping, a start follows", View{Status: Stopping, PID: 4242, StartFollows: true},
-			rules{Display: "stopping", HasProcess: true, CanStop: true}},
 		{"crashed", View{Status: Crashed},
-			rules{Display: "crashed", CanStart: true}},
+			rules{Display: "crashed"}},
 		{"crashed, restart pending", View{Status: Crashed, RestartPending: true},
-			rules{Display: "crashed", CanStart: true, CanStop: true}},
+			rules{Display: "crashed"}},
 		{"crashed, restart pending, port held", View{Status: Crashed, RestartPending: true, External: holder},
-			rules{Display: "crashed", CanStart: true, CanStop: true, HeldWhileRetrying: true}},
+			rules{Display: "crashed", HeldWhileRetrying: true}},
 		{"exited", View{Status: Exited},
-			rules{Display: "exited", CanStart: true}},
-		{"exited, restart pending", View{Status: Exited, RestartPending: true},
-			rules{Display: "exited", CanStart: true, CanStop: true}},
+			rules{Display: "exited"}},
 		{"task done", View{Status: Exited, Oneshot: true, Done: true},
-			rules{Display: DisplayDone, CanStart: true}},
+			rules{Display: DisplayDone}},
 		{"blocked", View{Status: Blocked, External: holder},
-			rules{Display: "blocked", CanStart: true}},
+			rules{Display: "blocked"}},
 	}
-	for _, tt := range tests {
+	type offers struct {
+		CanStart   bool `json:"canStart"`
+		CanStop    bool `json:"canStop"`
+		CanRestart bool `json:"canRestart"`
+	}
+	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			v := tt.view
-			got := rules{v.Display(), v.HasProcess(), v.IsUp(), v.CanStart(), v.CanStop(), v.CanRestart(), v.HeldWhileRetrying()}
+			// Offers vary by case, so a rule that read them would show.
+			want := offers{CanStart: i%2 == 0, CanStop: i%3 == 0, CanRestart: i%5 == 0}
+			v.CanStart, v.CanStop, v.CanRestart = want.CanStart, want.CanStop, want.CanRestart
+			got := rules{v.Display(), v.HasProcess(), v.IsUp(), v.HeldWhileRetrying()}
 			if got != tt.want {
 				t.Errorf("rules = %+v, want %+v", got, tt.want)
 			}
@@ -179,13 +175,18 @@ func TestViewRules(t *testing.T) {
 			if sent != tt.want {
 				t.Errorf("JSON rules = %+v, want %+v in %s", sent, tt.want, data)
 			}
+			var sentOffers offers
+			if err := json.Unmarshal(data, &sentOffers); err != nil || sentOffers != want {
+				t.Errorf("JSON offers = %+v, want %+v in %s", sentOffers, want, data)
+			}
 			var back View
-			if err := json.Unmarshal(data, &back); err != nil || back.Status != v.Status || back.PID != v.PID || back.RestartPending != v.RestartPending {
+			if err := json.Unmarshal(data, &back); err != nil || back.Status != v.Status || back.PID != v.PID || back.RestartPending != v.RestartPending ||
+				back.CanStart != v.CanStart || back.CanStop != v.CanStop || back.CanRestart != v.CanRestart {
 				t.Errorf("view does not decode from its JSON: %+v, %v", back, err)
 			}
 		})
 	}
-	// Every rule is sent, also when false.
+	// Every rule and offer is sent, also when false.
 	data, err := json.Marshal(View{Status: Stopped})
 	if err != nil {
 		t.Fatal(err)
@@ -206,13 +207,13 @@ func TestViewRules(t *testing.T) {
 // them offers nothing.
 func TestDecodedViewKeepsTheDaemonsRules(t *testing.T) {
 	var sent View
-	// A stopping server whose daemon offers Stop without startFollows.
+	// A stopping server whose daemon offers Stop.
 	if err := json.Unmarshal([]byte(`{"name":"web","status":"stopping","pid":4242,
 		"display":"stopping","hasProcess":true,"isUp":false,"canStart":false,"canStop":true,"canRestart":false,"heldWhileRetrying":false}`), &sent); err != nil {
 		t.Fatal(err)
 	}
-	if !sent.CanStop() || sent.CanRestart() || !sent.HasProcess() {
-		t.Errorf("decoded rules: CanStop %v, CanRestart %v, HasProcess %v; want true, false, true", sent.CanStop(), sent.CanRestart(), sent.HasProcess())
+	if !sent.CanStop || sent.CanRestart || !sent.HasProcess() {
+		t.Errorf("decoded rules: CanStop %v, CanRestart %v, HasProcess %v; want true, false, true", sent.CanStop, sent.CanRestart, sent.HasProcess())
 	}
 	data, err := json.Marshal(sent)
 	if err != nil {
@@ -229,8 +230,8 @@ func TestDecodedViewKeepsTheDaemonsRules(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"name":"web","status":"stopped"}`), &bare); err != nil {
 		t.Fatal(err)
 	}
-	if bare.CanStart() || bare.Display() != "" {
-		t.Errorf("a view without rules: CanStart %v, Display %q; want false, empty", bare.CanStart(), bare.Display())
+	if bare.CanStart || bare.Display() != "" {
+		t.Errorf("a view without rules: CanStart %v, Display %q; want false, empty", bare.CanStart, bare.Display())
 	}
 }
 
@@ -238,10 +239,10 @@ func TestDecodedViewKeepsTheDaemonsRules(t *testing.T) {
 // apart, the members each group action applies to.
 func TestGroupActionsOf(t *testing.T) {
 	views := []View{
-		{Name: "web", Group: "shop", Enabled: true, Status: Running},
-		{Name: "worker", Group: "shop", Status: Stopped},
-		{Name: "api", Group: "shop", Enabled: true, Status: Crashed},
-		{Name: "blog", Enabled: true, Status: Stopped},
+		{Name: "web", Group: "shop", Enabled: true, Status: Running, CanStop: true, CanRestart: true},
+		{Name: "worker", Group: "shop", Status: Stopped, CanStart: true},
+		{Name: "api", Group: "shop", Enabled: true, Status: Crashed, CanStart: true},
+		{Name: "blog", Enabled: true, Status: Stopped, CanStart: true},
 	}
 	want := map[string]GroupActions{"shop": {Start: 1, Stop: 1, Restart: 1}, "": {Start: 1}}
 	if got := GroupActionsOf(views); !maps.Equal(got, want) {

@@ -62,7 +62,7 @@ func TestKillOnManagedPortDoesNotStopTheReplacementRun(t *testing.T) {
 	port, _ := strconv.Atoi(u.Port())
 	m.env.Client = client.New(port)
 
-	m.env.State = &api.State{Servers: []api.View{{Name: "web", PID: 4242, Port: 3000, Status: api.Running}}}
+	m.env.State = &api.State{Servers: []api.View{{Name: "web", PID: 4242, Port: 3000, Status: api.Running, CanStop: true, CanRestart: true}}}
 	pane := m.paneOf(keymap.ScopePorts).(*ports.Pane)
 	m.showPorts = true
 	m.syncLeft()

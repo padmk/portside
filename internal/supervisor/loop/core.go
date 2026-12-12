@@ -29,7 +29,7 @@ func (s *State) start(e Start, req Seq) {
 		return
 	}
 	// The guard comes before any intent or waiter changes.
-	if k := s.transition(sv); !s.serving() || k == inStop || k == inRestart {
+	if s.startBusy(sv) {
 		s.busy(e.Waiter)
 		return
 	}
@@ -63,7 +63,7 @@ func (s *State) start(e Start, req Seq) {
 		}
 		sv.ReadyWaiters = append(sv.ReadyWaiters, w)
 	default:
-		sv.StartWaiters = append(sv.StartWaiters, e.Waiter)
+		s.waitForStart(sv, e.Waiter, trigger == TriggerStart)
 	}
 }
 
@@ -176,7 +176,6 @@ const ErrRunChanged = "the server's run changed"
 func (s *State) stopRun(r *Run) {
 	switch r.Phase {
 	case Spawning:
-		s.feed(runview.Cancel{Lane: runview.Lane{Run: r.ID}})
 		s.armStop(r)
 	case Live:
 		s.beginStop(r)
@@ -193,7 +192,10 @@ func (s *State) report(rep runview.Report) {
 	case runview.Recorded:
 		s.recorded(x)
 	case runview.SpawnFailed:
-		s.spawnFailed(x)
+		if r := s.runs[x.Run]; r != nil && r.Phase == Spawning {
+			s.spawnFailed(r, StageFailure{Text: neverRan})
+			r.Phase = Live // the published directory still has to settle
+		}
 	case runview.SpawnUnresolved:
 		// Its starts are answered by its proof (answer), its end
 		// (answerFirstFailure) or their caller's deadline.
@@ -233,8 +235,8 @@ func (s *State) held(x runview.Held) {
 	if r.Phase != Live {
 		return
 	}
-	_, firstProof := r.launch.(proving)
-	s.transitionLaunch(r, lProven{})
+	firstProof := r.awaitingProof
+	r.awaitingProof = false
 	sv := r.sv
 	if sv.Run != r.ID {
 		if cur := s.runs[sv.Run]; cur == nil || cur.Phase != Live || !cur.Held {
@@ -255,7 +257,6 @@ func (s *State) held(x runview.Held) {
 	// so its shim ends; a session proven again keeps its expired stop, and
 	// only a new Stop signals it.
 	if s.mustStop(r) && (r.Stop == nil || firstProof && r.Stop.Expired) {
-		s.transitionLaunch(r, lReap{})
 		s.beginStop(r)
 		return
 	}
@@ -314,61 +315,29 @@ func (s *State) orphanID(x runview.Recorded) RecordID {
 	return RecordID(x.Record)
 }
 
-// spawnFailed is the spawn job's answer that the start failed. Before d2
-// nothing was published and the release follows; a run that never ran
-// was published and is settled like any other.
-func (s *State) spawnFailed(x runview.SpawnFailed) {
-	r := s.runs[x.Run]
-	if r == nil || r.Phase != Spawning {
-		return
-	}
+const neverRan = "the server never ran"
+
+// spawnFailed tells the starts why the run failed, unless they already
+// wait for its replacement.
+func (s *State) spawnFailed(r *Run, f StageFailure) {
 	sv := r.sv
-	switch {
-	case x.Why == runview.SpawnCancelled && sv.Wanted && s.serving():
-		// A Restart asked for a fresh run after the Stop that cancelled
-		// the run: it spawns once the run is released.
-	case x.Why == runview.SpawnCancelled && !s.serving():
-		s.answerStarts(r, Outcome{Kind: Busy, Err: ErrBusy})
-	case x.Why == runview.SpawnCancelled:
-		s.answerStarts(r, Outcome{Kind: Withdrawn, Err: ErrStoppedNotReady})
-	default:
-		text, status, kind := spawnText(x.Why), Crashed, Failed
-		if f := r.Fail; f != nil && x.Why == runview.SpawnFailedStage {
-			text = f.Text
-			if f.PortBusy {
-				status, kind = Blocked, PortBusy
-			}
-		}
-		r.failure = Outcome{Kind: kind, Err: text}
-		if sv.Run == r.ID && !r.Restart && sv.Start == nil {
-			sv.Status, sv.Note = status, text
-			s.markSettled(sv, s.now)
-			sv.Fail, sv.FailErr = sv.Settled, text
-			sv.Wanted, sv.Start = false, nil
-			s.answerAll(sv, Outcome{Kind: kind, Err: text})
-			name := sv.Def.Name
-			s.emit(func(id EffectID) Effect { return StartFailed{ID: id, Server: name, Err: text} })
-		}
+	kind, status := Failed, Crashed
+	if f.PortBusy {
+		kind, status = PortBusy, Blocked
 	}
-	if x.Why == runview.SpawnNeverRan {
-		r.Phase = Live
+	r.failure = Outcome{Kind: kind, Err: f.Text}
+	if sv.Run == r.ID && !r.Restart && sv.Start == nil {
+		sv.Status, sv.Note = status, f.Text
+		s.markSettled(sv, s.now)
+		sv.Fail, sv.FailErr = sv.Settled, f.Text
+		sv.Wanted, sv.Start = false, nil
+		s.answerAll(sv, r.failure)
+		name := sv.Def.Name
+		s.emit(func(id EffectID) Effect { return StartFailed{ID: id, Server: name, Err: f.Text} })
 	}
 }
 
-func spawnText(why runview.SpawnWhy) string {
-	switch why {
-	case runview.SpawnRefused:
-		return "the name or port is held by another run"
-	case runview.SpawnFailedRename:
-		return "could not publish the run directory"
-	case runview.SpawnNeverRan:
-		return "the server never ran"
-	default:
-		return "could not stage the run directory"
-	}
-}
-
-// released drops a run the run view released: the next run of its
+// released ends a reservation after cleanup or settlement. The next run of its
 // record takes its name, and a dropped record with no run left goes.
 func (s *State) released(id RunID) {
 	r := s.runs[id]

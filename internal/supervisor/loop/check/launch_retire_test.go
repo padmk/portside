@@ -2,7 +2,6 @@ package check
 
 import (
 	"github.com/padmk/portside/internal/supervisor/loop"
-	rv "github.com/padmk/portside/internal/supervisor/runview"
 )
 
 // retireOf holds the Retire of run ("" for any run).
@@ -21,14 +20,14 @@ const failRetire = 1
 // shown on the record and the run is released at once.
 func launchRetireFails(w *world) {
 	w.request("start", "a")
-	w.runAll(runEffectOf[rv.Publish](""))
-	pub := w.mustHold(runEffectOf[rv.Publish](""), "publish")
+	w.runAll(publishOf(""))
+	pub := w.mustHold(publishOf(""), "publish")
 	if pub == 0 {
 		return
 	}
-	run := rv.RunOf(w.out[pub].(loop.RunEffect).E)
+	run := w.out[pub].(loop.Publish).Run
 	w.request("stop", "a")
-	w.stepOut(w.carry(runEffectOf[rv.Publish](""))) // the publication answers OK
+	w.stepOut(w.carry(publishOf(""))) // the publication answers OK
 	w.take(retireOf(run), failRetire)
 	if w.bad != "" {
 		return
@@ -46,14 +45,14 @@ func launchRetireFails(w *world) {
 // retired, and the run is released only once the retirement answered.
 func launchRetireSucceeds(w *world) {
 	w.request("start", "a")
-	w.runAll(runEffectOf[rv.Publish](""))
-	pub := w.mustHold(runEffectOf[rv.Publish](""), "publish")
+	w.runAll(publishOf(""))
+	pub := w.mustHold(publishOf(""), "publish")
 	if pub == 0 {
 		return
 	}
-	run := rv.RunOf(w.out[pub].(loop.RunEffect).E)
+	run := w.out[pub].(loop.Publish).Run
 	w.raw("reload", "", func(id loop.WaiterID) loop.Event { return w.reloadTo(id, nil, loop.Rename{}, "") })
-	w.stepOut(w.carry(runEffectOf[rv.Publish](""))) // the publication answers OK
+	w.stepOut(w.carry(publishOf(""))) // the publication answers OK
 	retire := w.mustHold(retireOf(run), "retirement")
 	if retire == 0 {
 		return

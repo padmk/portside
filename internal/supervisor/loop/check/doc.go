@@ -19,7 +19,10 @@
 //     traces: the findings H1 to H5, the startup rule, the retry budget
 //     and on_crash, the first review's findings, single rules of the stop
 //     ladder, and one script per rule taken over from the old core.
-//     TestAnswers holds the answer contract: results of the wrong kind,
+//     TestAcceptance holds the acceptance rule in a bulk Start and a
+//     Restart: a dependent is answered Accepted in the step that took it,
+//     a server with no prerequisites only at its session, and a refusal
+//     decided in that step is the one answer. TestAnswers holds the answer contract: results of the wrong kind,
 //     run or attempt are ignored, and resources returned after a drop or
 //     Close are disposed of. TestLaunch holds the launch reservation's
 //     scripts: a fork proven after its stop was answered, a publication

@@ -3,20 +3,13 @@ package shim
 import "net"
 
 // The shim's readings of processes, exported for the daemon's side of a
-// run (internal/supervisor/shimclient), so both compare the same stamps
-// and count members by the same rules.
+// run (internal/supervisor/shimclient), so both compare the same stamps.
+// Both count a group's members with procgroup.Members.
 
 // ProcState is pid's native start stamp, as child.json records it, and
 // whether pid has exited unreaped (a zombie). A pid no process has fails
 // with ESRCH on Darwin and ENOENT on Linux.
 func ProcState(pid int) (start string, zombie bool, err error) { return procState(pid) }
-
-// GroupMembers counts the live members of process group pgid, zombies
-// left out: on Linux by the double census of /proc.
-func GroupMembers(pgid int) (int, error) { return members(pgid, "") }
-
-// GroupPids lists the live members of process group pgid.
-func GroupPids(pgid int) ([]int, error) { return groupPids(pgid) }
 
 // PeerUID is the user id of the process at the other end of c.
 func PeerUID(c *net.UnixConn) (int, error) { return peerUID(c) }

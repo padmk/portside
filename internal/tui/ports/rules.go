@@ -125,7 +125,7 @@ func Off(env *ui.Env, id string, l Listener) string {
 	switch id {
 	case "kill":
 		if RoleOf(l) == RoleManaged {
-			if v, ok := env.Server(l.Server); !ok || !v.CanStop() {
+			if v, ok := env.Server(l.Server); !ok || !v.CanStop {
 				return l.Server + " is not running"
 			}
 			return ""

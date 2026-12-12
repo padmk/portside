@@ -32,8 +32,9 @@
 // against a ledger the fake keeps apart from both cores: the core's
 // request, the status frames the daemon read on each connection, the
 // frames the shim read and the result of the kill, which each Signalled
-// must match. The fake core's runs are the reservation ledger, from an
-// accepted Spawn or the inventory to Released, and settlement has three
+// must match. The fake core's worker models staging, publication and fork
+// as separate actions, then hands the result to the run view. The loop
+// checker tests admission and cancellation. Settlement has three
 // receipts: created, created with a failed sync, and found, which only
 // the daemon that created settled may get.
 //

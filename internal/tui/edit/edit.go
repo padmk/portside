@@ -428,7 +428,7 @@ func staleNames(st *api.State) []string {
 		return nil
 	}
 	for _, v := range st.Servers {
-		if v.Stale && v.CanRestart() {
+		if v.Stale && v.CanRestart {
 			out = append(out, v.Name)
 		}
 	}

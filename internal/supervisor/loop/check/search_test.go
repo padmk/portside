@@ -336,20 +336,13 @@ func (w *world) variant(e loop.Effect) int {
 		default:
 			return saveFailAfter
 		}
-	case loop.Stage:
+	case loop.Stage, loop.Publish, loop.Fork:
 		if w.rng.IntN(10) == 0 {
 			return 1
 		}
 	case loop.RunEffect:
-		switch x.E.(type) {
-		case rv.StageDir, rv.Publish:
-			if w.rng.IntN(10) == 0 {
-				return 1
-			}
-		case rv.CreateSettled:
-			if w.rng.IntN(8) == 0 {
-				return 1
-			}
+		if _, ok := x.E.(rv.CreateSettled); ok && w.rng.IntN(8) == 0 {
+			return 1
 		}
 	case loop.Retire:
 		if w.rng.IntN(3) == 0 {

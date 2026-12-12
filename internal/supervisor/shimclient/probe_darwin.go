@@ -3,6 +3,7 @@ package shimclient
 import (
 	"golang.org/x/sys/unix"
 
+	"github.com/padmk/portside/internal/procgroup"
 	"github.com/padmk/portside/internal/shim"
 	"github.com/padmk/portside/internal/supervisor/runview"
 )
@@ -17,4 +18,4 @@ func groupObs(child shim.Child) runview.GroupObs { return plainObs(child.PGID) }
 
 // Survivors lists the live processes of a run whose shim is gone, for the
 // "End" action of a Recorded{survivors} run.
-func Survivors(child shim.Child) ([]int, error) { return shim.GroupPids(child.PGID) }
+func Survivors(child shim.Child) ([]int, error) { return procgroup.Members(child.PGID) }

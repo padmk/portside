@@ -93,8 +93,6 @@ export interface ServerView {
   tool?: string
   /** A crashed or exited server waits for its automatic restart. */
   restartPending?: boolean
-  /** A stopping server starts again once its process exits: the stop is a restart's, or a start was asked for meanwhile. */
-  startFollows?: boolean
   /** Ports the process tree listens on, when they differ from the configured port. */
   listenPorts?: number[]
   /** A copy of the configured server `origin` running in the checkout `worktree`; not in the config file. */
@@ -109,19 +107,19 @@ export interface ServerView {
   lan?: boolean
   /** The tool its command starts, such as vite or django, while networkWarning is set; picks the fix. */
   kind?: string
-  // The daemon's rules for the server (View in internal/api/view.go); every daemon the
-  // dashboard reads sends them (MIN_API in state/live.ts).
+  // What the daemon decides for the server (View in internal/api/view.go; the offers come from
+  // the lifecycle loop's view); every daemon the dashboard reads sends them (MIN_API in state/live.ts).
   /** The status to show. */
   display: DisplayStatus
   /** A process runs, stops, or starts with its process launched; a start still waiting has none. */
   hasProcess: boolean
   /** The process runs and is not shutting down: its address opens and its terminal takes input. */
   isUp: boolean
-  /** A start has something to do: no process runs and no start is under way. */
+  /** The daemon takes a start and it has something to do: no process runs, no start is under way (one would be joined) and nothing stops; during an automatic restart's wait it starts now. */
   canStart: boolean
-  /** A stop has something to do: a process runs that is not stopping, a start is under way, or a start is to follow, which the stop cancels. */
+  /** A stop has something to do: a process runs that is not stopping, a start, restart or automatic restart is to follow, which the stop cancels, or a process outlived its stop's deadline. */
   canStop: boolean
-  /** A restart has something to do: as canStop, except for a stopping server. */
+  /** The process runs and the daemon takes a restart now: not while the server or a server it depends on is starting, stopping or restarting. */
   canRestart: boolean
   /** Another process holds the port while the server waits for its automatic restart or retry: taking the port over starts it. */
   heldWhileRetrying: boolean
