@@ -162,3 +162,14 @@ func (s *Supervisor) skipMissedLocked() {
 		logMissed(r, now, nextRun)
 	}
 }
+
+// Recover brings the schedules up to date once the previous daemon's
+// state is restored (New restores it): every scheduled run whose time
+// passed while no daemon ran is skipped. Call once, before serving
+// requests.
+func (s *Supervisor) Recover() {
+	s.mu.Lock()
+	s.skipMissedLocked()
+	s.mu.Unlock()
+	s.waitOutbox()
+}

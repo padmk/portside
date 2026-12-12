@@ -17,9 +17,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/form"
 	"github.com/padmk/portside/internal/tui/overlay"
@@ -43,7 +43,7 @@ type sheet struct {
 	form     *form.Model
 	name     string
 	base     config.Spec
-	settings settingsView
+	settings api.SettingsView
 	revision string
 	// picker is the proposals list the form was opened from; esc on an
 	// unchanged form goes back to it.
@@ -86,7 +86,7 @@ type (
 	}
 	savedMsg struct {
 		seq   int
-		state *server.State
+		state *api.State
 		err   error
 	}
 	reloadMsg   struct{ seq int }
@@ -116,14 +116,14 @@ func (e *Editor) NewServer(env *ui.Env, root string) tea.Cmd {
 	if root != "" {
 		path += "?" + url.Values{"root": {root}}.Encode()
 	}
-	return load(e, env, "Looking for projects", "scan", path, func(e *Editor, r discoverReply) {
+	return load(e, env, "Looking for projects", "scan", path, func(e *Editor, r api.Suggestions) {
 		e.picker = &picker{root: r.Root, items: r.Suggestions}
 	})
 }
 
 // Settings opens the form of the top-level settings.
 func (e *Editor) Settings(env *ui.Env) tea.Cmd {
-	return load(e, env, "Loading the settings", "settings", "/api/settings", func(e *Editor, v settingsView) {
+	return load(e, env, "Loading the settings", "settings", "/api/settings", func(e *Editor, v api.SettingsView) {
 		e.sheet = &sheet{kind: settingsSheet, settings: v, revision: v.Revision, form: form.New("Settings", settingsFields(v))}
 	})
 }
@@ -278,9 +278,7 @@ func (e *Editor) openProposal(env *ui.Env, p *picker) tea.Cmd {
 	}
 	c, seq := env.Client, e.seq
 	return func() tea.Msg {
-		var r struct {
-			Port int `json:"port"`
-		}
+		var r api.FreePort
 		if err := act.Request(c, http.MethodGet, "/api/free-port", nil, &r); err != nil || r.Port <= 0 {
 			// The field stays empty: automatic, which the daemon resolves.
 			return nil
@@ -318,10 +316,7 @@ func (e *Editor) save(env *ui.Env) tea.Cmd {
 			return nil
 		}
 		method, path = http.MethodPut, "/api/settings"
-		body = struct {
-			config.Settings
-			Revision string `json:"revision"`
-		}{s, sh.revision}
+		body = api.SettingsUpdate{Settings: s, Revision: sh.revision}
 	default:
 		sp, err := specFrom(f, sh.base)
 		if errors.As(err, &fe) {
@@ -336,15 +331,12 @@ func (e *Editor) save(env *ui.Env) tea.Cmd {
 		method, path, body = http.MethodPost, "/api/servers", sp
 		if sh.kind == editServer {
 			method, path = http.MethodPut, "/api/servers/"+url.PathEscape(sh.name)
-			body = struct {
-				config.Spec
-				Revision string `json:"revision"`
-			}{sp, sh.revision}
+			body = api.ServerUpdate{Spec: sp, Revision: sh.revision}
 		}
 	}
 	f.Busy = "Saving" + env.Glyphs.Ellipsis
 	return func() tea.Msg {
-		var st server.State
+		var st api.State
 		if err := act.Request(c, method, path, body, &st); err != nil {
 			return savedMsg{seq: seq, err: err}
 		}
@@ -430,7 +422,7 @@ func joinNames(names []string) string {
 
 // staleNames are the servers that run with settings older than the
 // config's: a restart applies the change.
-func staleNames(st *server.State) []string {
+func staleNames(st *api.State) []string {
 	var out []string
 	if st == nil {
 		return nil
@@ -445,7 +437,7 @@ func staleNames(st *server.State) []string {
 
 // savedNotice says what was saved, the daemon's warnings and the running
 // servers (but skip) that keep their old settings until restarted.
-func savedNotice(what string, st *server.State, skip []string) tea.Cmd {
+func savedNotice(what string, st *api.State, skip []string) tea.Cmd {
 	level, text := ui.LevelSuccess, what
 	if st != nil && len(st.Warnings) > 0 {
 		level, text = ui.LevelWarn, text+"; "+strings.Join(st.Warnings, "; ")
@@ -532,7 +524,7 @@ func confirm(c ui.ConfirmMsg) tea.Cmd { return func() tea.Msg { return c } }
 
 // stateCmd passes the state a save returned to the panes at once, before
 // the events connection brings it, so a new server can be selected.
-func stateCmd(st *server.State) tea.Cmd {
+func stateCmd(st *api.State) tea.Cmd {
 	if st == nil {
 		return nil
 	}

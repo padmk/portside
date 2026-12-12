@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 )
 
@@ -95,12 +96,12 @@ func triggerOf(s *Supervisor) string {
 }
 
 // watchedFiles returns web's status and the files its last scan found.
-func watchedFiles(s *Supervisor) (Status, map[string]fileStamp) {
+func watchedFiles(s *Supervisor) (api.Status, map[string]fileStamp) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.currentLocked("web")
-	v, _ := s.snap.view("web")
-	return Status(v.Status), r.watch.files
+	v, _ := s.snap.View("web")
+	return api.Status(v.Status), r.watch.files
 }
 
 // The first scan only records the files; changes in a burst restart a
@@ -132,7 +133,7 @@ func TestWatchRestartsOnceAfterQuiet(t *testing.T) {
 	s.checkWatches(t0.Add(7 * time.Second))
 	waitRuns(t, runs, 2)
 	waitWatchIdle(t, s)
-	waitStatusOf(t, s, "web", Starting)
+	waitStatusOf(t, s, "web", api.Starting)
 	if log := logText(s); !strings.Contains(log, "restarting: changed src/app.py (+1 more)") || !strings.Contains(log, "stopped") {
 		t.Errorf("log: %q", log)
 	}
@@ -151,10 +152,10 @@ func TestWatchRestartsOnceAfterQuiet(t *testing.T) {
 func TestWatchDoesNotStartADownServer(t *testing.T) {
 	for _, tc := range []struct {
 		name, script string
-		status       Status
+		status       api.Status
 	}{
-		{"crashed", `echo run >> "$RUNS"; exit 1`, Crashed},
-		{"exited", `echo run >> "$RUNS"; exit 0`, Exited},
+		{"crashed", `echo run >> "$RUNS"; exit 1`, api.Crashed},
+		{"exited", `echo run >> "$RUNS"; exit 0`, api.Exited},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, dir, runs := watchSupervisor(t, tc.script)
@@ -195,7 +196,7 @@ func TestWatchIgnoresStoppedServer(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	waitRuns(t, runs, 1)
 	st, files := watchedFiles(s)
-	if st != Stopped || files != nil {
+	if st != api.Stopped || files != nil {
 		t.Errorf("status %s, scanned %v", st, files)
 	}
 }
@@ -238,7 +239,7 @@ func TestWatchRestartsDoNotStack(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "src", "app.py"), "one")
 	s.checkWatches(t0.Add(time.Second))
 	s.checkWatches(t0.Add(2 * time.Second))
-	waitStatusOf(t, s, "web", Stopping)
+	waitStatusOf(t, s, "web", api.Stopping)
 	writeFile(t, filepath.Join(dir, "src", "app.py"), "two!")
 	s.checkWatches(t0.Add(3 * time.Second))
 	waitRuns(t, runs, 2)
@@ -264,7 +265,7 @@ func TestWatchTask(t *testing.T) {
 	s.checkWatches(t0.Add(time.Second))
 	s.checkWatches(t0.Add(2 * time.Second))
 	waitRuns(t, runs, 2)
-	waitStatusOf(t, s, "web", Exited)
+	waitStatusOf(t, s, "web", api.Exited)
 	if tr := triggerOf(s); tr != triggerWatch {
 		t.Errorf("trigger %q", tr)
 	}

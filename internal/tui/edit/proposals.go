@@ -13,9 +13,9 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/form"
 	"github.com/padmk/portside/internal/tui/overlay"
@@ -24,18 +24,11 @@ import (
 	"github.com/padmk/portside/internal/viewfmt"
 )
 
-// discoverReply is GET /api/discover: the folder scanned and the projects
-// found there that the config does not run yet.
-type discoverReply struct {
-	Root        string                  `json:"root"`
-	Suggestions []server.DiscoverResult `json:"suggestions"`
-}
-
 // proposalSpec is the server a scan proposal adds, as the dashboard's
 // DiscoverPanel maps it: the directory as the config writes it, the
 // suggested command and port (0 for a project without one, automatic when
 // none was found), and the suggested stop timeout.
-func proposalSpec(p server.DiscoverResult) config.Spec {
+func proposalSpec(p api.DiscoverResult) config.Spec {
 	sp := config.Spec{Name: p.Name, Dir: p.DirConfig, Cmd: p.Cmd, Stop: p.StopAfter}
 	switch {
 	case p.NoPort:
@@ -53,7 +46,7 @@ func proposalSpec(p server.DiscoverResult) config.Spec {
 // as they are, and the ones the daemon refuses stay with its error.
 type picker struct {
 	root   string
-	items  []server.DiscoverResult
+	items  []api.DiscoverResult
 	cursor int
 	offset int
 	// marked holds the proposals space marked, by name; errs the daemon's
@@ -114,7 +107,7 @@ type addResult struct {
 type addedMsg struct {
 	seq     int
 	results []addResult
-	state   *server.State
+	state   *api.State
 }
 
 // addMarked adds the marked proposals one after another, as they are
@@ -132,7 +125,7 @@ func (e *Editor) addMarked(env *ui.Env) tea.Cmd {
 	return func() tea.Msg {
 		out := addedMsg{seq: seq}
 		for _, sp := range specs {
-			var st server.State
+			var st api.State
 			err := act.Request(c, http.MethodPost, "/api/servers", sp, &st)
 			if err == nil {
 				out.state = &st
@@ -165,7 +158,7 @@ func (e *Editor) added(msg addedMsg) tea.Cmd {
 		p.errs[r.name] = text
 		failed = append(failed, r.name)
 	}
-	p.items = slices.DeleteFunc(p.items, func(it server.DiscoverResult) bool { return slices.Contains(ok, it.Name) })
+	p.items = slices.DeleteFunc(p.items, func(it api.DiscoverResult) bool { return slices.Contains(ok, it.Name) })
 	p.cursor = min(p.cursor, len(p.items))
 	cmds := []tea.Cmd{stateCmd(msg.state)}
 	if len(failed) == 0 {

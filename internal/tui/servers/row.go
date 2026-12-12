@@ -9,7 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/theme"
 	"github.com/padmk/portside/internal/tui/ui"
 	"github.com/padmk/portside/internal/viewfmt"
@@ -47,14 +47,14 @@ type columns struct {
 
 // running reports whether the row shows CPU and memory instead of its last
 // exit.
-func running(v supervisor.View) bool {
+func running(v api.View) bool {
 	d := v.Display()
-	return d == supervisor.Display(supervisor.Running) || d == supervisor.DisplayUnready
+	return d == api.Display(api.Running) || d == api.DisplayUnready
 }
 
 // lampGlyph is the row's state glyph: the spinner while an operation the
 // UI started is pending, else the display state's glyph.
-func lampGlyph(env *ui.Env, v supervisor.View) (string, bool) {
+func lampGlyph(env *ui.Env, v api.View) (string, bool) {
 	if env.Pending[ui.ServerItem(v.Name)] != "" {
 		return env.Glyphs.Spinner[env.Frame%len(env.Glyphs.Spinner)], true
 	}
@@ -63,7 +63,7 @@ func lampGlyph(env *ui.Env, v supervisor.View) (string, bool) {
 
 // markGlyph is what stands next to the lamp whatever the width: disabled,
 // else a live process on an edited config; "" for neither.
-func markGlyph(env *ui.Env, s theme.Styles, v supervisor.View) ui.Seg {
+func markGlyph(env *ui.Env, s theme.Styles, v api.View) ui.Seg {
 	switch {
 	case !v.Enabled:
 		return ui.Seg{Text: env.Glyphs.Disabled, Style: s.Muted}
@@ -151,7 +151,7 @@ func layout(env *ui.Env, rows []row, w int) columns {
 
 // tailWidth is how wide row v's content after the name is, uncut, in
 // columns c (renderServer draws it).
-func tailWidth(env *ui.Env, v supervisor.View, c columns) int {
+func tailWidth(env *ui.Env, v api.View, c columns) int {
 	n := 0
 	if c.port > 0 && (v.Port > 0 || running(v)) {
 		n += 1 + c.port
@@ -188,7 +188,7 @@ func renderRow(env *ui.Env, s theme.Styles, r row, c columns, w int) string {
 // done/tasks for the tasks (a finished task is not a missing service).
 // The long form names the services' count ("1/3 up"), the short one
 // leaves the word out.
-func groupCount(env *ui.Env, s theme.Styles, servers []supervisor.View, long bool) []ui.Seg {
+func groupCount(env *ui.Env, s theme.Styles, servers []api.View, long bool) []ui.Seg {
 	g := env.Glyphs
 	services, up, tasks, done, crashed := 0, 0, 0, 0, 0
 	for _, v := range servers {
@@ -199,11 +199,11 @@ func groupCount(env *ui.Env, s theme.Styles, servers []supervisor.View, long boo
 			}
 		} else {
 			services++
-			if v.Status == supervisor.Running {
+			if v.Status == api.Running {
 				up++
 			}
 		}
-		if d := v.Display(); d == supervisor.Display(supervisor.Crashed) || d == supervisor.Display(supervisor.Blocked) {
+		if d := v.Display(); d == api.Display(api.Crashed) || d == api.Display(api.Blocked) {
 			crashed++
 		}
 	}
@@ -270,7 +270,7 @@ func renderHeader(env *ui.Env, s theme.Styles, r row, w int) string {
 // renderServer is the signature row: lamp and mark, tool icon, name, port,
 // CPU sparkline and memory or the last exit, then the badges in their
 // column after the widest of those.
-func renderServer(env *ui.Env, s theme.Styles, v supervisor.View, c columns, w int) string {
+func renderServer(env *ui.Env, s theme.Styles, v api.View, c columns, w int) string {
 	g := env.Glyphs
 	state := s.State(string(v.Display()))
 	glyph, pending := lampGlyph(env, v)
@@ -373,19 +373,19 @@ func sparkline(p theme.Plot, vals []float64, width int, floor float64) string {
 // short form a narrow row falls back to: a done task and when, a stop, or
 // the exit code and when, else its status word. A stop has no short form:
 // the lamp says it.
-func lastExit(env *ui.Env, s theme.Styles, v supervisor.View) (long, short string, style lipgloss.Style) {
+func lastExit(env *ui.Env, s theme.Styles, v api.View) (long, short string, style lipgloss.Style) {
 	d := v.Display()
 	style = s.StateWord(string(d))
 	now := env.Now()
 	switch {
-	case d == supervisor.DisplayDone:
+	case d == api.DisplayDone:
 		if v.ExitedAt != nil {
 			return "done " + ago(*v.ExitedAt, now), "done", style
 		}
 		return "done", "done", style
-	case d == supervisor.Display(supervisor.Stopped):
+	case d == api.Display(api.Stopped):
 		return "stopped", "", style
-	case v.ExitCode != nil && v.ExitedAt != nil && (d == supervisor.Display(supervisor.Exited) || d == supervisor.Display(supervisor.Crashed)):
+	case v.ExitCode != nil && v.ExitedAt != nil && (d == api.Display(api.Exited) || d == api.Display(api.Crashed)):
 		code := fmt.Sprintf("exit %d", *v.ExitCode)
 		return code + env.Glyphs.Separator + ago(*v.ExitedAt, now), code, style
 	}
@@ -412,7 +412,7 @@ func ago(t, now time.Time) string {
 // badgeSegs are the row's badges, state first (unready, config changed,
 // disabled), then network exposure, task, schedule, watch and temporary
 // copy: icons in a set that has them, else words.
-func badgeSegs(env *ui.Env, s theme.Styles, v supervisor.View) []ui.Seg {
+func badgeSegs(env *ui.Env, s theme.Styles, v api.View) []ui.Seg {
 	g := env.Glyphs
 	icons := g.Task != ""
 	badge := func(icon, word string) string {

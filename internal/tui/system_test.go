@@ -8,10 +8,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/remote"
 	"github.com/padmk/portside/internal/tui/ui"
 )
@@ -51,12 +50,12 @@ func TestOnReplacesTheSessionAndDropsLateReplies(t *testing.T) {
 	if historyHas(m, "restart web") || len(m.env.Pending) != 0 {
 		t.Error("the previous computer's reply reached the new session")
 	}
-	old := &server.State{Servers: []supervisor.View{{Name: "web", Status: supervisor.Running}}}
+	old := &api.State{Servers: []api.View{{Name: "web", Status: api.Running}}}
 	m.Update(ui.GenMsg{Gen: 0, Msg: ui.StateMsg{State: old}})
 	if m.env.State != nil {
 		t.Fatal("a snapshot of the previous session's stream was taken")
 	}
-	now := &server.State{Servers: []supervisor.View{{Name: "db", Status: supervisor.Running}}}
+	now := &api.State{Servers: []api.View{{Name: "db", Status: api.Running}}}
 	m.Update(ui.GenMsg{Gen: 1, Msg: ui.StateMsg{State: now}})
 	if m.env.State != now || m.env.Selected != ui.ServerItem("db") {
 		t.Fatalf("the new session's snapshot: state %v, selected %+v", m.env.State == now, m.env.Selected)
@@ -78,7 +77,7 @@ func TestRestartDaemonAsksWithBothVersions(t *testing.T) {
 	app.Version = "0.12.0"
 	m := testModel(t)
 	st := *m.env.State
-	st.Daemon = server.Health{Version: "0.11.0", PID: 42, Port: 7878, StartedAt: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)}
+	st.Daemon = api.Daemon{Version: "0.11.0", PID: 42, Port: 7878, StartedAt: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)}
 	m.Update(ui.StateMsg{State: &st})
 
 	drive(m, m.execute("restart-daemon"))
@@ -91,7 +90,7 @@ func TestRestartDaemonAsksWithBothVersions(t *testing.T) {
 func TestTopBarPortOpensTheDaemonDetails(t *testing.T) {
 	m := testModel(t)
 	st := *m.env.State
-	st.Daemon = server.Health{Version: "dev", PID: 7, Port: 7988}
+	st.Daemon = api.Daemon{Version: "dev", PID: 7, Port: 7988}
 	st.Config.StateDir = "/state"
 	m.Update(ui.StateMsg{State: &st})
 	m.screen()

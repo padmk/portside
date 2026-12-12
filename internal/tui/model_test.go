@@ -11,10 +11,9 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/live"
 	"github.com/padmk/portside/internal/tui/overlay"
@@ -34,16 +33,16 @@ func testModel(t *testing.T) *model {
 	m.env.Now = func() time.Time { return now }
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m.Update(ui.ConnMsg{Connected: true})
-	servers := []supervisor.View{
-		{Name: "web", Group: "shop", Enabled: true, Status: supervisor.Running},
-		{Name: "api", Group: "shop", Enabled: true, Status: supervisor.Running},
-		{Name: "worker", Group: "shop", Enabled: true, Status: supervisor.Crashed},
-		{Name: "mailer", Group: "shop", Status: supervisor.Stopped},
-		{Name: "blog", Enabled: true, Status: supervisor.Stopped},
-		{Name: "chatty", Enabled: true, Status: supervisor.Running},
+	servers := []api.View{
+		{Name: "web", Group: "shop", Enabled: true, Status: api.Running},
+		{Name: "api", Group: "shop", Enabled: true, Status: api.Running},
+		{Name: "worker", Group: "shop", Enabled: true, Status: api.Crashed},
+		{Name: "mailer", Group: "shop", Status: api.Stopped},
+		{Name: "blog", Enabled: true, Status: api.Stopped},
+		{Name: "chatty", Enabled: true, Status: api.Running},
 	}
 	// The group actions as the daemon sends them with the state.
-	m.Update(ui.StateMsg{State: &server.State{Groups: []string{"shop"}, Servers: servers, GroupActions: supervisor.GroupActionsOf(servers)}})
+	m.Update(ui.StateMsg{State: &api.State{Groups: []string{"shop"}, Servers: servers, GroupActions: api.GroupActionsOf(servers)}})
 	return m
 }
 
@@ -147,14 +146,14 @@ func TestFirstSnapshotSelectsTheServerThatNeedsAttention(t *testing.T) {
 		t.Errorf("after j and a snapshot: %+v, want mailer", m.env.Selected)
 	}
 	for _, c := range []struct {
-		servers []supervisor.View
+		servers []api.View
 		want    string
 	}{
-		{[]supervisor.View{{Name: "a", Status: supervisor.Stopped}, {Name: "b", Status: supervisor.Running}}, "b"},
-		{[]supervisor.View{{Name: "a", Status: supervisor.Running}, {Name: "b", Status: supervisor.Running, Unready: true}}, "b"},
-		{[]supervisor.View{{Name: "a", Status: supervisor.Stopped}, {Name: "b", Status: supervisor.Stopped}}, "a"},
-		{[]supervisor.View{{Name: "a", Status: supervisor.Running}, {Name: "b", Status: supervisor.Exited, ExitCode: new(1)}}, "b"},
-		{[]supervisor.View{{Name: "a", Status: supervisor.Stopped}, {Name: "b", Status: supervisor.Exited, ExitCode: new(0)}}, "a"},
+		{[]api.View{{Name: "a", Status: api.Stopped}, {Name: "b", Status: api.Running}}, "b"},
+		{[]api.View{{Name: "a", Status: api.Running}, {Name: "b", Status: api.Running, Unready: true}}, "b"},
+		{[]api.View{{Name: "a", Status: api.Stopped}, {Name: "b", Status: api.Stopped}}, "a"},
+		{[]api.View{{Name: "a", Status: api.Running}, {Name: "b", Status: api.Exited, ExitCode: new(1)}}, "b"},
+		{[]api.View{{Name: "a", Status: api.Stopped}, {Name: "b", Status: api.Exited, ExitCode: new(0)}}, "a"},
 	} {
 		if got := firstToShow(c.servers).Name; got != c.want {
 			t.Errorf("firstToShow %+v = %s, want %s", c.servers, got, c.want)
@@ -583,7 +582,7 @@ func TestToastsSelectTheirServerAndCoalesce(t *testing.T) {
 	m := testModel(t)
 	st := *m.env.State
 	st.Servers = slices.Clone(st.Servers)
-	st.Servers[4].Status = supervisor.Crashed // blog
+	st.Servers[4].Status = api.Crashed // blog
 	m.Update(ui.StateMsg{State: &st})
 	m.screen()
 	if m.toastAt.w == 0 {
@@ -596,7 +595,7 @@ func TestToastsSelectTheirServerAndCoalesce(t *testing.T) {
 	// Two crash at once: one toast, both in the history.
 	st2 := st
 	st2.Servers = slices.Clone(st.Servers)
-	st2.Servers[0].Status, st2.Servers[1].Status = supervisor.Crashed, supervisor.Crashed
+	st2.Servers[0].Status, st2.Servers[1].Status = api.Crashed, api.Crashed
 	before := len(m.history)
 	m.toasts = nil
 	m.Update(ui.StateMsg{State: &st2})

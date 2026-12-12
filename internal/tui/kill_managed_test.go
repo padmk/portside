@@ -11,13 +11,12 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
 	procports "github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/ports"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -35,7 +34,7 @@ func TestKillOnManagedPortDoesNotStopTheReplacementRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
-	listeners := []server.ListenerView{{
+	listeners := []api.ListenerView{{
 		Listener: procports.Listener{Port: 3000, PID: 4242, Command: "node", Start: "Thu Nov 26 10:00:00 2026"},
 		Managed:  true, Server: "web",
 	}}
@@ -43,7 +42,7 @@ func TestKillOnManagedPortDoesNotStopTheReplacementRun(t *testing.T) {
 		var body []byte
 		switch r.URL.Path {
 		case "/api/health":
-			body, _ = json.Marshal(server.Health{App: app.ID, Name: app.Name, Version: app.Version, API: server.APIVersion})
+			body, _ = json.Marshal(api.Daemon{App: app.ID, Name: app.Name, Version: app.Version, API: api.APIVersion})
 		case "/api/listeners":
 			mu.Lock()
 			body, _ = json.Marshal(map[string]any{"listeners": listeners})
@@ -63,7 +62,7 @@ func TestKillOnManagedPortDoesNotStopTheReplacementRun(t *testing.T) {
 	port, _ := strconv.Atoi(u.Port())
 	m.env.Client = client.New(port)
 
-	m.env.State = &server.State{Servers: []supervisor.View{{Name: "web", PID: 4242, Port: 3000, Status: supervisor.Running}}}
+	m.env.State = &api.State{Servers: []api.View{{Name: "web", PID: 4242, Port: 3000, Status: api.Running}}}
 	pane := m.paneOf(keymap.ScopePorts).(*ports.Pane)
 	m.showPorts = true
 	m.syncLeft()

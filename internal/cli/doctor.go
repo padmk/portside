@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
@@ -19,11 +20,10 @@ import (
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/remote"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/service"
 	"github.com/padmk/portside/internal/shellenv"
 	"github.com/padmk/portside/internal/stopmark"
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/supervisor/host"
 )
 
 // cmdDoctor checks the setup and explains problems; --fix connects coding
@@ -96,7 +96,7 @@ func cmdDoctor(e *env, args []string) error {
 				ok("the daemon listens on 127.0.0.1 and ::1")
 			}
 		}
-		var st server.State
+		var st api.State
 		if err := c.Do(e.ctx, http.MethodGet, "/api/state", nil, &st); err == nil {
 			// The daemon's own warnings, such as a state file it cannot save.
 			for _, w := range st.Config.Warnings {
@@ -112,7 +112,7 @@ func cmdDoctor(e *env, args []string) error {
 			}
 			doctorExposure(st, warn, note)
 		}
-		var ov server.RemoteOverview
+		var ov api.RemoteOverview
 		if err := c.Do(e.ctx, http.MethodGet, "/api/remote", nil, &ov); err == nil {
 			doctorRemote(ov, ok, warn)
 		}
@@ -172,7 +172,7 @@ func cmdDoctor(e *env, args []string) error {
 // It changes nothing.
 func doctorUnreadableRuns(bad func(string, ...any)) {
 	stateDir := paths.StateDir()
-	runs, err := supervisor.UnreadableRuns(stateDir)
+	runs, err := host.UnreadableRuns(stateDir)
 	if err != nil {
 		bad("the run directories in %s cannot be read: %v; no server can start until they can", paths.ShortenHome(paths.ShimsDir(stateDir)), err)
 		return
@@ -266,7 +266,7 @@ func shortPath(v string, n int) string {
 
 // doctorRemote reports sharing and the connection to another computer, one
 // line each, when they are in use.
-func doctorRemote(ov server.RemoteOverview, ok, warn func(string, ...any)) {
+func doctorRemote(ov api.RemoteOverview, ok, warn func(string, ...any)) {
 	if sh := ov.Share; sh.Enabled {
 		connected := 0
 		for _, d := range sh.Devices {

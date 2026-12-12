@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/holder"
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/supervisor"
 )
@@ -77,7 +79,7 @@ func (h *fakeHolder) system(port int) killSystem {
 			defer h.mu.Unlock()
 			return !h.free
 		},
-		procs: supervisor.Procs{
+		procs: holder.Procs{
 			Token: func(pid int) string {
 				h.mu.Lock()
 				defer h.mu.Unlock()
@@ -107,7 +109,7 @@ func (h *fakeHolder) system(port int) killSystem {
 				}
 				return out
 			},
-			Hold: func(pid int) (supervisor.Held, string, bool) {
+			Hold: func(pid int) (holder.Held, string, bool) {
 				h.mu.Lock()
 				defer h.mu.Unlock()
 				return h, h.start, pid == h.pid
@@ -141,13 +143,13 @@ func killConfig(t *testing.T, port int) *config.Config {
 const fakePID = 1 << 22
 
 func killRequest(port int, start string, force bool) string {
-	b, _ := json.Marshal(KillRequest{Port: port, PID: fakePID, Start: start, Force: force})
+	b, _ := json.Marshal(api.KillRequest{Port: port, PID: fakePID, Start: start, Force: force})
 	return string(b)
 }
 
-func decodeKill(t *testing.T, out []byte) KillReply {
+func decodeKill(t *testing.T, out []byte) api.KillReply {
 	t.Helper()
-	var r KillReply
+	var r api.KillReply
 	if err := json.Unmarshal(out, &r); err != nil {
 		t.Fatalf("reply %s: %v", out, err)
 	}
@@ -162,14 +164,14 @@ func TestKillFreesThePortAndStartsNothing(t *testing.T) {
 	h := &fakeHolder{pid: fakePID, start: "S", gone: true}
 	s.killSys = h.system(port)
 	code, out := call(http.MethodPost, "/api/listeners/kill", killRequest(port, "S", false))
-	if r := decodeKill(t, out); code != http.StatusOK || r.Code != KillFree {
+	if r := decodeKill(t, out); code != http.StatusOK || r.Code != api.KillFree {
 		t.Fatalf("kill: %d %s", code, out)
 	}
 	if got := h.sent(); !slices.Equal(got, []syscall.Signal{syscall.SIGTERM}) {
 		t.Fatalf("signals: %v", got)
 	}
 	time.Sleep(100 * time.Millisecond)
-	if v := viewNamed(t, sup, "web"); v.Status != supervisor.Stopped || v.Wanted || v.PID != 0 {
+	if v := viewNamed(t, sup, "web"); v.Status != api.Stopped || v.Wanted || v.PID != 0 {
 		t.Fatalf("web after the kill: %s, wanted %v, pid %d", v.Status, v.Wanted, v.PID)
 	}
 }
@@ -184,7 +186,7 @@ func TestKillRefusesThenStartBeforeAnySignal(t *testing.T) {
 	s.killSys = h.system(port)
 	body := fmt.Sprintf(`{"port":%d,"pid":%d,"start":"S","thenStart":"web"}`, port, fakePID)
 	code, out := call(http.MethodPost, "/api/listeners/kill", body)
-	if r := decodeKill(t, out); code != http.StatusBadRequest || r.Code != KillRefused || !strings.Contains(r.Error, "separate Start") {
+	if r := decodeKill(t, out); code != http.StatusBadRequest || r.Code != api.KillRefused || !strings.Contains(r.Error, "separate Start") {
 		t.Fatalf("kill with thenStart: %d %s", code, out)
 	}
 	if got := h.sent(); len(got) != 0 {
@@ -209,14 +211,14 @@ func TestKillDoesNotEscalateByItself(t *testing.T) {
 	s.killSys = h.system(port)
 	code, out := call(http.MethodPost, "/api/listeners/kill", killRequest(port, "S", false))
 	r := decodeKill(t, out)
-	if code != http.StatusConflict || r.Code != KillBusy || r.Holder == nil || r.Holder.PID != fakePID {
+	if code != http.StatusConflict || r.Code != api.KillBusy || r.Holder == nil || r.Holder.PID != fakePID {
 		t.Fatalf("kill of a holder that ignores SIGTERM: %d %s", code, out)
 	}
 	if got := h.sent(); !slices.Equal(got, []syscall.Signal{syscall.SIGTERM}) {
 		t.Fatalf("signals without force: %v", got)
 	}
 	code, out = call(http.MethodPost, "/api/listeners/kill", killRequest(port, "S", true))
-	if r := decodeKill(t, out); code != http.StatusOK || r.Code != KillFree {
+	if r := decodeKill(t, out); code != http.StatusOK || r.Code != api.KillFree {
 		t.Fatalf("force kill: %d %s", code, out)
 	}
 	if got := h.sent(); !slices.Equal(got, []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}) {
@@ -233,7 +235,7 @@ func TestKillChecksTheIdentity(t *testing.T) {
 	h := &fakeHolder{pid: fakePID + 1, start: "S", gone: true}
 	s.killSys = h.system(port)
 	code, out := call(http.MethodPost, "/api/listeners/kill", killRequest(port, "S", false))
-	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != KillChanged {
+	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != api.KillChanged {
 		t.Fatalf("kill of another pid: %d %s", code, out)
 	}
 	if got := h.sent(); len(got) != 0 {
@@ -250,7 +252,7 @@ func TestKillChecksTheIdentity(t *testing.T) {
 	go func() { _ = child.Wait(); close(exited) }()
 	t.Cleanup(func() { _ = child.Process.Kill(); <-exited })
 	pid := child.Process.Pid
-	start := supervisor.HostProcs().Token(pid)
+	start := holder.HostProcs().Token(pid)
 	if start == "" {
 		t.Fatal("no token for a running process")
 	}
@@ -258,10 +260,10 @@ func TestKillChecksTheIdentity(t *testing.T) {
 	s.killSys.holder = func(_ context.Context, p, q int) (ports.Listener, bool) {
 		return ports.Listener{Port: p, PID: q, Command: "sleep"}, p == port && q == pid
 	}
-	s.killSys.procs = supervisor.HostProcs()
+	s.killSys.procs = holder.HostProcs()
 	body := fmt.Sprintf(`{"port":%d,"pid":%d,"start":%q}`, port, pid, start+"0")
 	code, out = call(http.MethodPost, "/api/listeners/kill", body)
-	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != KillChanged {
+	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != api.KillChanged {
 		t.Fatalf("kill with another start time: %d %s", code, out)
 	}
 	select {
@@ -279,12 +281,12 @@ func TestKillOfManagedHolderStopsIt(t *testing.T) {
 	if err := sup.Start("web", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "web", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "web", "running", func(v api.View) bool { return v.PID != 0 })
 	pid := viewNamed(t, sup, "web").PID
-	start := supervisor.HostProcs().Token(pid)
+	start := holder.HostProcs().Token(pid)
 	h := &fakeHolder{pid: pid, start: start}
 	s.killSys = h.system(port)
-	s.killSys.procs.Hold = func(int) (supervisor.Held, string, bool) {
+	s.killSys.procs.Hold = func(int) (holder.Held, string, bool) {
 		t.Error("a managed holder was opened for a signal")
 		return nil, "", false
 	}
@@ -294,10 +296,10 @@ func TestKillOfManagedHolderStopsIt(t *testing.T) {
 	}
 	body := fmt.Sprintf(`{"port":%d,"pid":%d,"start":%q}`, port, pid, start)
 	code, out := call(http.MethodPost, "/api/listeners/kill", body)
-	if r := decodeKill(t, out); code != http.StatusOK || r.Code != KillFree {
+	if r := decodeKill(t, out); code != http.StatusOK || r.Code != api.KillFree {
 		t.Fatalf("kill of a managed holder: %d %s", code, out)
 	}
-	if v := viewNamed(t, sup, "web"); v.Status != supervisor.Stopped || v.Wanted {
+	if v := viewNamed(t, sup, "web"); v.Status != api.Stopped || v.Wanted {
 		t.Fatalf("the managed holder after the kill: %s, wanted %v", v.Status, v.Wanted)
 	}
 }
@@ -311,9 +313,9 @@ func TestManagedHolderIdentityCheckedBeforeStop(t *testing.T) {
 	if err := sup.Start("web", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "web", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "web", "running", func(v api.View) bool { return v.PID != 0 })
 	pid := viewNamed(t, sup, "web").PID
-	start := supervisor.HostProcs().Token(pid)
+	start := holder.HostProcs().Token(pid)
 	h := &fakeHolder{pid: pid, start: start}
 	s.killSys = h.system(port)
 	// The pid passes to another process right after the holder lookup.
@@ -325,7 +327,7 @@ func TestManagedHolderIdentityCheckedBeforeStop(t *testing.T) {
 	}
 	body := fmt.Sprintf(`{"port":%d,"pid":%d,"start":%q}`, port, pid, start)
 	code, out := call(http.MethodPost, "/api/listeners/kill", body)
-	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != KillChanged {
+	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != api.KillChanged {
 		t.Fatalf("kill of a recycled managed pid: %d %s", code, out)
 	}
 	if v := viewNamed(t, sup, "web"); v.PID != pid {
@@ -343,7 +345,7 @@ func TestKillWaitSeesAHolderOffLoopback(t *testing.T) {
 	s.killSys = h.system(port)
 	s.killSys.listening = func(int) bool { return false } // nothing on loopback
 	code, out := call(http.MethodPost, "/api/listeners/kill", killRequest(port, "S", false))
-	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != KillBusy || r.Holder == nil || r.Holder.PID != fakePID {
+	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != api.KillBusy || r.Holder == nil || r.Holder.PID != fakePID {
 		t.Fatalf("kill of an off-loopback holder that ignores SIGTERM: %d %s", code, out)
 	}
 }
@@ -358,7 +360,7 @@ func TestManagedHolderStopLeavesARunStartedSince(t *testing.T) {
 	if err := sup.Start("web", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "web", "started", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "web", "started", func(v api.View) bool { return v.PID != 0 })
 	old := viewNamed(t, sup, "web").PID
 	port := freePort(t)
 	h := &fakeHolder{pid: old, start: "S"}
@@ -375,7 +377,7 @@ func TestManagedHolderStopLeavesARunStartedSince(t *testing.T) {
 		return "S"
 	}
 	code, out := call(http.MethodPost, "/api/listeners/kill", fmt.Sprintf(`{"port":%d,"pid":%d,"start":"S"}`, port, old))
-	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != KillChanged {
+	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != api.KillChanged {
 		t.Fatalf("kill of a managed holder replaced after its check: %d %s", code, out)
 	}
 	if v := viewNamed(t, sup, "web"); replacement == 0 || replacement == old || v.PID != replacement {
@@ -404,7 +406,7 @@ func TestKillWaitKeepsToItsGraceWithASlowLookup(t *testing.T) {
 	if elapsed := time.Since(at); elapsed > 500*time.Millisecond {
 		t.Fatalf("the kill waited %s with a grace period of %s: %d %s", elapsed, s.killSys.grace, code, out)
 	}
-	if r := decodeKill(t, out); r.Code != KillBusy {
+	if r := decodeKill(t, out); r.Code != api.KillBusy {
 		t.Fatalf("kill with a holder that stays: %d %s", code, out)
 	}
 }
@@ -485,14 +487,14 @@ func TestBusyHolderOfAReusedPIDHasNoDirectoryOrToken(t *testing.T) {
 	}
 	code, out := call(http.MethodPost, "/api/listeners/kill", killRequest(port, "1765000000100000", false))
 	r := decodeKill(t, out)
-	if code != http.StatusConflict || r.Code != KillBusy || r.Holder == nil {
+	if code != http.StatusConflict || r.Code != api.KillBusy || r.Holder == nil {
 		t.Fatalf("kill of a holder that stays: %d %s", code, out)
 	}
 	if r.Holder.Cwd != "" || r.Holder.Start != "" || r.Holder.Command != "" || r.Holder.PID != fakePID {
 		t.Fatalf("busy holder %+v, want pid %d with no directory, command or token", *r.Holder, fakePID)
 	}
 	code, out = call(http.MethodPost, "/api/listeners/kill", killRequest(port, "1765000000100000", true))
-	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != KillChanged {
+	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != api.KillChanged {
 		t.Fatalf("force kill naming the first process: %d %s", code, out)
 	}
 	if got := h.sent(); !slices.Equal(got, []syscall.Signal{syscall.SIGTERM}) {
@@ -512,7 +514,7 @@ func TestForceKillSparesAReplacementStartedInTheSameSecond(t *testing.T) {
 	s.killSys = first.system(port)
 	code, out := call(http.MethodPost, "/api/listeners/kill", killRequest(port, first.start, false))
 	r := decodeKill(t, out)
-	if code != http.StatusConflict || r.Code != KillBusy || r.Holder == nil || r.Holder.Start != first.start || r.Holder.Cwd != "/projects/a" {
+	if code != http.StatusConflict || r.Code != api.KillBusy || r.Holder == nil || r.Holder.Start != first.start || r.Holder.Cwd != "/projects/a" {
 		t.Fatalf("kill of a holder that ignores SIGTERM: %d %s", code, out)
 	}
 	confirmed := *r.Holder
@@ -521,7 +523,7 @@ func TestForceKillSparesAReplacementStartedInTheSameSecond(t *testing.T) {
 	replacement := &fakeHolder{pid: fakePID, start: "1765000000900000", command: "node", cwd: "/projects/b"}
 	s.killSys = replacement.system(port)
 	code, out = call(http.MethodPost, "/api/listeners/kill", killRequest(port, confirmed.Start, true))
-	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != KillChanged {
+	if r := decodeKill(t, out); code != http.StatusConflict || r.Code != api.KillChanged {
 		t.Fatalf("force kill confirmed for the first process: %d %s", code, out)
 	}
 	if got := replacement.sent(); len(got) != 0 {
@@ -537,7 +539,7 @@ func TestKillRefusesAHolderWhoseCommandCannotBeRead(t *testing.T) {
 	h := &fakeHolder{pid: fakePID, start: "S", gone: true, unnamed: true}
 	s.killSys = h.system(port)
 	code, out := call(http.MethodPost, "/api/listeners/kill", killRequest(port, "S", true))
-	if r := decodeKill(t, out); r.Code != KillRefused {
+	if r := decodeKill(t, out); r.Code != api.KillRefused {
 		t.Fatalf("kill: %d %s", code, out)
 	}
 	if got := h.sent(); len(got) != 0 {

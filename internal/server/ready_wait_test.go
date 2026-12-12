@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor"
 )
@@ -41,7 +42,7 @@ func bulkWait(t *testing.T, call func(method, path, body string) (int, []byte), 
 		t.Fatalf("bulk %s answered %d %s", action, code, body)
 	}
 	var out struct {
-		Results []bulkResult `json:"results"`
+		Results []api.BulkResult `json:"results"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		t.Fatal(err)
@@ -163,7 +164,7 @@ func TestBulkWaitCarriesTheReadyViews(t *testing.T) {
 		t.Fatalf("bulk start answered %d %s", code, body)
 	}
 	var out struct {
-		Results []bulkResult `json:"results"`
+		Results []api.BulkResult `json:"results"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		t.Fatal(err)

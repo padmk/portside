@@ -8,8 +8,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/overlay"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -18,20 +18,20 @@ import (
 
 // countOrder is the top bar's order of display states; each entry counts
 // the states listed after its first, which also picks glyph and style.
-var countOrder = [][]supervisor.Display{
-	{supervisor.Display(supervisor.Running)},
-	{supervisor.Display(supervisor.Starting), supervisor.Display(supervisor.Stopping)},
-	{supervisor.DisplayUnready},
-	{supervisor.Display(supervisor.Crashed), supervisor.Display(supervisor.Blocked)},
-	{supervisor.Display(supervisor.Stopped), supervisor.Display(supervisor.Exited)},
-	{supervisor.DisplayDone},
-	{supervisor.DisplayExternal},
+var countOrder = [][]api.Display{
+	{api.Display(api.Running)},
+	{api.Display(api.Starting), api.Display(api.Stopping)},
+	{api.DisplayUnready},
+	{api.Display(api.Crashed), api.Display(api.Blocked)},
+	{api.Display(api.Stopped), api.Display(api.Exited)},
+	{api.DisplayDone},
+	{api.DisplayExternal},
 }
 
 // countHit is where a top bar count is, and the states it counts.
 type countHit struct {
 	x0, x1 int
-	states []supervisor.Display
+	states []api.Display
 }
 
 // hintHit is where a footer key hint is, and its action.
@@ -105,7 +105,7 @@ func (m *model) countsAt(x int) string {
 	if st == nil {
 		return ""
 	}
-	n := map[supervisor.Display]int{}
+	n := map[api.Display]int{}
 	for _, v := range st.Servers {
 		n[v.Display()]++
 	}

@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/supervisor/host"
 )
 
 // A start until ready that its deadline ends gives up its wait only: the
@@ -18,10 +20,10 @@ func TestStartUntilReadyDeadlineLeavesTheStart(t *testing.T) {
 		t.Fatalf("Start = %v, want a give-up at its deadline", err)
 	}
 	waitFor(t, "the waiter forgotten", func() bool {
-		n, err := call(s.h, soon(), func(h *host) int { return len(h.waiters) })
+		n, err := host.Call(s.h, soon(), (*host.Host).Waiters)
 		return err == nil && n == 0
 	})
-	if v := viewOf(s, "web"); !v.Wanted || v.PID == 0 || v.Status != Starting {
+	if v := viewOf(s, "web"); !v.Wanted || v.PID == 0 || v.Status != api.Starting {
 		t.Fatalf("after the give-up web = %+v, want its start going on", v)
 	}
 }

@@ -18,11 +18,11 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/shim"
 	"github.com/padmk/portside/internal/stopmark"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/supervisor/shimclient"
 )
 
@@ -162,7 +162,7 @@ func action(t *testing.T, c *client.Client, name, what string) {
 	}
 }
 
-func started(v supervisor.View) bool { return v.PID != 0 }
+func started(v api.View) bool { return v.PID != 0 }
 
 // sleeper is the config of server name, a process that ends at the first
 // signal of a stop and has no port.
@@ -257,7 +257,7 @@ func TestDaemonKill9KeepsTheServerAndEveryLine(t *testing.T) {
 	}
 	in.counted("seq", n+50)
 	action(t, c, "seq", "stop")
-	await(t, c, "seq", "stopped", func(v supervisor.View) bool { return v.PID == 0 && v.Status != supervisor.Stopping })
+	await(t, c, "seq", "stopped", func(v api.View) bool { return v.PID == 0 && v.Status != api.Stopping })
 	gone(t, before.PID)
 
 	got := in.numbers("seq")
@@ -293,7 +293,7 @@ func TestStopSurvivesADaemonCrash(t *testing.T) {
 	}
 	// The next daemon restores what it restores while it starts; b's
 	// adoption shows that start has finished.
-	if v := await(t, c, "a", "stopped", func(v supervisor.View) bool { return v.Status == supervisor.Stopped }); v.PID != 0 {
+	if v := await(t, c, "a", "stopped", func(v api.View) bool { return v.Status == api.Stopped }); v.PID != 0 {
 		t.Errorf("a runs as pid %d after its Stop and a crash of the daemon", v.PID)
 	}
 	if got := in.runOf("a"); got != "" {
@@ -361,7 +361,7 @@ func TestShimKill9WithDefaultAndHangupIgnoringServers(t *testing.T) {
 	}
 
 	gone(t, plain.PID)
-	v := await(t, c, "plain", "crashed", func(v supervisor.View) bool { return v.PID == 0 && v.Status == supervisor.Crashed })
+	v := await(t, c, "plain", "crashed", func(v api.View) bool { return v.PID == 0 && v.Status == api.Crashed })
 	if v.ExitCode != nil {
 		t.Errorf("plain's exit code is %d; a lost shim leaves it unknown", *v.ExitCode)
 	}
@@ -470,7 +470,7 @@ func TestServerExitWhileNoDaemonRunsIsSettledOnce(t *testing.T) {
 		t.Helper()
 		_ = stopmark.ClearForStart()
 		c, errc := in.serve()
-		v := await(t, c, "x", "crashed", func(v supervisor.View) bool { return v.Status == supervisor.Crashed })
+		v := await(t, c, "x", "crashed", func(v api.View) bool { return v.Status == api.Crashed })
 		if v.ExitCode == nil || *v.ExitCode != 3 {
 			t.Errorf("%s: x shows exit code %v, want 3", what, v.ExitCode)
 		}
@@ -539,7 +539,7 @@ func TestDaemonKilledInAStartAtD1ToD4(t *testing.T) {
 
 	// next starts a daemon on the cut and returns a's view once it runs,
 	// then detaches.
-	next := func(cut string) supervisor.View {
+	next := func(cut string) api.View {
 		t.Helper()
 		_ = stopmark.ClearForStart()
 		c, errc := in.serve()
@@ -668,7 +668,7 @@ func TestStoppedShimsDoNotHoldUpOthers(t *testing.T) {
 	}
 	timed("stop s5", func() {
 		action(t, c, "s5", "stop")
-		await(t, c, "s5", "stopped", func(v supervisor.View) bool { return v.PID == 0 && v.Status == supervisor.Stopped })
+		await(t, c, "s5", "stopped", func(v api.View) bool { return v.PID == 0 && v.Status == api.Stopped })
 	})
 	timed("start s5", func() {
 		action(t, c, "s5", "start")
@@ -677,7 +677,7 @@ func TestStoppedShimsDoNotHoldUpOthers(t *testing.T) {
 	old := await(t, c, "s6", "started", started).PID
 	timed("restart s6", func() {
 		action(t, c, "s6", "restart")
-		await(t, c, "s6", "restarted", func(v supervisor.View) bool { return v.PID != 0 && v.PID != old })
+		await(t, c, "s6", "restarted", func(v api.View) bool { return v.PID != 0 && v.PID != old })
 	})
 	timed("state", func() { views(t, c) })
 

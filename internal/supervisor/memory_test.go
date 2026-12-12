@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 )
 
@@ -57,7 +58,7 @@ func memoryServer(t *testing.T, script, restart string, edit func(*config.Server
 }
 
 // waitMemoryStatus waits until web's status is want.
-func waitMemoryStatus(t *testing.T, s *Supervisor, want Status) {
+func waitMemoryStatus(t *testing.T, s *Supervisor, want api.Status) {
 	t.Helper()
 	waitFor(t, "web "+string(want), func() bool { return viewOf(s, "web").Status == want })
 }
@@ -85,14 +86,14 @@ func TestMemoryLimitStops(t *testing.T) {
 	waitOutput(t, s, "web", memoryUp)
 	rss.Store(1.9e9)
 	sampleUsage(s)
-	if v := viewOf(s, "web"); v.PID == 0 || v.Status == Stopping {
+	if v := viewOf(s, "web"); v.PID == 0 || v.Status == api.Stopping {
 		t.Fatalf("stopped under the limit: %+v", v)
 	}
 	rss.Store(2.3e9)
 	sampleUsage(s)
 	waitFor(t, "the stop over the limit", func() bool { v := viewOf(s, "web"); return v.Note == memoryNote && !v.Wanted })
 	sampleUsage(s) // a second sample during or after the stop sends nothing more
-	waitMemoryStatus(t, s, Crashed)
+	waitMemoryStatus(t, s, api.Crashed)
 	if v := viewOf(s, "web"); v.Note != memoryNote || v.Wanted || v.RestartPending {
 		t.Fatalf("after the stop: %+v", v)
 	}
@@ -125,7 +126,7 @@ func TestMemoryLimitStaysStopped(t *testing.T) {
 	sampleUsage(s)
 	waitOutput(t, s, "web", "stopped: "+memoryNote)
 	time.Sleep(1500 * time.Millisecond) // longer than the first restart delay
-	if v := viewOf(s, "web"); v.Status != Crashed || v.PID != 0 || v.Wanted || v.RestartPending || v.Note != memoryNote {
+	if v := viewOf(s, "web"); v.Status != api.Crashed || v.PID != 0 || v.Wanted || v.RestartPending || v.Note != memoryNote {
 		t.Fatalf("after the stop: %+v", v)
 	}
 	if got := hookCalls(t, calls, 5*time.Second); len(got) != 1 {
@@ -135,9 +136,9 @@ func TestMemoryLimitStaysStopped(t *testing.T) {
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitMemoryStatus(t, s, Running)
+	waitMemoryStatus(t, s, api.Running)
 	sampleUsage(s)
-	if v := viewOf(s, "web"); v.PID == 0 || v.Status == Stopping || v.Note != "" {
+	if v := viewOf(s, "web"); v.PID == 0 || v.Status == api.Stopping || v.Note != "" {
 		t.Fatalf("stopped with the limit removed: %+v", v)
 	}
 }
@@ -173,7 +174,7 @@ func TestMemoryLimitStopsATask(t *testing.T) {
 	waitOutput(t, s, "web", memoryUp)
 	rss.Store(2.3e9)
 	sampleUsage(s)
-	waitMemoryStatus(t, s, Crashed)
+	waitMemoryStatus(t, s, api.Crashed)
 	if v := viewOf(s, "web"); v.Note != memoryNote || v.Done {
 		t.Fatalf("task over its limit: %+v", v)
 	}

@@ -19,11 +19,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/supervisor"
 )
 
@@ -185,7 +185,7 @@ func (g target) computer() string {
 }
 
 // server is the compact view of v, with URLs that open from this computer.
-func (g target) server(v supervisor.View) Server {
+func (g target) server(v api.View) Server {
 	s := compact(v)
 	if g.cn != nil {
 		s.Computer = g.cn.Peer.Name
@@ -283,8 +283,8 @@ func engine(d docker.State) string {
 	return d.Status
 }
 
-func (g target) state(ctx context.Context) (server.State, error) {
-	var st server.State
+func (g target) state(ctx context.Context) (api.State, error) {
+	var st api.State
 	err := g.c.Do(ctx, http.MethodGet, "/api/state", nil, &st)
 	return st, err
 }
@@ -303,7 +303,7 @@ func (t *tools) withContainers(ctx context.Context, g target, s Server) Server {
 	return s
 }
 
-func compact(v supervisor.View) Server {
+func compact(v api.View) Server {
 	s := Server{Name: v.Name, Group: v.Group, Status: string(v.Status), URL: v.URL, Alias: v.Alias, Port: v.Port,
 		Dir: v.Dir, Cmd: v.Cmd, Note: v.Note, RestartPending: v.RestartPending, ListenPorts: v.ListenPorts, Listening: v.Listening, CPU: v.CPU, MemMB: v.Mem >> 20,
 		Temporary: v.Temporary, Origin: v.Origin, Worktree: v.Worktree, Exposure: string(v.Exposure), NetworkWarning: v.NetworkWarning, Oneshot: v.Oneshot, Schedule: v.Schedule}
@@ -501,7 +501,7 @@ func (t *tools) ensureBy(ctx context.Context, in ensureServerIn, timeout time.Du
 	running := map[string]bool{}
 	if st, err := g.state(ctx); err == nil {
 		for _, v := range st.Servers {
-			running[v.Name] = v.Status == supervisor.Running
+			running[v.Name] = v.Status == api.Running
 		}
 	}
 	body := map[string]string{"timeout": timeout.String()}
@@ -511,7 +511,7 @@ func (t *tools) ensureBy(ctx context.Context, in ensureServerIn, timeout time.Du
 			body["dir"] = canonical(in.Dir)
 		}
 	}
-	var v supervisor.View
+	var v api.View
 	if err := g.c.Do(ctx, http.MethodPost, "/api/servers/"+url.PathEscape(in.Name)+"/ensure", body, &v); err != nil {
 		// A refused dir and a busy refusal have nothing in the logs to read.
 		var apiErr *client.APIError
@@ -536,7 +536,7 @@ func (t *tools) action(ctx context.Context, in nameIn, action string) (Server, e
 	if err := t.checkServer(ctx, g, in.Name); err != nil {
 		return Server{}, err
 	}
-	var v supervisor.View
+	var v api.View
 	if err := g.c.Do(ctx, http.MethodPost, "/api/servers/"+url.PathEscape(in.Name)+"/"+action, nil, &v); err != nil {
 		return Server{}, err
 	}
@@ -558,7 +558,7 @@ func (t *tools) restart(ctx context.Context, _ *mcp.CallToolRequest, in ensureIn
 	}
 	wctx, cancel := client.Waiting(ctx, wait)
 	defer cancel()
-	var v supervisor.View
+	var v api.View
 	if err := g.c.Do(wctx, http.MethodPost, "/api/servers/"+url.PathEscape(in.Name)+"/restart", map[string]string{"timeout": timeout}, &v); err != nil {
 		if client.IsBusy(err) {
 			return busyResult(err)
@@ -695,7 +695,7 @@ func (t *tools) containers(ctx context.Context, _ *mcp.CallToolRequest, in conta
 }
 
 type portsOut struct {
-	Listeners []server.ListenerView `json:"listeners"`
+	Listeners []api.ListenerView `json:"listeners"`
 }
 
 func (t *tools) ports(ctx context.Context, _ *mcp.CallToolRequest, _ empty) (*mcp.CallToolResult, portsOut, error) {
@@ -711,7 +711,7 @@ func (t *tools) ports(ctx context.Context, _ *mcp.CallToolRequest, _ empty) (*mc
 		return nil, portsOut{}, err
 	}
 	if in != nil {
-		out.Listeners = slices.DeleteFunc(out.Listeners, func(l server.ListenerView) bool {
+		out.Listeners = slices.DeleteFunc(out.Listeners, func(l api.ListenerView) bool {
 			return !t.scope.listener(in, st.Docker.Containers, l)
 		})
 		// A listener can be in scope through its working directory or its
@@ -728,7 +728,7 @@ func (t *tools) ports(ctx context.Context, _ *mcp.CallToolRequest, _ empty) (*mc
 		}
 	}
 	if out.Listeners == nil {
-		out.Listeners = []server.ListenerView{}
+		out.Listeners = []api.ListenerView{}
 	}
 	return nil, out, nil
 }

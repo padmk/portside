@@ -19,14 +19,13 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 // TestMain keeps this test binary from acting as a daemon: a client that
@@ -192,8 +191,8 @@ func TestReadOnlyNeverStartsDaemon(t *testing.T) {
 // paths it is asked for.
 type fakeDaemon struct {
 	mu        sync.Mutex
-	state     server.State
-	listeners []server.ListenerView
+	state     api.State
+	listeners []api.ListenerView
 	asked     []string
 	// replies answers requests by method and path before the routes above.
 	replies map[string]fakeReply
@@ -229,8 +228,8 @@ func startFake(t *testing.T, state string, f *fakeDaemon) int {
 		b, _ := json.Marshal(x)
 		reply(w, r, status, b)
 	}
-	views := func() map[string]supervisor.View {
-		out := map[string]supervisor.View{}
+	views := func() map[string]api.View {
+		out := map[string]api.View{}
 		for _, sv := range f.state.Servers {
 			out[sv.Name] = sv
 		}
@@ -238,7 +237,7 @@ func startFake(t *testing.T, state string, f *fakeDaemon) int {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {
-			replyJSON(w, r, http.StatusOK, client.Health{App: app.ID, Version: "test", PID: 1})
+			replyJSON(w, r, http.StatusOK, api.Daemon{App: app.ID, Version: "test", PID: 1})
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
@@ -288,8 +287,8 @@ func scoped(t *testing.T) (f *fakeDaemon, port int, scopeDir string) {
 	t.Helper()
 	state, _ := isolate(t)
 	base := t.TempDir()
-	web, api := filepath.Join(base, "web"), filepath.Join(base, "api")
-	for _, d := range []string{web, api, filepath.Join(web, "src")} {
+	web, apiDir := filepath.Join(base, "web"), filepath.Join(base, "api")
+	for _, d := range []string{web, apiDir, filepath.Join(web, "src")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -305,27 +304,27 @@ func scoped(t *testing.T) (f *fakeDaemon, port int, scopeDir string) {
 		t.Fatal(err)
 	}
 	f = &fakeDaemon{
-		state: server.State{
-			Servers: []supervisor.View{
+		state: api.State{
+			Servers: []api.View{
 				{Name: "web", Dir: realWeb},
 				{Name: "web-wt", Dir: filepath.Join(base, "worktrees", "web-feature"), Temporary: true, Origin: "web"},
-				{Name: "api", Dir: api},
+				{Name: "api", Dir: apiDir},
 				{Name: "api-wt", Dir: filepath.Join(base, "worktrees", "api-feature"), Temporary: true, Origin: "api"},
 			},
 			Docker: docker.State{Status: docker.Ready, Containers: []docker.Container{
 				{ID: "c1", Name: "web-db", Server: "web", SharedWith: []string{"api"}, IssueFor: []string{"web", "api"}, State: "running", OwnedBy: docker.OwnedByDir, WorkingDir: realWeb},
-				{ID: "c2", Name: "api-cache", Server: "api", State: "running", OwnedBy: docker.OwnedByDir, WorkingDir: api},
+				{ID: "c2", Name: "api-cache", Server: "api", State: "running", OwnedBy: docker.OwnedByDir, WorkingDir: apiDir},
 			}},
 		},
-		listeners: []server.ListenerView{
+		listeners: []api.ListenerView{
 			{Listener: ports.Listener{Port: 3000, PID: 10, Command: "node"}, Server: "web", Managed: true},
 			{Listener: ports.Listener{Port: 4000, PID: 11, Command: "node"}, Server: "api", Managed: true},
 			{Listener: ports.Listener{Port: 5000, PID: 12, Command: "vite", Cwd: filepath.Join(realWeb, "src")}},
-			{Listener: ports.Listener{Port: 6000, PID: 13, Command: "vite", Cwd: api}},
+			{Listener: ports.Listener{Port: 6000, PID: 13, Command: "vite", Cwd: apiDir}},
 			// api's process working in web's directory.
 			{Listener: ports.Listener{Port: 7000, PID: 14, Command: "node", Cwd: realWeb}, Server: "api", Managed: true},
 			// Another process on the port of web, which is stopped.
-			{Listener: ports.Listener{Port: 3001, PID: 15, Command: "node", Cwd: api}, Server: "web"},
+			{Listener: ports.Listener{Port: 3001, PID: 15, Command: "node", Cwd: apiDir}, Server: "web"},
 		},
 	}
 	return f, startFake(t, state, f), scopeDir
@@ -494,26 +493,26 @@ func TestScopeDependencies(t *testing.T) {
 	tests := []struct {
 		name     string
 		unscoped bool
-		dbStatus supervisor.Status
+		dbStatus api.Status
 		live     bool     // web and web-wt already run
 		web      []string // web's dependencies
 		tool     string
 		server   string
 		refusal  string // "" when the request must reach the daemon
 	}{
-		{name: "stopped outside", dbStatus: supervisor.Stopped, web: []string{"shared-db"}, tool: "ensure_server", server: "web", refusal: refusal},
-		{name: "running outside", dbStatus: supervisor.Running, web: []string{"shared-db"}, tool: "ensure_server", server: "web"},
-		{name: "starting outside", dbStatus: supervisor.Starting, web: []string{"shared-db"}, tool: "ensure_server", server: "web"},
-		{name: "through a dependency in scope", dbStatus: supervisor.Crashed, web: []string{"lib"}, tool: "ensure_server", server: "web",
+		{name: "stopped outside", dbStatus: api.Stopped, web: []string{"shared-db"}, tool: "ensure_server", server: "web", refusal: refusal},
+		{name: "running outside", dbStatus: api.Running, web: []string{"shared-db"}, tool: "ensure_server", server: "web"},
+		{name: "starting outside", dbStatus: api.Starting, web: []string{"shared-db"}, tool: "ensure_server", server: "web"},
+		{name: "through a dependency in scope", dbStatus: api.Crashed, web: []string{"lib"}, tool: "ensure_server", server: "web",
 			refusal: "web needs shared-db (through lib), which is outside this scope and not running; ask the user to start it"},
-		{name: "worktree copy", dbStatus: supervisor.Stopped, web: []string{"shared-db"}, tool: "ensure_server", server: "web-wt",
+		{name: "worktree copy", dbStatus: api.Stopped, web: []string{"shared-db"}, tool: "ensure_server", server: "web-wt",
 			refusal: strings.Replace(refusal, "web", "web-wt", 1)},
-		{name: "restart", dbStatus: supervisor.Stopped, web: []string{"shared-db"}, tool: "restart_server", server: "web", refusal: refusal},
+		{name: "restart", dbStatus: api.Stopped, web: []string{"shared-db"}, tool: "restart_server", server: "web", refusal: refusal},
 		// A running server is reused as it is: the daemon starts none of its dependencies.
-		{name: "running server reused", live: true, dbStatus: supervisor.Stopped, web: []string{"shared-db"}, tool: "ensure_server", server: "web"},
+		{name: "running server reused", live: true, dbStatus: api.Stopped, web: []string{"shared-db"}, tool: "ensure_server", server: "web"},
 		// A restart starts the dependencies again, so it is still refused.
-		{name: "running server restart", live: true, dbStatus: supervisor.Stopped, web: []string{"shared-db"}, tool: "restart_server", server: "web", refusal: refusal},
-		{name: "unscoped", unscoped: true, dbStatus: supervisor.Stopped, web: []string{"lib"}, tool: "ensure_server", server: "web"},
+		{name: "running server restart", live: true, dbStatus: api.Stopped, web: []string{"shared-db"}, tool: "restart_server", server: "web", refusal: refusal},
+		{name: "unscoped", unscoped: true, dbStatus: api.Stopped, web: []string{"lib"}, tool: "ensure_server", server: "web"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -522,11 +521,11 @@ func TestScopeDependencies(t *testing.T) {
 			sv[0].DependsOn = tt.web // web
 			sv[1].DependsOn = tt.web // web-wt carries its origin's dependencies
 			if tt.live {
-				sv[0].Status, sv[1].Status = supervisor.Running, supervisor.Running
+				sv[0].Status, sv[1].Status = api.Running, api.Running
 			}
 			f.state.Servers = append(sv,
-				supervisor.View{Name: "lib", Dir: filepath.Join(sv[0].Dir, "lib"), Status: supervisor.Stopped, DependsOn: []string{"shared-db"}},
-				supervisor.View{Name: "shared-db", Dir: filepath.Join(filepath.Dir(sv[2].Dir), "db"), Status: tt.dbStatus})
+				api.View{Name: "lib", Dir: filepath.Join(sv[0].Dir, "lib"), Status: api.Stopped, DependsOn: []string{"shared-db"}},
+				api.View{Name: "shared-db", Dir: filepath.Join(filepath.Dir(sv[2].Dir), "db"), Status: tt.dbStatus})
 			opts := Options{Mode: Full, Dirs: []string{dir}}
 			if tt.unscoped {
 				opts.Dirs = nil
@@ -568,8 +567,8 @@ func TestScopeTrustedContainers(t *testing.T) {
 		docker.Container{ID: "c5", Name: "shared-cache", Project: "cache", Server: "api", SharedWith: []string{"web"}, IssueFor: []string{"api"}, State: "running", OwnedBy: docker.OwnedByProject},
 	)
 	f.listeners = append(f.listeners,
-		server.ListenerView{Listener: ports.Listener{Port: 54322, PID: 20, Command: "com.docker.backend"}, Container: &server.ContainerRef{Name: "supabase_db_b", Server: "web"}},
-		server.ListenerView{Listener: ports.Listener{Port: 6379, PID: 20, Command: "com.docker.backend"}, Container: &server.ContainerRef{Name: "shared-cache", Server: "api"}},
+		api.ListenerView{Listener: ports.Listener{Port: 54322, PID: 20, Command: "com.docker.backend"}, Container: &api.ContainerRef{Name: "supabase_db_b", Server: "web"}},
+		api.ListenerView{Listener: ports.Listener{Port: 6379, PID: 20, Command: "com.docker.backend"}, Container: &api.ContainerRef{Name: "shared-cache", Server: "api"}},
 	)
 	cs := connect(t, port, Options{Mode: Full, Dirs: []string{dir}})
 
@@ -675,7 +674,7 @@ func TestBusyReplyIsRetryable(t *testing.T) {
 	state, _ := isolate(t)
 	busy := fakeReply{status: http.StatusConflict, body: map[string]any{"error": "busy, try again in a moment", "code": "busy", "retryable": true}}
 	f := &fakeDaemon{
-		state:   server.State{Servers: []supervisor.View{{Name: "web", Status: supervisor.Stopping}}},
+		state:   api.State{Servers: []api.View{{Name: "web", Status: api.Stopping}}},
 		replies: map[string]fakeReply{"POST /api/servers/web/ensure": busy, "POST /api/servers/web/restart": busy, "POST /api/servers/web/stop": busy},
 	}
 	cs := connect(t, startFake(t, state, f), Options{Mode: Full})

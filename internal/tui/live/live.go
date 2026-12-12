@@ -9,8 +9,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/coder/websocket"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -66,7 +66,7 @@ func (s *Stream) Run(ctx context.Context, c *client.Client, send func(tea.Msg)) 
 				if kind != websocket.MessageText {
 					continue
 				}
-				var state server.State
+				var state api.State
 				if err = json.Unmarshal(data, &state); err != nil {
 					break
 				}
@@ -78,7 +78,7 @@ func (s *Stream) Run(ctx context.Context, c *client.Client, send func(tea.Msg)) 
 				// A daemon too old for this build is not driven: the
 				// connection counts as failed with the error saying how
 				// to update it, and its state is never shown.
-				if err = server.CheckAPI(state.Daemon); err != nil {
+				if err = api.CheckAPI(state.Daemon); err != nil {
 					break
 				}
 				if !connected {

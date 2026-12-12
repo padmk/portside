@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 // scope limits the tools to the projects under some directories: their
@@ -56,7 +56,7 @@ func (s scope) holds(dir string) bool {
 
 // servers returns the names of the servers in scope among views: those
 // whose directory is in it, and temporary copies of those.
-func (s scope) servers(views []supervisor.View) map[string]bool {
+func (s scope) servers(views []api.View) map[string]bool {
 	in := map[string]bool{}
 	for _, v := range views {
 		if !v.Temporary && s.holds(v.Dir) {
@@ -95,7 +95,7 @@ func visible(in map[string]bool, c Container) Container {
 
 // containers passes each of st's containers in scope to add, with its
 // brief narrowed to the servers in scope.
-func (s scope) containers(st server.State, add func(c docker.Container, b Container)) {
+func (s scope) containers(st api.State, add func(c docker.Container, b Container)) {
 	var in map[string]bool
 	if !s.all() {
 		in = s.servers(st.Servers)
@@ -112,7 +112,7 @@ func (s scope) containers(st server.State, add func(c docker.Container, b Contai
 
 // stateInScope returns the current state and the servers in scope; in is
 // nil, and no state is read, when the scope is every project.
-func (t *tools) stateInScope(ctx context.Context, g target) (st server.State, in map[string]bool, err error) {
+func (t *tools) stateInScope(ctx context.Context, g target) (st api.State, in map[string]bool, err error) {
 	if t.scope.all() {
 		return st, nil, nil
 	}
@@ -148,7 +148,7 @@ func (t *tools) checkStart(ctx context.Context, g target, name string, reuse boo
 	}
 	if reuse {
 		for _, v := range st.Servers {
-			if v.Name == name && (v.Status == supervisor.Running || v.Status == supervisor.Starting) {
+			if v.Name == name && (v.Status == api.Running || v.Status == api.Starting) {
 				return nil
 			}
 		}
@@ -160,8 +160,8 @@ func (t *tools) checkStart(ctx context.Context, g target, name string, reuse boo
 // first one outside the scope (in) that the daemon would have to start. A
 // temporary server's view carries its origin's dependencies, which name
 // configured servers, as the daemon resolves them.
-func outsideDeps(in map[string]bool, views []supervisor.View, name string) error {
-	byName := map[string]supervisor.View{}
+func outsideDeps(in map[string]bool, views []api.View, name string) error {
+	byName := map[string]api.View{}
 	for _, v := range views {
 		byName[v.Name] = v
 	}
@@ -174,7 +174,7 @@ func outsideDeps(in map[string]bool, views []supervisor.View, name string) error
 			}
 			seen[d] = true
 			v, known := byName[d]
-			live := known && (v.Status == supervisor.Running || v.Status == supervisor.Starting)
+			live := known && (v.Status == api.Running || v.Status == api.Starting)
 			if !in[d] && !live {
 				through := ""
 				if len(via) > 0 {
@@ -208,7 +208,7 @@ func (t *tools) checkContainer(ctx context.Context, g target, ref string) error 
 	if err != nil || in == nil {
 		return err
 	}
-	find := func(st server.State) (docker.Container, bool) {
+	find := func(st api.State) (docker.Container, bool) {
 		i := slices.IndexFunc(st.Docker.Containers, func(c docker.Container) bool { return c.ID == ref || c.Name == ref })
 		if i < 0 {
 			return docker.Container{}, false
@@ -236,7 +236,7 @@ func (t *tools) checkContainer(ctx context.Context, g target, ref string) error 
 // a server in scope (managed: another process on a server's port only bears
 // its name), or it is a container's that one of them owns (by name among
 // containers, through owns), or its process works in the scope.
-func (s scope) listener(in map[string]bool, containers []docker.Container, l server.ListenerView) bool {
+func (s scope) listener(in map[string]bool, containers []docker.Container, l api.ListenerView) bool {
 	if l.Managed && in[l.Server] {
 		return true
 	}

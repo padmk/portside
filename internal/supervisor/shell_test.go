@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/shellenv"
 )
@@ -26,7 +27,7 @@ func TestReadinessChecksEndWithTheirRun(t *testing.T) {
 		if err := s.Start("web", StartOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		waitFor(t, "web running", func() bool { return viewOf(s, "web").Status == Running })
+		waitFor(t, "web running", func() bool { return viewOf(s, "web").Status == api.Running })
 		if err := s.Stop("web"); err != nil {
 			t.Fatal(err)
 		}

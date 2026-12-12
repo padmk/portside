@@ -62,7 +62,7 @@ func run(ctx context.Context, name string, args ...string) ([]byte, error) {
 // Sockets returns all TCP listeners visible to the current user, one entry
 // per (port, pid) with all of its addresses, sorted by port, from one lsof
 // call (ss on Linux without lsof). Working directories and identity
-// tokens are the daemon's to add (supervisor.Procs.Identify).
+// tokens are the daemon's to add (holder.Procs.Identify).
 func Sockets(ctx context.Context) []Listener {
 	out, err := run(ctx, "lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn")
 	if err != nil && len(out) == 0 {

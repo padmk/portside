@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/hostport"
@@ -323,9 +324,7 @@ func (s *Server) dashboardOrigin(port int) string {
 // 127.0.0.1, so the opener's arguments do not show the dashboard host; the
 // reply names the dashboard separately, for the client to show.
 func (s *Server) authCode(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Next string `json:"next"`
-	}
+	var body api.AuthCodeRequest
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
@@ -334,9 +333,9 @@ func (s *Server) authCode(w http.ResponseWriter, r *http.Request) {
 	if safeNext(body.Next) {
 		q.Set("next", body.Next)
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"url":       "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(s.opt.Port)) + "/auth?" + q.Encode(),
-		"dashboard": s.dashboardOrigin(s.opt.Port),
+	writeJSON(w, http.StatusOK, api.AuthLink{
+		Dashboard: s.dashboardOrigin(s.opt.Port),
+		URL:       "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(s.opt.Port)) + "/auth?" + q.Encode(),
 	})
 }
 

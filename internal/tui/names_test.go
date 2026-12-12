@@ -7,9 +7,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/docker"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -21,9 +20,9 @@ import (
 func TestUntrustedNamesAreDrawnSafely(t *testing.T) {
 	m := testModel(t)
 	group := "sh\nop\u202eevil\x1b[31m"
-	st := server.State{Groups: []string{group}, Servers: []supervisor.View{
-		{Name: "web", Group: group, Enabled: true, Status: supervisor.Running},
-		{Name: "api", Group: group, Enabled: true, Status: supervisor.Running},
+	st := api.State{Groups: []string{group}, Servers: []api.View{
+		{Name: "web", Group: group, Enabled: true, Status: api.Running},
+		{Name: "api", Group: group, Enabled: true, Status: api.Running},
 	}}
 	st.Docker = docker.State{Status: docker.Ready, Containers: []docker.Container{
 		{ID: "id-db", Name: "db\u202e1", Project: "pr\noj\u202e\x1b[31m", Service: "d\nb\u202e", State: "running"},

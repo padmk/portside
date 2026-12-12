@@ -8,15 +8,14 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 // Ordered lists the servers as the dashboard does: groups in order of
 // appearance, ungrouped servers last.
-func Ordered(st *server.State) []supervisor.View {
-	ordered := make([]supervisor.View, 0, len(st.Servers))
+func Ordered(st *api.State) []api.View {
+	ordered := make([]api.View, 0, len(st.Servers))
 	for _, g := range st.Groups {
 		for _, s := range st.Servers {
 			if s.Group == g {
@@ -35,12 +34,12 @@ func Ordered(st *server.State) []supervisor.View {
 // Group is one run of servers of the same group.
 type Group struct {
 	Name    string
-	Servers []supervisor.View
+	Servers []api.View
 }
 
 // Groups splits Ordered into runs of one group each; ungrouped servers come
 // last with an empty Name.
-func Groups(st *server.State) []Group {
+func Groups(st *api.State) []Group {
 	var groups []Group
 	for _, s := range Ordered(st) {
 		if len(groups) == 0 || groups[len(groups)-1].Name != s.Group {
@@ -54,7 +53,7 @@ func Groups(st *server.State) []Group {
 
 // Note is the text after a server's status in lists: its state note, the
 // worktree of a temporary copy and the next scheduled run.
-func Note(s supervisor.View, now time.Time) string {
+func Note(s api.View, now time.Time) string {
 	note := StateNote(s)
 	if s.Temporary {
 		note = strings.TrimSpace("temporary in " + paths.ShortenHome(s.Worktree) + " " + note)
@@ -67,7 +66,7 @@ func Note(s supervisor.View, now time.Time) string {
 
 // StateNote is the part of Note about the server's state: its note, who
 // holds its port, where it is forwarded from and a changed config.
-func StateNote(s supervisor.View) string {
+func StateNote(s api.View) string {
 	note := s.Note
 	if s.Done {
 		note = "" // the status says it

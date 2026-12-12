@@ -12,11 +12,10 @@ import (
 	"strings"
 
 	"github.com/padmk/portside/internal/agentsetup"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/remote"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 // Other computers: thin wrappers over /api/remote. The connection belongs
@@ -24,7 +23,7 @@ import (
 
 // localize rewrites the URLs of a server on the connected computer to the
 // ones that open it from here.
-func (e *env) localize(v *supervisor.View) {
+func (e *env) localize(v *api.View) {
 	if e.conn == nil {
 		return
 	}
@@ -59,7 +58,7 @@ func cmdComputers(e *env, args []string) error {
 	if err := c.Do(e.ctx, http.MethodGet, "/api/remote/peers", nil, &d); err != nil {
 		return err
 	}
-	var ov server.RemoteOverview
+	var ov api.RemoteOverview
 	if err := c.Do(e.ctx, http.MethodGet, "/api/remote", nil, &ov); err != nil {
 		return err
 	}
@@ -226,7 +225,7 @@ func cmdDisconnect(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	var ov server.RemoteOverview
+	var ov api.RemoteOverview
 	if err := c.Do(e.ctx, http.MethodGet, "/api/remote", nil, &ov); err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
@@ -17,7 +18,7 @@ func TestBatchStopRefusesARecordReplacedAfterTheDecision(t *testing.T) {
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus(t, s, "web", Running)
+	waitStatus(t, s, "web", api.Running)
 	old := viewOf(s, "web").PID
 	batch := s.DecideStops([]string{"web"})
 
@@ -28,7 +29,7 @@ func TestBatchStopRefusesARecordReplacedAfterTheDecision(t *testing.T) {
 	startOnceNotBusy(t, s, "web")
 	waitFor(t, "the replacement of web to run", func() bool {
 		v := viewOf(s, "web")
-		return v.Status == Running && v.PID != 0 && v.PID != old
+		return v.Status == api.Running && v.PID != 0 && v.PID != old
 	})
 
 	err := s.DismissDecided("web", batch)

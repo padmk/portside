@@ -8,7 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/theme"
@@ -433,7 +433,7 @@ func (p *Pane) dots() string {
 // are, space in the servers list (the pane is not focused) or its command
 // line here, where space does nothing; "" else.
 func (p *Pane) emptyContext(env *ui.Env, focused bool) string {
-	if v, ok := env.Server(p.server); !ok || v.Display() != supervisor.Display(supervisor.Stopped) {
+	if v, ok := env.Server(p.server); !ok || v.Display() != api.Display(api.Stopped) {
 		return ""
 	}
 	how := "space starts it"

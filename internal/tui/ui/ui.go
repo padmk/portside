@@ -13,9 +13,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/theme"
 )
@@ -34,7 +33,7 @@ type Env struct {
 	Glyphs  theme.Glyphs
 	Keys    *keymap.Registry
 	// State is the daemon's latest snapshot; nil until the first arrives.
-	State *server.State
+	State *api.State
 	// Connected is false while the events connection is down; State then
 	// holds the last snapshot.
 	Connected bool
@@ -64,7 +63,7 @@ func (e *Env) ProgramContext() context.Context {
 }
 
 // Server is the named server in the latest state.
-func (e *Env) Server(name string) (supervisor.View, bool) {
+func (e *Env) Server(name string) (api.View, bool) {
 	if e.State != nil {
 		for _, v := range e.State.Servers {
 			if v.Name == name {
@@ -72,7 +71,7 @@ func (e *Env) Server(name string) (supervisor.View, bool) {
 			}
 		}
 	}
-	return supervisor.View{}, false
+	return api.View{}, false
 }
 
 // EnterMode switches the input mode as part of the pane call that asks
@@ -219,7 +218,7 @@ type Pane interface {
 }
 
 // StateMsg carries a new snapshot from the events connection.
-type StateMsg struct{ State *server.State }
+type StateMsg struct{ State *api.State }
 
 // ConnMsg reports the events connection: down with the error and when the
 // next attempt is, or up again.
@@ -273,7 +272,7 @@ type OpDoneMsg struct {
 // StateFilterMsg asks the servers list to show only servers in one of
 // States (View.Display()), Label naming them; no States clears it.
 type StateFilterMsg struct {
-	States []supervisor.Display
+	States []api.Display
 	Label  string
 }
 

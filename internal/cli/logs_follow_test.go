@@ -14,10 +14,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
 )
 
@@ -43,7 +43,7 @@ func TestLogsFollowDoesNotNeedContainerDetails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, paths.TokenName), []byte(token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := json.Marshal(server.State{Docker: docker.State{
+	snapshot, err := json.Marshal(api.State{Docker: docker.State{
 		Status: docker.Ready, Containers: []docker.Container{{Name: "db", ID: "db-id"}},
 	}})
 	if err != nil {
@@ -62,7 +62,7 @@ func TestLogsFollowDoesNotNeedContainerDetails(t *testing.T) {
 		var data []byte
 		switch r.URL.Path {
 		case "/api/health":
-			data, _ = json.Marshal(server.Health{App: app.ID, Version: app.Version, PID: 4242})
+			data, _ = json.Marshal(api.Daemon{App: app.ID, Version: app.Version, PID: 4242})
 		case "/api/state":
 			data = snapshot
 		case "/api/containers/db":

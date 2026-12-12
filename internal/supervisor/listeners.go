@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"syscall"
 
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/ports"
@@ -107,14 +106,3 @@ func (s *Supervisor) Killable(l ports.Listener) string {
 	}
 	return ""
 }
-
-// foreign is a process this daemon did not start, held while a kill action
-// signals it: signals reach that process only, also once its pid belongs to
-// another one (foreign_linux.go, foreign_darwin.go).
-type foreign struct{ fp *foreignProcess }
-
-// Signal sends sig to the held process while it runs.
-func (f *foreign) Signal(sig syscall.Signal) error { return f.fp.signal(sig) }
-
-// Close lets go of the process.
-func (f *foreign) Close() { f.fp.close() }

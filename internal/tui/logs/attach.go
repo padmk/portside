@@ -17,8 +17,8 @@ import (
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -143,7 +143,7 @@ func (s *session) Run() (err error) {
 	}
 	defer func() { _ = term.Restore(int(in.Fd()), old) }()
 
-	send := func(m server.TermMsg) {
+	send := func(m api.TermMsg) {
 		data, _ := json.Marshal(m)
 		if err := ws.Write(ctx, websocket.MessageText, data); err != nil && ctx.Err() == nil {
 			cancel(lostError{err})
@@ -160,7 +160,7 @@ func (s *session) Run() (err error) {
 			fd = int(out.Fd())
 		}
 		if w, h, err := term.GetSize(fd); err == nil {
-			send(server.TermMsg{T: "r", Cols: uint16(w), Rows: uint16(h)})
+			send(api.TermMsg{T: "r", Cols: uint16(w), Rows: uint16(h)})
 		}
 	}
 	resize()
@@ -194,14 +194,14 @@ func (s *session) Run() (err error) {
 			for i := range n {
 				if buf[i] == detachKey {
 					if i > 0 {
-						send(server.TermMsg{T: "i", D: string(buf[:i])})
+						send(api.TermMsg{T: "i", D: string(buf[:i])})
 					}
 					cancel(errDetached)
 					return
 				}
 			}
 			if n > 0 {
-				send(server.TermMsg{T: "i", D: string(buf[:n])})
+				send(api.TermMsg{T: "i", D: string(buf[:n])})
 			}
 			if err != nil {
 				if !errors.Is(err, cancelreader.ErrCanceled) {
@@ -239,7 +239,7 @@ func (s *session) Run() (err error) {
 // sessionStatus is the end a server terminal's status message says, nil
 // for none.
 func sessionStatus(data []byte) error {
-	var st server.TermStatus
+	var st api.TermStatus
 	_ = json.Unmarshal(data, &st) // a message that does not parse says nothing
 	switch {
 	case st.T == "run" && st.D == "":

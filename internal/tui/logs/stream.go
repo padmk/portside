@@ -16,8 +16,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/coder/websocket"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -229,7 +229,7 @@ func (r wsRead) status() (isStatus, ended bool) {
 	if r.kind != websocket.MessageText {
 		return false, false
 	}
-	var st server.TermStatus
+	var st api.TermStatus
 	_ = json.Unmarshal(r.data, &st) // a message that does not parse is no output either
 	return true, st.T == "ended"
 }
@@ -450,10 +450,7 @@ func (f *feed) connectContainer(c *client.Client, ref string) error {
 			return err
 		}
 		if typ == websocket.MessageText {
-			var st struct {
-				T string `json:"t"`
-				D string `json:"d"`
-			}
+			var st api.TermStatus
 			if json.Unmarshal(data, &st) == nil && st.T == "error" && st.D != "" {
 				f.publishData([]byte("\x1b[31m" + st.D + "\x1b[0m\r\n"))
 			}

@@ -1,8 +1,9 @@
 import Foundation
 
-// JSON shapes from the daemon (see internal/server/routes.go and
-// internal/supervisor/view.go). Only the fields the app uses are decoded.
+// JSON shapes from the daemon, declared in Go in internal/api. Only the
+// fields the app uses are decoded.
 
+// Mirrors api.State (internal/api).
 struct DaemonState: Decodable {
     let daemon: Health
     let config: ConfigInfo
@@ -37,7 +38,7 @@ struct DaemonState: Decodable {
 }
 
 /// How many members of a group each group action applies to
-/// (`GroupActions` in internal/supervisor/view.go).
+/// (`GroupActions` in internal/api/view.go).
 struct GroupActions: Decodable, Equatable {
     let start: Int
     let stop: Int
@@ -95,6 +96,7 @@ struct Container: Decodable, Hashable {
     }
 }
 
+// Mirrors api.Daemon (internal/api).
 struct Health: Decodable {
     let version: String
     /// The API version the daemon serves; absent from one older than API versions.
@@ -102,7 +104,7 @@ struct Health: Decodable {
     /// Set by daemons that take `{"usage": bool}` on the events stream.
     let idleSampleIntervalMs: Int?
 
-    /// The oldest daemon API (`APIVersion` in internal/server/apiversion.go)
+    /// The oldest daemon API (`APIVersion` in internal/api/version.go)
     /// the app reads and drives. An older daemon needs a restart or an
     /// upgrade, which `DaemonModel` offers instead of showing its servers.
     static let minimumAPI = 2
@@ -111,6 +113,7 @@ struct Health: Decodable {
     var drivable: Bool { (api ?? 0) >= Self.minimumAPI }
 }
 
+// Mirrors api.ConfigInfo (internal/api).
 struct ConfigInfo: Decodable {
     let path: String
     let error: String?
@@ -131,7 +134,7 @@ struct PortHolder: Decodable, Hashable {
 }
 
 /// The status a client shows for a server (`Display` in
-/// internal/supervisor/view.go): its status, or `external`, `unready` or
+/// internal/api/view.go): its status, or `external`, `unready` or
 /// `done`, which the status alone does not tell.
 enum DisplayStatus: Hashable {
     case running, unready, starting, stopping, stopped, crashed, blocked, exited, done, external
@@ -180,6 +183,7 @@ extension DisplayStatus: Decodable {
     }
 }
 
+// Mirrors api.View (internal/api).
 /// A server as the daemon sends it: its fields and what the daemon decides
 /// for it (`Rules`), both read through dynamic member lookup.
 @dynamicMemberLookup
@@ -210,7 +214,7 @@ struct Server: Decodable, Identifiable, Hashable {
     }
 
     /// The answers of the daemon's rules for the server (View's methods in
-    /// internal/supervisor/view.go), which every daemon the app drives sends.
+    /// internal/api/view.go), which every daemon the app drives sends.
     struct Rules: Decodable, Hashable {
         let display: DisplayStatus
         /// A process runs, stops, or starts with its process launched; a
@@ -525,6 +529,7 @@ struct APIClient: Equatable {
     /// time) still holds the port right before it signals, never escalates
     /// by itself and starts nothing.
     func freePort(_ holder: PortHolder, port: Int, force: Bool) async throws -> FreeResult {
+        // Mirrors api.KillRequest and, below, api.KillReply (internal/api).
         let body: [String: Any] = ["port": port, "pid": holder.pid ?? 0, "start": holder.start ?? "", "force": force]
         let (data, http) = try await send { try postRequest("api/listeners/kill", body: body, timeout: 60) }
         struct Reply: Decodable {

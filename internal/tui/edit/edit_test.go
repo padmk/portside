@@ -19,13 +19,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/discover"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/form"
 	"github.com/padmk/portside/internal/tui/theme"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -79,7 +78,7 @@ func TestSettingsFieldsRoundTrip(t *testing.T) {
 		Restore: false, Notify: true, StopTimeout: "20s", Shell: "zsh", DockerStart: "colima start", OnCrash: "say crash",
 		OnUnready: "x", OnRecover: "y", UnreadyAfter: "3m", MemoryLimit: "1GB", LoginEnv: false, Umask: "0022"}
 	for _, s := range []config.Settings{v, {Restore: true, Notify: true, LoginEnv: true}} {
-		v := settingsView{Values: s, Defaults: config.DefaultSettings("/x/c.toml")}
+		v := api.SettingsView{Values: s, Defaults: config.DefaultSettings("/x/c.toml")}
 		got, err := settingsFrom(form.New("t", settingsFields(v)), v)
 		if err != nil || !reflect.DeepEqual(got, s) {
 			t.Errorf("round trip:\n got %#v, %v\nwant %#v", got, err, s)
@@ -108,7 +107,7 @@ func TestUntouchedFormsKeepExactValues(t *testing.T) {
 		t.Errorf("spec:\n got %#v, %v\nwant %#v", got, err, want)
 	}
 
-	v := settingsView{Values: config.Settings{Shell: "zsh ", Env: exact, OnCrash: "say  crash "}}
+	v := api.SettingsView{Values: config.Settings{Shell: "zsh ", Env: exact, OnCrash: "say  crash "}}
 	sf := form.New("t", settingsFields(v))
 	sf.Field("notify").On = true
 	s, err := settingsFrom(sf, v)
@@ -139,7 +138,7 @@ func TestProposalSpec(t *testing.T) {
 		{discover.Suggestion{Name: "worker", Cmd: "pnpm worker", NoPort: true}, ptr(0)},
 		{discover.Suggestion{Name: "site", Cmd: "hugo server"}, nil},
 	} {
-		sp := proposalSpec(server.DiscoverResult{Suggestion: c.in, DirConfig: "apps/" + c.in.Name, DirDisplay: "~/dev/apps/" + c.in.Name})
+		sp := proposalSpec(api.DiscoverResult{Suggestion: c.in, DirConfig: "apps/" + c.in.Name, DirDisplay: "~/dev/apps/" + c.in.Name})
 		want := config.Spec{Name: c.in.Name, Dir: "apps/" + c.in.Name, Cmd: c.in.Cmd, Port: c.port, Stop: c.in.StopAfter}
 		if !reflect.DeepEqual(sp, want) {
 			t.Errorf("%s: %#v, want %#v", c.in.Name, sp, want)
@@ -174,9 +173,9 @@ func (f *fakeDaemon) handler(token, epoch string) http.Handler {
 		defer f.mu.Unlock()
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/health":
-			reply(http.StatusOK, client.Health{App: app.ID, Version: "test", PID: 1})
+			reply(http.StatusOK, api.Daemon{App: app.ID, Version: "test", PID: 1})
 		case "GET /api/config":
-			reply(http.StatusOK, configDoc{Path: "/x/c.toml", Text: f.text, Revision: f.rev})
+			reply(http.StatusOK, api.ConfigDoc{Path: "/x/c.toml", Text: f.text, Revision: f.rev})
 		case "PUT /api/config":
 			var body struct{ Text, Revision string }
 			data, _ := io.ReadAll(r.Body)
@@ -187,7 +186,7 @@ func (f *fakeDaemon) handler(token, epoch string) http.Handler {
 				return
 			}
 			f.text, f.rev = body.Text, "r"+strconv.Itoa(len(f.puts)+1)
-			reply(http.StatusOK, server.State{Servers: []supervisor.View{{Name: "web", Status: supervisor.Running, Stale: true}}})
+			reply(http.StatusOK, api.State{Servers: []api.View{{Name: "web", Status: api.Running, Stale: true}}})
 		case "GET /api/free-port":
 			reply(http.StatusOK, map[string]int{"port": f.freePort})
 		case "POST /api/servers":
@@ -199,7 +198,7 @@ func (f *fakeDaemon) handler(token, epoch string) http.Handler {
 				return
 			}
 			f.adds = append(f.adds, sp)
-			reply(http.StatusOK, server.State{})
+			reply(http.StatusOK, api.State{})
 		default:
 			reply(http.StatusNotFound, map[string]string{"error": "no such endpoint"})
 		}
@@ -389,7 +388,7 @@ func TestNewServerFormSuggestsAFreePort(t *testing.T) {
 	f := &fakeDaemon{freePort: 3007}
 	env := testEnv(t, f)
 	var e Editor
-	e.picker = &picker{items: []server.DiscoverResult{proposal(discover.Suggestion{Name: "app", Cmd: "npm run dev"}), proposal(discover.Suggestion{Name: "job", Cmd: "make", NoPort: true})}}
+	e.picker = &picker{items: []api.DiscoverResult{proposal(discover.Suggestion{Name: "app", Cmd: "npm run dev"}), proposal(discover.Suggestion{Name: "job", Cmd: "make", NoPort: true})}}
 	run(&e, env, e.Key(env, tea.KeyPressMsg{Code: tea.KeyEnter}))
 	sh := e.sheet
 	if sh == nil || sh.form.Value("port") != "3007" || sh.form.Dirty() {
@@ -402,7 +401,7 @@ func TestNewServerFormSuggestsAFreePort(t *testing.T) {
 	}
 	// A proposal with no port keeps 0 and asks for none.
 	e.close()
-	e.picker = &picker{items: []server.DiscoverResult{proposal(discover.Suggestion{Name: "job", Cmd: "make", NoPort: true})}}
+	e.picker = &picker{items: []api.DiscoverResult{proposal(discover.Suggestion{Name: "job", Cmd: "make", NoPort: true})}}
 	if cmd := e.Key(env, tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil || e.sheet.form.Value("port") != "0" {
 		t.Errorf("a proposal without a port: port %q, request %v", e.sheet.form.Value("port"), cmd != nil)
 	}
@@ -412,7 +411,7 @@ func TestMarkedProposalsAreAddedAtOnce(t *testing.T) {
 	f := &fakeDaemon{refuse: map[string]string{"api": "a server named api exists"}}
 	env := testEnv(t, f)
 	var e Editor
-	e.picker = &picker{items: []server.DiscoverResult{proposal(discover.Suggestion{Name: "web", Cmd: "a"}), proposal(discover.Suggestion{Name: "api", Cmd: "b"}), proposal(discover.Suggestion{Name: "docs", Cmd: "c", Port: 4000})}}
+	e.picker = &picker{items: []api.DiscoverResult{proposal(discover.Suggestion{Name: "web", Cmd: "a"}), proposal(discover.Suggestion{Name: "api", Cmd: "b"}), proposal(discover.Suggestion{Name: "docs", Cmd: "c", Port: 4000})}}
 	space := tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
 	for range 3 {
 		e.Key(env, space)
@@ -436,8 +435,8 @@ func TestMarkedProposalsAreAddedAtOnce(t *testing.T) {
 	}
 }
 
-func proposal(sg discover.Suggestion) server.DiscoverResult {
-	return server.DiscoverResult{Suggestion: sg}
+func proposal(sg discover.Suggestion) api.DiscoverResult {
+	return api.DiscoverResult{Suggestion: sg}
 }
 
 func TestConfigCopyIsGoneWhateverHappensToTheResult(t *testing.T) {

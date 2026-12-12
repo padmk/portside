@@ -15,19 +15,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
 )
 
 // ── desktop integration ──────────────────────────────────────────────────
 
-type openBody struct {
-	Target string `json:"target"` // "folder", "editor", "terminal", "config", "logs"
-	Name   string `json:"name,omitempty"`
-}
-
 func (s *Server) open(w http.ResponseWriter, r *http.Request) {
-	var body openBody
+	var body api.OpenRequest
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return

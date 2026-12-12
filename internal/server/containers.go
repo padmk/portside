@@ -19,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/logbuf"
@@ -41,7 +42,7 @@ func (s *Server) containerRoutes(m *http.ServeMux) {
 }
 
 // dockerState attaches containers to their configured servers and marks issues.
-func (s *Server) dockerState(views []supervisor.View) docker.State {
+func (s *Server) dockerState(views []api.View) docker.State {
 	st := s.opt.Docker.Snapshot()
 	defs := s.sup.Definitions()
 	attachContainers(st.Containers, defs)
@@ -70,15 +71,15 @@ func markNetworkPorts(containers []docker.Container, servers []config.Server) {
 
 // issueFor lists the servers a container needs attention for: it is
 // unhealthy or restarting, or it failed while the server ran.
-func issueFor(c *docker.Container, views []supervisor.View) []string {
+func issueFor(c *docker.Container, views []api.View) []string {
 	var out []string
 	for _, name := range c.Servers() {
-		i := slices.IndexFunc(views, func(v supervisor.View) bool { return v.Name == name })
+		i := slices.IndexFunc(views, func(v api.View) bool { return v.Name == name })
 		if i < 0 {
 			continue
 		}
 		v := views[i]
-		alive := v.Status == supervisor.Running || v.Status == supervisor.Starting
+		alive := v.Status == api.Running || v.Status == api.Starting
 		switch {
 		case c.State == "running" && c.Health == "unhealthy", c.State == "restarting":
 			out = append(out, name)
@@ -283,53 +284,6 @@ func (s *Server) jobTerminal(w http.ResponseWriter, r *http.Request) {
 	streamBuffer(w, r, lb, nil)
 }
 
-// ContainerDetails is what the dashboard shows about one container.
-type ContainerDetails struct {
-	Name          string            `json:"name"`
-	ID            string            `json:"id"`
-	Image         string            `json:"image"`
-	Command       string            `json:"command"`
-	Created       time.Time         `json:"created"`
-	RestartPolicy string            `json:"restartPolicy,omitempty"`
-	Health        *HealthDetails    `json:"health,omitempty"`
-	Error         string            `json:"error,omitempty"`
-	Env           []EnvVar          `json:"env"`
-	Mounts        []MountView       `json:"mounts"`
-	Networks      []NetworkView     `json:"networks"`
-	ConfigFiles   []string          `json:"configFiles,omitempty"`
-	Labels        map[string]string `json:"labels,omitempty"`
-}
-
-// HealthDetails is the latest health check result.
-type HealthDetails struct {
-	Status        string `json:"status"`
-	FailingStreak int    `json:"failingStreak"`
-	Output        string `json:"output,omitempty"`
-	ExitCode      int    `json:"exitCode"`
-}
-
-// EnvVar is one environment variable; the dashboard masks secret-looking ones.
-type EnvVar struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-}
-
-// MountView is a volume or bind mount.
-type MountView struct {
-	Type        string `json:"type"`
-	Name        string `json:"name,omitempty"`
-	Source      string `json:"source"`
-	Destination string `json:"destination"`
-	ReadOnly    bool   `json:"readOnly,omitempty"`
-}
-
-// NetworkView is one network the container is attached to.
-type NetworkView struct {
-	Name    string   `json:"name"`
-	IP      string   `json:"ip,omitempty"`
-	Aliases []string `json:"aliases,omitempty"`
-}
-
 func (s *Server) containerDetails(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.containerRef(w, r)
 	if !ok {
@@ -345,7 +299,7 @@ func (s *Server) containerDetails(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	d := ContainerDetails{
+	d := api.ContainerDetails{
 		Name:          strings.TrimPrefix(in.Name, "/"),
 		ID:            in.ID,
 		Image:         in.Config.Image,
@@ -353,12 +307,12 @@ func (s *Server) containerDetails(w http.ResponseWriter, r *http.Request) {
 		Created:       in.Created,
 		RestartPolicy: in.HostConfig.RestartPolicy.Name,
 		Error:         in.State.Error,
-		Env:           []EnvVar{},
-		Mounts:        []MountView{},
-		Networks:      []NetworkView{},
+		Env:           []api.EnvVar{},
+		Mounts:        []api.MountView{},
+		Networks:      []api.NetworkView{},
 	}
 	if h := in.State.Health; h != nil {
-		hd := &HealthDetails{Status: h.Status, FailingStreak: h.FailingStreak}
+		hd := &api.HealthDetails{Status: h.Status, FailingStreak: h.FailingStreak}
 		if n := len(h.Log); n > 0 {
 			hd.Output = strings.TrimSpace(h.Log[n-1].Output)
 			hd.ExitCode = h.Log[n-1].ExitCode
@@ -367,7 +321,7 @@ func (s *Server) containerDetails(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, kv := range in.Config.Env {
 		k, v, _ := strings.Cut(kv, "=")
-		d.Env = append(d.Env, EnvVar{Key: k, Value: v})
+		d.Env = append(d.Env, api.EnvVar{Key: k, Value: v})
 	}
 	sort.Slice(d.Env, func(i, j int) bool { return d.Env[i].Key < d.Env[j].Key })
 	for _, mt := range in.Mounts {
@@ -375,7 +329,7 @@ func (s *Server) containerDetails(w http.ResponseWriter, r *http.Request) {
 		if mt.Type == "bind" {
 			src = paths.ShortenHome(src)
 		}
-		d.Mounts = append(d.Mounts, MountView{Type: mt.Type, Name: mt.Name, Source: src, Destination: mt.Destination, ReadOnly: !mt.RW})
+		d.Mounts = append(d.Mounts, api.MountView{Type: mt.Type, Name: mt.Name, Source: src, Destination: mt.Destination, ReadOnly: !mt.RW})
 	}
 	for name, n := range in.NetworkSettings.Networks {
 		var aliases []string
@@ -385,7 +339,7 @@ func (s *Server) containerDetails(w http.ResponseWriter, r *http.Request) {
 				aliases = append(aliases, a)
 			}
 		}
-		d.Networks = append(d.Networks, NetworkView{Name: name, IP: n.IPAddress, Aliases: aliases})
+		d.Networks = append(d.Networks, api.NetworkView{Name: name, IP: n.IPAddress, Aliases: aliases})
 	}
 	sort.Slice(d.Networks, func(i, j int) bool { return d.Networks[i].Name < d.Networks[j].Name })
 	for f := range strings.SplitSeq(in.Config.Labels["com.docker.compose.project.config_files"], ",") {
@@ -756,7 +710,7 @@ func (s *Server) containerShell(w http.ResponseWriter, r *http.Request) {
 		<-ctx.Done()
 		conn.Close()
 	}()
-	go readTermMsgs(ctx, cancel, ws, func(m TermMsg) {
+	go readTermMsgs(ctx, cancel, ws, func(m api.TermMsg) {
 		switch m.T {
 		case "i":
 			_, _ = conn.Write([]byte(m.D))

@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/padmk/portside/internal/agentsetup"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/remote"
@@ -40,14 +41,8 @@ func (s *Server) remoteRoutes(m *http.ServeMux) {
 	m.HandleFunc(remote.PathPrefix+"/", s.opt.Remote.ServeAPI)
 }
 
-// RemoteOverview is the answer of GET /api/remote.
-type RemoteOverview struct {
-	Share      share.Status `json:"share"`
-	Connection *remote.Info `json:"connection"`
-}
-
-func (s *Server) overview() RemoteOverview {
-	return RemoteOverview{Share: s.opt.Share.Status(), Connection: s.opt.Remote.Info()}
+func (s *Server) overview() api.RemoteOverview {
+	return api.RemoteOverview{Share: s.opt.Share.Status(), Connection: s.opt.Remote.Info()}
 }
 
 func (s *Server) remoteOverview(w http.ResponseWriter, r *http.Request) {
@@ -57,14 +52,7 @@ func (s *Server) remoteOverview(w http.ResponseWriter, r *http.Request) {
 func (s *Server) remotePeers(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, peersView{s.opt.Remote.Discover(ctx), agentsetup.SharePrompt()})
-}
-
-// peersView is a scan of the tailnet with the request that has a coding
-// agent set up Tailscale, sharing and pairing.
-type peersView struct {
-	remote.Discovery
-	Prompt string `json:"prompt"`
+	writeJSON(w, http.StatusOK, api.Peers{Discovery: s.opt.Remote.Discover(ctx), Prompt: agentsetup.SharePrompt()})
 }
 
 func (s *Server) remoteConnect(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +77,7 @@ func replyRemote(w http.ResponseWriter, info remote.Info, err error) {
 	var e *remote.Error
 	switch {
 	case errors.As(err, &e):
-		writeJSON(w, e.Status, apiError{Error: e.Msg, Code: e.Code})
+		writeJSON(w, e.Status, api.Error{Error: e.Msg, Code: e.Code})
 	case err != nil:
 		fail(w, http.StatusBadGateway, err)
 	default:
@@ -248,16 +236,8 @@ func (s *Server) PeerHandler() http.Handler {
 	})
 }
 
-// Hello is what a device learns before and after pairing.
-type Hello struct {
-	App     string         `json:"app"`
-	Version string         `json:"version"`
-	Paired  bool           `json:"paired"`
-	Servers *remote.Counts `json:"servers,omitempty"` // only when paired
-}
-
 func (s *Server) peerHello(w http.ResponseWriter, r *http.Request) {
-	h := Hello{App: app.ID, Version: app.Version}
+	h := api.Hello{App: app.ID, Version: app.Version}
 	if p, ok := share.PeerFrom(r.Context()); ok && p.Device != nil {
 		h.Paired = true
 		var c remote.Counts
@@ -292,7 +272,7 @@ func (s *Server) peerPair(w http.ResponseWriter, r *http.Request) {
 	}
 	cred, err := s.opt.Share.Pair(p, body.Code, body.Instance)
 	if errors.Is(err, share.ErrPairing) {
-		writeJSON(w, http.StatusForbidden, apiError{Error: err.Error(), Code: "pairing_failed"})
+		writeJSON(w, http.StatusForbidden, api.Error{Error: err.Error(), Code: "pairing_failed"})
 		return
 	}
 	if err != nil {

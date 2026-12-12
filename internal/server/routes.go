@@ -15,14 +15,13 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/csp"
 	"github.com/padmk/portside/internal/discover"
-	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/share"
 	"github.com/padmk/portside/internal/supervisor"
 )
@@ -79,27 +78,8 @@ func (s *Server) routes() {
 
 // ── state ────────────────────────────────────────────────────────────────
 
-// Health identifies the daemon to clients probing the port.
-type Health struct {
-	App     string `json:"app"`
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	// API is the API version the daemon serves (APIVersion); 0 from a
-	// daemon older than API versions.
-	API       int       `json:"api"`
-	PID       int       `json:"pid"`
-	Port      int       `json:"port"`
-	StartedAt time.Time `json:"startedAt"`
-	// SampleIntervalMs is the spacing of cpuHistory/memHistory samples.
-	SampleIntervalMs int `json:"sampleIntervalMs"`
-	// IdleSampleIntervalMs is the spacing of usage samples while no client
-	// shows usage. Its presence tells events clients they may send
-	// {"usage": bool} to say whether they show usage now.
-	IdleSampleIntervalMs int `json:"idleSampleIntervalMs"`
-}
-
-func (s *Server) healthInfo() Health {
-	return Health{App: app.ID, Name: app.Name, Version: app.Version, API: APIVersion, PID: os.Getpid(), Port: s.opt.Port, StartedAt: s.started,
+func (s *Server) healthInfo() api.Daemon {
+	return api.Daemon{App: app.ID, Name: app.Name, Version: app.Version, API: api.APIVersion, PID: os.Getpid(), Port: s.opt.Port, StartedAt: s.started,
 		SampleIntervalMs:     int(supervisor.SampleInterval / time.Millisecond),
 		IdleSampleIntervalMs: int(supervisor.IdleSampleInterval / time.Millisecond)}
 }
@@ -108,41 +88,8 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.healthInfo())
 }
 
-// State is everything the dashboard renders.
-type State struct {
-	Warnings []string          `json:"warnings,omitempty"`
-	Daemon   Health            `json:"daemon"`
-	Config   ConfigInfo        `json:"config"`
-	Servers  []supervisor.View `json:"servers"`
-	Groups   []string          `json:"groups"`
-	// GroupActions is, for each group the servers are in ("" for those
-	// without one), how many members each group action applies to, so
-	// clients offer a group's actions without picking its members.
-	GroupActions map[string]supervisor.GroupActions `json:"groupActions"`
-	Docker       docker.State                       `json:"docker"`
-	// Remote is the connection to another device, null when there is none.
-	Remote *remote.Info `json:"remote"`
-	// Paired lists the devices paired with this computer and whether each is
-	// connected; never sent to those devices.
-	Paired []share.DeviceStatus `json:"paired,omitempty"`
-}
-
-// ConfigInfo describes the loaded configuration file.
-type ConfigInfo struct {
-	Path        string   `json:"path"`
-	PathDisplay string   `json:"pathDisplay"`
-	Root        string   `json:"root"`
-	Error       string   `json:"error,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
-	StateDir    string   `json:"stateDir"`
-	// Revision changes whenever the file's text changes.
-	Revision string `json:"revision"`
-	// Notify mirrors the notify setting for clients that notify themselves.
-	Notify bool `json:"notify"`
-}
-
 // snapshot is the state as r's client may see it.
-func (s *Server) snapshot(r *http.Request) State {
+func (s *Server) snapshot(r *http.Request) api.State {
 	cfg := s.sup.Config()
 	rev, configErr := s.sup.ConfigRead() // one published pair, never torn
 	views := s.sup.Snapshot(s.opt.Port)
@@ -150,9 +97,9 @@ func (s *Server) snapshot(r *http.Request) State {
 	if !fromPeer(r) {
 		paired = s.opt.Share.Status().Devices
 	}
-	return State{
+	return api.State{
 		Daemon: s.healthInfo(),
-		Config: ConfigInfo{
+		Config: api.ConfigInfo{
 			Path:        s.opt.ConfigPath,
 			PathDisplay: paths.ShortenHome(s.opt.ConfigPath),
 			Root:        paths.ShortenHome(cfg.Root),
@@ -164,7 +111,7 @@ func (s *Server) snapshot(r *http.Request) State {
 		},
 		Servers:      views,
 		Groups:       cfg.Groups(),
-		GroupActions: supervisor.GroupActionsOf(views),
+		GroupActions: api.GroupActionsOf(views),
 		Docker:       s.dockerState(views),
 		Remote:       s.opt.Remote.Info(),
 		Paired:       paired,
@@ -288,10 +235,6 @@ func (u *usageWatch) close() {
 
 // ── actions ──────────────────────────────────────────────────────────────
 
-type actionBody struct {
-	Timeout string `json:"timeout,omitempty"`
-}
-
 // targetKnown says a request of kind can name name: a start or restart a
 // configured server or copy, a stop any record the loop still holds, so a
 // removed server with a live run stops by name.
@@ -306,7 +249,7 @@ func (s *Server) targetKnown(kind, name string) bool {
 func (s *Server) action(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
-		var body actionBody
+		var body api.ActionRequest
 		if err := readJSON(r, &body); err != nil {
 			fail(w, http.StatusBadRequest, err)
 			return
@@ -338,11 +281,11 @@ func (s *Server) action(kind string) http.HandlerFunc {
 			return
 		}
 		// A stopped temporary server is gone; report it as stopped.
-		writeJSON(w, http.StatusOK, supervisor.View{Name: name, Status: supervisor.Stopped})
+		writeJSON(w, http.StatusOK, api.View{Name: name, Status: api.Stopped})
 	}
 }
 
-func (s *Server) view(name string) *supervisor.View {
+func (s *Server) view(name string) *api.View {
 	for _, v := range s.sup.Snapshot(s.opt.Port) {
 		if v.Name == name {
 			return &v
@@ -369,21 +312,11 @@ func (s *Server) failStart(w http.ResponseWriter, name string, err error) bool {
 	case err == nil:
 		return false
 	case errors.As(err, &notReady):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "server": s.view(name)})
+		writeJSON(w, http.StatusConflict, api.StartRefusal{Error: err.Error(), Server: s.view(name)})
 	default:
 		fail(w, http.StatusBadRequest, err)
 	}
 	return true
-}
-
-type ensureBody struct {
-	Timeout string `json:"timeout"`
-	// Dir is the caller's checkout; another checkout of the same repository
-	// gets a temporary copy of the server.
-	Dir string `json:"dir,omitempty"`
-	// Wait is refused: a start that waits sends its wait with it (a bulk
-	// request's wait).
-	Wait bool `json:"wait,omitempty"`
 }
 
 // errEnsureWait refuses an ensure that only waits.
@@ -393,7 +326,7 @@ var errEnsureWait = errors.New("ensure no longer takes wait: start and wait in o
 // it to get a working URL without ever launching a duplicate.
 func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	var body ensureBody
+	var body api.EnsureRequest
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
@@ -428,35 +361,8 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.view(name))
 }
 
-// bulkBody is a bulk action's request: its targets are every server
-// (All), or the servers that Names and Servers name (see config.Targets)
-// together with the members of Groups the action applies to
-// (Supervisor.GroupTargets).
-type bulkBody struct {
-	Action  string   `json:"action"`
-	Names   []string `json:"names"`   // each a server or a group
-	Servers []string `json:"servers"` // exact server names
-	Groups  []string `json:"groups"`  // group names, "" for the servers without one
-	All     bool     `json:"all"`
-	// Wait makes a start or restart answer each target once the run it
-	// admitted is ready, within Timeout (ReadyTimeout when empty).
-	Wait    bool   `json:"wait,omitempty"`
-	Timeout string `json:"timeout,omitempty"`
-}
-
-type bulkResult struct {
-	Name  string `json:"name"`
-	Error string `json:"error,omitempty"`
-	// Code and Retryable mark a busy target as fail marks a busy reply.
-	Code      string `json:"code,omitempty"`
-	Retryable bool   `json:"retryable,omitempty"`
-	// Server is a target's view once a request that waits answered it
-	// ready, so the caller shows its address without another request.
-	Server *supervisor.View `json:"server,omitempty"`
-}
-
 func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
-	var body bulkBody
+	var body api.BulkRequest
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
@@ -497,7 +403,7 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 		}
 		opt = readyOptions(r, timeout)
 	}
-	res := make([]bulkResult, len(names))
+	res := make([]api.BulkResult, len(names))
 	for i, n := range names {
 		res[i].Name = n
 	}
@@ -508,7 +414,7 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 			go func(i int, n string) {
 				defer wg.Done()
 				if err := fn(n); err != nil && res[i].Error == "" {
-					res[i].fail(err)
+					failResult(&res[i], err)
 				}
 			}(i, n)
 		}
@@ -518,7 +424,7 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 	case "start":
 		for i, err := range s.sup.StartTogether(names, opt) { //nolint:contextcheck // the starts and the hooks they run outlive the request
 			if err != nil {
-				res[i].fail(err)
+				failResult(&res[i], err)
 			}
 		}
 	case "stop":
@@ -529,7 +435,7 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 	case "restart":
 		for i, err := range s.sup.RestartTogether(names, opt) { //nolint:contextcheck // the stops, starts and the hooks they run outlive the request, as with Stop and Start
 			if err != nil {
-				res[i].fail(err)
+				failResult(&res[i], err)
 			}
 		}
 	default:
@@ -543,12 +449,12 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": res})
+	writeJSON(w, http.StatusOK, api.BulkReply{Results: res})
 }
 
-// fail sets the result's error: the result names its server, so a start
+// failResult sets the result's error: the result names its server, so a start
 // that did not become ready gives only its reason.
-func (r *bulkResult) fail(err error) {
+func failResult(r *api.BulkResult, err error) {
 	r.Error = err.Error()
 	if notReady, ok := errors.AsType[*supervisor.NotReadyError](err); ok {
 		r.Error = notReady.Reason
@@ -626,25 +532,6 @@ func (s *Server) icon(w http.ResponseWriter, r *http.Request) {
 
 // ── ports and discovery ──────────────────────────────────────────────────
 
-// ListenerView is a listening process annotated with what Portside knows.
-type ListenerView struct {
-	ports.Listener
-	CwdDisplay string `json:"cwdDisplay,omitempty"`
-	Server     string `json:"server,omitempty"`    // configured server owning the port
-	Managed    bool   `json:"managed"`             // process started by Portside
-	Via        string `json:"via,omitempty"`       // "containers" when a runtime publishes a managed compose port
-	Protected  string `json:"protected,omitempty"` // why it may not be killed
-	// Container is the container whose published port this is.
-	Container *ContainerRef `json:"container,omitempty"`
-}
-
-// ContainerRef names a container and the server it belongs to.
-type ContainerRef struct {
-	Name    string `json:"name"`
-	Service string `json:"service,omitempty"`
-	Server  string `json:"server,omitempty"`
-}
-
 func (s *Server) listeners(w http.ResponseWriter, r *http.Request) {
 	cfg := s.sup.Config()
 	byPort := map[int]string{}
@@ -659,20 +546,20 @@ func (s *Server) listeners(w http.ResponseWriter, r *http.Request) {
 			live[v.Name] = true
 		}
 	}
-	published := map[int]*ContainerRef{}
+	published := map[int]*api.ContainerRef{}
 	for _, c := range s.dockerState(nil).Containers {
 		for _, p := range c.Ports {
 			if p.Proto == "tcp" {
-				published[p.Public] = &ContainerRef{Name: c.Name, Service: c.Service, Server: c.Server}
+				published[p.Public] = &api.ContainerRef{Name: c.Name, Service: c.Service, Server: c.Server}
 			}
 		}
 	}
-	var out []ListenerView
+	var out []api.ListenerView
 	list := ports.Sockets(r.Context())
 	// The tokens name each process to the kill action (portkill.go).
 	s.killSys.procs.Identify(r.Context(), list)
 	for _, l := range list {
-		v := ListenerView{Listener: l, CwdDisplay: paths.ShortenHome(l.Cwd), Server: byPort[l.Port]}
+		v := api.ListenerView{Listener: l, CwdDisplay: paths.ShortenHome(l.Cwd), Server: byPort[l.Port]}
 		if supervisor.IsContainerRuntime(l.Command) {
 			v.Container = published[l.Port]
 		}
@@ -693,14 +580,7 @@ func (s *Server) listeners(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"listeners": out})
-}
-
-// DiscoverResult is a suggestion with a free port reserved for it.
-type DiscoverResult struct {
-	discover.Suggestion
-	DirDisplay string `json:"dirDisplay"`
-	DirConfig  string `json:"dirConfig"` // how dir would be written to the config
+	writeJSON(w, http.StatusOK, api.Listeners{Listeners: out})
 }
 
 func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
@@ -709,18 +589,18 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 	if q := r.URL.Query().Get("root"); q != "" {
 		root = paths.ExpandHome(q)
 	}
-	out := []DiscoverResult{}
+	out := []api.DiscoverResult{}
 	has := func(name string) bool { return s.sup.LookPath(name) != "" }
 	for _, sg := range discover.Prepare(cfg, discover.Scan(root, 3, nil, has)) {
-		out = append(out, DiscoverResult{Suggestion: sg, DirDisplay: paths.ShortenHome(sg.Dir), DirConfig: config.SpecDir(cfg.Root, sg.Dir)})
+		out = append(out, api.DiscoverResult{Suggestion: sg, DirDisplay: paths.ShortenHome(sg.Dir), DirConfig: config.SpecDir(cfg.Root, sg.Dir)})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"root": paths.ShortenHome(root), "suggestions": out})
+	writeJSON(w, http.StatusOK, api.Suggestions{Root: paths.ShortenHome(root), Suggestions: out})
 }
 
 func (s *Server) freePort(w http.ResponseWriter, r *http.Request) {
 	held := s.sup.HeldPorts()
 	p := s.sup.Config().FreePort(func(p int) bool { return held(p) || ports.Listening(p) })
-	writeJSON(w, http.StatusOK, map[string]int{"port": p})
+	writeJSON(w, http.StatusOK, api.FreePort{Port: p})
 }
 
 // shutdown ends the daemon, which leaves its servers running (detach).
@@ -771,7 +651,7 @@ func requestTimeout(text string, def time.Duration) (time.Duration, error) {
 // name the config no longer has as a server while the loop still holds it,
 // in names (where it may also be a group, whose members stay targets) and in
 // servers.
-func (s *Server) bulkNames(cfg *config.Config, body bulkBody) ([]string, error) {
+func (s *Server) bulkNames(cfg *config.Config, body api.BulkRequest) ([]string, error) {
 	var names, servers, removed []string
 	stop := body.Action == "stop"
 	for _, n := range body.Names {

@@ -16,6 +16,7 @@ import (
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
@@ -261,7 +262,7 @@ func (s *Supervisor) addTemporary(origin config.Server, top, rel string, deadlin
 	s.mu.Lock()
 	if name := s.copyOfLocked(origin.Name, top); name != "" {
 		port := s.recs[name].cfg.Port
-		v, _ := s.snap.view(name)
+		v, _ := s.snap.View(name)
 		claimed := v.Run == "" && port > 0 && claimsPort(s.appliedLocked(), port)
 		s.mu.Unlock()
 		if claimed {
@@ -294,7 +295,7 @@ func (s *Supervisor) addTemporary(origin config.Server, top, rel string, deadlin
 	}
 	name := temporaryName(origin.Name, top, func(n string) bool {
 		_, configured := s.appliedLocked().Server(n)
-		_, known := s.snap.view(n)
+		_, known := s.snap.View(n)
 		return configured || known || s.recs[n] != nil
 	})
 	t := &temporary{Origin: origin.Name, Worktree: top, Rel: rel}
@@ -317,7 +318,7 @@ func (s *Supervisor) addCopy(t *temporary, deadline time.Time) error {
 	s.mu.Lock()
 	def := loopDef(s.appliedLocked(), t.Config)
 	s.mu.Unlock()
-	ch, err := s.submit(func(_ *host, w loop.WaiterID) loop.Event {
+	ch, err := s.submit(func(_ *host.Host, w loop.WaiterID) loop.Event {
 		return loop.AddCopy{Origin: t.Origin, Def: def, Definition: raw, Waiter: w}
 	})
 	var o loop.Outcome
@@ -366,14 +367,6 @@ func (s *Supervisor) IsTemporary(name string) bool {
 	return r != nil && r.temp != nil
 }
 
-// currentLocked is the record name resolves to, nil for none.
-func (s *Supervisor) currentLocked(name string) *rec {
-	if v, ok := s.snap.view(name); ok && !v.Dropped {
-		return s.recs[name]
-	}
-	return nil
-}
-
 // HeldPorts reports the ports automatic ports in the config must skip:
 // those temporary servers are assigned, and those every live run was
 // launched on, a run an earlier daemon left included.
@@ -405,48 +398,6 @@ func SavedTemporaryPorts(stateDir string) func(port int) bool {
 		}
 	}
 	return func(port int) bool { return used[port] }
-}
-
-// Definitions returns the definitions of configured and temporary servers,
-// each temporary server after its origin.
-func (s *Supervisor) Definitions() []config.Server {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []config.Server
-	for _, v := range s.snap.Views {
-		if r := s.recs[v.Name]; r != nil && !v.Dropped {
-			out = append(out, r.cfg)
-		}
-	}
-	return out
-}
-
-// Lookup returns the definition of any server the supervisor knows,
-// configured or temporary.
-func (s *Supervisor) Lookup(name string) (config.Server, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if r := s.currentLocked(name); r != nil {
-		return r.cfg, true
-	}
-	return config.Server{}, false
-}
-
-// Known says the loop holds a record of name: a configured server, a
-// temporary copy, or a removed record that still holds a run. A stop by
-// name reaches each of them.
-func (s *Supervisor) Known(name string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.snap == nil {
-		return false
-	}
-	for _, v := range s.snap.Views {
-		if v.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 // pruneTemporary dismisses temporary servers whose checkout no longer

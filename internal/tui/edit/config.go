@@ -8,8 +8,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/ui"
 )
@@ -28,17 +28,10 @@ type configRun struct {
 	text     string
 }
 
-// configDoc is GET /api/config.
-type configDoc struct {
-	Path     string `json:"path"`
-	Text     string `json:"text"`
-	Revision string `json:"revision"`
-}
-
 type (
 	configFetchedMsg struct {
 		seq int
-		doc configDoc
+		doc api.ConfigDoc
 		err error
 		// overwrite puts the edited text with the new revision instead
 		// of opening the editor.
@@ -53,7 +46,7 @@ type (
 	}
 	configSavedMsg struct {
 		seq   int
-		state *server.State
+		state *api.State
 		err   error
 	}
 	configRetryMsg     struct{ seq int }
@@ -81,7 +74,7 @@ func (e *Editor) Config(env *ui.Env, gen int) tea.Cmd {
 func fetchConfig(r *configRun, overwrite bool) tea.Cmd {
 	c, seq := r.client, r.seq
 	return func() tea.Msg {
-		var doc configDoc
+		var doc api.ConfigDoc
 		err := act.Request(c, http.MethodGet, "/api/config", nil, &doc)
 		return configFetchedMsg{seq: seq, doc: doc, err: err, overwrite: overwrite}
 	}
@@ -152,12 +145,9 @@ func (e *Editor) openEditor(r *configRun) tea.Cmd {
 
 func putConfig(r *configRun) tea.Cmd {
 	c, seq := r.client, r.seq
-	body := struct {
-		Text     string `json:"text"`
-		Revision string `json:"revision"`
-	}{r.text, r.revision}
+	body := api.ConfigUpdate{Text: r.text, Revision: r.revision}
 	return func() tea.Msg {
-		var st server.State
+		var st api.State
 		err := act.Request(c, http.MethodPut, "/api/config", body, &st)
 		if err != nil {
 			return configSavedMsg{seq: seq, err: err}

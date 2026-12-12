@@ -1,4 +1,8 @@
-package server
+// Package api holds the shapes of the daemon's HTTP API that its Go
+// clients share with the server (internal/server): each JSON field is
+// declared here once. The dashboard (web/src/api/types.ts) and the macOS
+// app mirror them by hand.
+package api
 
 import (
 	"fmt"
@@ -42,7 +46,7 @@ func (e *OlderAPIError) Error() string {
 
 // CheckAPI returns an *OlderAPIError for a daemon whose API is older than
 // MinAPI (one from before API versions reports none, 0).
-func CheckAPI(h Health) error {
+func CheckAPI(h Daemon) error {
 	if h.API < MinAPI {
 		return &OlderAPIError{Version: h.Version, API: h.API}
 	}

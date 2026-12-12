@@ -15,15 +15,15 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
 // Listener is one listening process with what the daemon knows of it.
-type Listener = server.ListenerView
+type Listener = api.ListenerView
 
 // Item names a listener.
 func Item(l Listener) ui.Selection { return ui.PortItem(l.PID, l.Port) }
@@ -242,12 +242,12 @@ func Free(c *client.Client, op int, items []ui.Selection, msg FreeMsg) tea.Cmd {
 		if msg.Force {
 			label = fmt.Sprintf("force kill %s on port %d", h.Command, h.Port)
 		}
-		body := server.KillRequest{Port: h.Port, PID: h.PID, Start: h.Start, Force: msg.Force}
+		body := api.KillRequest{Port: h.Port, PID: h.PID, Start: h.Start, Force: msg.Force}
 		// The daemon waits up to 5 seconds for the port.
 		err := act.Request(c, http.MethodPost, "/api/listeners/kill", body, nil)
 		done := FreeDoneMsg{Done: ui.OpDoneMsg{ID: op, Label: label, Items: items, Err: err}, Free: msg}
-		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == string(server.KillBusy) {
-			var reply server.KillReply
+		if apiErr, ok := errors.AsType[*client.APIError](err); ok && apiErr.Code == string(api.KillBusy) {
+			var reply api.KillReply
 			if json.Unmarshal(apiErr.Body, &reply) == nil && reply.Holder != nil && reply.Holder.Start != "" {
 				done.Busy = reply.Holder
 			}

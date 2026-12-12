@@ -11,7 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/ui"
 	"github.com/padmk/portside/internal/viewfmt"
@@ -40,7 +40,7 @@ type Pane struct {
 	filtering bool   // the filter is being typed
 	// states keeps only servers in these display states (:filter-state),
 	// stateLabel names them.
-	states     []supervisor.Display
+	states     []api.Display
 	stateLabel string
 }
 
@@ -78,9 +78,9 @@ type row struct {
 	// servers' header.
 	group string
 	// servers are a header's servers, all of them whatever the filter.
-	servers   []supervisor.View
+	servers   []api.View
 	collapsed bool // a header whose servers are hidden
-	view      supervisor.View
+	view      api.View
 }
 
 // rows lists what the list shows: headers only when there are groups,
@@ -100,7 +100,7 @@ func (p *Pane) rows(env *ui.Env, all bool) []row {
 	filtered := len(terms) > 0 || len(p.states) > 0
 	var out []row
 	for _, g := range groups {
-		var kept []supervisor.View
+		var kept []api.View
 		for _, v := range g.Servers {
 			if matches(v, terms) && inStates(v, p.states) {
 				kept = append(kept, v)
@@ -272,20 +272,20 @@ func (p *Pane) keepVisibleTarget(env *ui.Env) tea.Cmd {
 // server.
 func (p *Pane) holdsSelected(env *ui.Env, r row) bool {
 	cur := p.current(env)
-	return slices.ContainsFunc(r.servers, func(v supervisor.View) bool { return cur == ui.ServerItem(v.Name) })
+	return slices.ContainsFunc(r.servers, func(v api.View) bool { return cur == ui.ServerItem(v.Name) })
 }
 
 // selectedView is the server on the cursor's visible row; false on a
 // header, in a collapsed group or when the filter hides it, so an action
 // never reaches a server the list does not show.
-func (p *Pane) selectedView(env *ui.Env) (supervisor.View, bool) {
+func (p *Pane) selectedView(env *ui.Env) (api.View, bool) {
 	if p.onHeader || env.Selected.Kind != ui.SelectServer {
-		return supervisor.View{}, false
+		return api.View{}, false
 	}
 	rows := p.rows(env, false)
 	i := p.index(env, rows)
 	if i >= len(rows) || rows[i].header || rows[i].view.Name != env.Selected.Name {
-		return supervisor.View{}, false
+		return api.View{}, false
 	}
 	return rows[i].view, true
 }

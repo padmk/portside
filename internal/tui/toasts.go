@@ -7,8 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/overlay"
 	"github.com/padmk/portside/internal/tui/ui"
 	"github.com/padmk/portside/internal/viewfmt"
@@ -20,7 +19,7 @@ type toasting struct {
 	// displays holds each server's display state in the last snapshot,
 	// nil before the first; problem marks servers whose crash or lost
 	// readiness was announced and whose recovery is not yet.
-	displays map[string]supervisor.Display
+	displays map[string]api.Display
 	problem  map[string]bool
 	// connected is set once the events connection was up.
 	connected bool
@@ -60,13 +59,13 @@ func (m *model) dropToasts() {
 // recovered since the last snapshot; the first snapshot announces nothing.
 // Several of one kind in one snapshot (a group going down) make one toast
 // naming them, each kept in `:messages` with its note.
-func (m *model) stateToasts(st *server.State) tea.Cmd {
+func (m *model) stateToasts(st *api.State) tea.Cmd {
 	if st == nil {
 		return nil
 	}
 	first := m.displays == nil
 	prev := m.displays
-	m.displays = make(map[string]supervisor.Display, len(st.Servers))
+	m.displays = make(map[string]api.Display, len(st.Servers))
 	if m.problem == nil {
 		m.problem = map[string]bool{}
 	}
@@ -80,20 +79,20 @@ func (m *model) stateToasts(st *server.State) tea.Cmd {
 		}
 		item := ui.ServerItem(v.Name)
 		switch d {
-		case supervisor.Display(supervisor.Crashed):
+		case api.Display(api.Crashed):
 			m.problem[v.Name] = true
 			crashed = append(crashed, ui.ToastMsg{Title: v.Name + " crashed", Body: viewfmt.StateNote(v), Level: ui.LevelError, Item: item})
-		case supervisor.DisplayUnready:
+		case api.DisplayUnready:
 			m.problem[v.Name] = true
 			unready = append(unready, ui.ToastMsg{Title: v.Name + " stopped answering", Body: viewfmt.StateNote(v), Level: ui.LevelWarn, Item: item})
-		case supervisor.Display(supervisor.Running):
+		case api.Display(api.Running):
 			if m.problem[v.Name] {
 				delete(m.problem, v.Name)
 				recovered = append(recovered, ui.ToastMsg{Title: v.Name + " recovered", Level: ui.LevelSuccess, Item: item})
 			}
-		case supervisor.Display(supervisor.Stopped):
+		case api.Display(api.Stopped):
 			delete(m.problem, v.Name)
-		case supervisor.DisplayExternal, supervisor.DisplayDone:
+		case api.DisplayExternal, api.DisplayDone:
 		}
 	}
 	for name := range m.problem {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/logbuf"
 )
 
@@ -44,23 +45,6 @@ func (s *Server) clearLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// TermMsg is a client message of a terminal WebSocket, sent as JSON text.
-type TermMsg struct {
-	T    string `json:"t"` // "i" input, "r" resize
-	D    string `json:"d,omitempty"`
-	Cols uint16 `json:"c,omitempty"`
-	Rows uint16 `json:"r,omitempty"`
-}
-
-// TermStatus is a server message of a terminal WebSocket, sent as JSON
-// text: "run" follows the scrollback and names the run the stream is
-// bound to ("" for none); "ended" says why the stream ends, before the
-// daemon closes it.
-type TermStatus struct {
-	T string `json:"t"`
-	D string `json:"d"`
-}
-
 // terminal streams a server's raw output as binary messages (scrollback
 // first) and accepts keystrokes and resize requests as JSON text messages.
 // The stream is bound to the run that held the server's name when it was
@@ -78,7 +62,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	defer t.Close()
 	readOnly := r.URL.Query().Get("readonly") == "1"
 	run := t.Run()
-	stream(w, r, logStream{lb: t.Output(), run: &run, ended: t.Ended(), why: t.Why, input: func(m TermMsg) {
+	stream(w, r, logStream{lb: t.Output(), run: &run, ended: t.Ended(), why: t.Why, input: func(m api.TermMsg) {
 		switch m.T {
 		case "i":
 			if !readOnly {
@@ -92,7 +76,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 
 // streamBuffer sends a log buffer over a WebSocket: the scrollback, then
 // live output, coalescing bursts. Text messages from the client go to input.
-func streamBuffer(w http.ResponseWriter, r *http.Request, lb *logbuf.LogBuffer, input func(TermMsg)) {
+func streamBuffer(w http.ResponseWriter, r *http.Request, lb *logbuf.LogBuffer, input func(api.TermMsg)) {
 	stream(w, r, logStream{lb: lb, input: input})
 }
 
@@ -101,7 +85,7 @@ func streamBuffer(w http.ResponseWriter, r *http.Request, lb *logbuf.LogBuffer, 
 // bound to, announced after the scrollback.
 type logStream struct {
 	lb    *logbuf.LogBuffer
-	input func(TermMsg)
+	input func(api.TermMsg)
 	run   *string
 	ended <-chan struct{}
 	why   func() string
@@ -124,7 +108,7 @@ func stream(w http.ResponseWriter, r *http.Request, ls logStream) {
 			return
 		}
 	}
-	if ls.run != nil && writeStatus(ctx, c, TermStatus{T: "run", D: *ls.run}) != nil {
+	if ls.run != nil && writeStatus(ctx, c, api.TermStatus{T: "run", D: *ls.run}) != nil {
 		return
 	}
 	go readTermMsgs(ctx, cancel, c, ls.input)
@@ -161,7 +145,7 @@ func stream(w http.ResponseWriter, r *http.Request, ls logStream) {
 					drained = true
 				}
 			}
-			if writeStatus(ctx, c, TermStatus{T: "ended", D: ls.why()}) == nil {
+			if writeStatus(ctx, c, api.TermStatus{T: "ended", D: ls.why()}) == nil {
 				_ = c.Close(websocket.StatusNormalClosure, "session ended")
 			}
 			return
@@ -170,7 +154,7 @@ func stream(w http.ResponseWriter, r *http.Request, ls logStream) {
 }
 
 // writeStatus writes a status message to a terminal stream.
-func writeStatus(ctx context.Context, c *websocket.Conn, st TermStatus) error {
+func writeStatus(ctx context.Context, c *websocket.Conn, st api.TermStatus) error {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -203,14 +187,14 @@ func writeOutput(ctx context.Context, c *websocket.Conn, b []byte) error {
 
 // readTermMsgs decodes client messages into input (nil drops them) until
 // the socket closes, then cancels.
-func readTermMsgs(ctx context.Context, cancel context.CancelFunc, c *websocket.Conn, input func(TermMsg)) {
+func readTermMsgs(ctx context.Context, cancel context.CancelFunc, c *websocket.Conn, input func(api.TermMsg)) {
 	defer cancel()
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
 			return
 		}
-		var m TermMsg
+		var m api.TermMsg
 		if json.Unmarshal(data, &m) == nil && input != nil {
 			input(m)
 		}

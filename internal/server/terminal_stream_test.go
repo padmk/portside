@@ -12,8 +12,10 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/supervisor/host"
 )
 
 // termConn is a client of a server's terminal WebSocket.
@@ -67,7 +69,7 @@ func (c *termConn) read() error {
 		c.out.Write(data)
 		return nil
 	}
-	var st TermStatus
+	var st api.TermStatus
 	if err := json.Unmarshal(data, &st); err != nil {
 		c.t.Fatalf("status %q: %v", data, err)
 	}
@@ -92,7 +94,7 @@ func (c *termConn) until(want string) {
 
 // send sends a client message; a stream the daemon already ended may
 // refuse it.
-func (c *termConn) send(m TermMsg) {
+func (c *termConn) send(m api.TermMsg) {
 	data, _ := json.Marshal(m)
 	_ = c.ws.Write(c.ctx, websocket.MessageText, data)
 }
@@ -111,24 +113,24 @@ func TestTerminalStreamEndsWithItsRun(t *testing.T) {
 	if err := sup.Start("web", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "web", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "web", "running", func(v api.View) bool { return v.PID != 0 })
 
 	old := openTerminal(t, s)
-	old.send(TermMsg{T: "r", Cols: 100, Rows: 30})
-	old.send(TermMsg{T: "i", D: "one\n"})
+	old.send(api.TermMsg{T: "r", Cols: 100, Rows: 30})
+	old.send(api.TermMsg{T: "i", D: "one\n"})
 	old.until("got:one")
 	old.until("30 100")
 
 	done := make(chan error, 1)
 	go func() { done <- sup.Restart("web", supervisor.StartOptions{}) }()
-	waitView(t, sup, "web", "stopping", func(v supervisor.View) bool { return v.Status == supervisor.Stopping })
-	old.send(TermMsg{T: "i", D: "stale\n"})
-	old.send(TermMsg{T: "r", Cols: 77, Rows: 33})
+	waitView(t, sup, "web", "stopping", func(v api.View) bool { return v.Status == api.Stopping })
+	old.send(api.TermMsg{T: "i", D: "stale\n"})
+	old.send(api.TermMsg{T: "r", Cols: 77, Rows: 33})
 	var err error
 	for err == nil {
 		err = old.read()
 	}
-	if websocket.CloseStatus(err) != websocket.StatusNormalClosure || old.ended != supervisor.EndRunEnded {
+	if websocket.CloseStatus(err) != websocket.StatusNormalClosure || old.ended != host.EndRunEnded {
 		t.Fatalf("the old stream ended with %v, ended %q", err, old.ended)
 	}
 	if !strings.Contains(old.out.String(), "final-output") {
@@ -142,7 +144,7 @@ func TestTerminalStreamEndsWithItsRun(t *testing.T) {
 	if next.run == old.run {
 		t.Fatalf("the new stream is bound to the replaced run %s", old.run)
 	}
-	next.send(TermMsg{T: "i", D: "probe\n"})
+	next.send(api.TermMsg{T: "i", D: "probe\n"})
 	size := regexp.MustCompile(`got:probe\r?\n(\d+ \d+)\r?\n`)
 	for !size.MatchString(next.out.String()) {
 		if err := next.read(); err != nil {

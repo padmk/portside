@@ -9,13 +9,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
+	"github.com/padmk/portside/internal/holder"
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/supervisor"
 )
 
 // The kill action frees a port another process holds: POST
 // /api/listeners/kill with the listener a client saw (port, pid and the
-// process's identity token, supervisor.Procs). It is the only route by which the daemon signals a
+// process's identity token, holder.Procs). It is the only route by which the daemon signals a
 // process it did not start; Start and Restart never do.
 //
 // Right before it signals, the action checks again that the same process
@@ -34,46 +36,16 @@ import (
 // killGrace is how long a kill action waits for the port to be free.
 const killGrace = 5 * time.Second
 
-// KillRequest is a kill action's request.
-type KillRequest struct {
-	Port int `json:"port"`
-	PID  int `json:"pid"`
-	// Start is the process's identity token as the client saw it
-	// (ports.Listener.Start), echoed back unchanged.
-	Start string `json:"start"`
-	// Force sends SIGKILL instead of SIGTERM.
-	Force bool `json:"force"`
-}
-
 // killBody is a kill action's request as it is read: ThenStart is the
 // field clients of API 2 sent to start a server once the port was free,
 // refused before anything is signalled.
 type killBody struct {
-	KillRequest
+	api.KillRequest
 	ThenStart json.RawMessage `json:"thenStart"`
 }
 
 // errThenStart refuses a kill request that still asks for a start.
 var errThenStart = errors.New("thenStart is no longer supported: free the port, then start the server with a separate Start (POST /api/servers/{name}/start); nothing was stopped")
-
-// KillOutcome is how a kill action ended, as its reply's code says.
-type KillOutcome string
-
-const (
-	KillFree    KillOutcome = "free"    // the port is free
-	KillBusy    KillOutcome = "busy"    // still held after the wait; holder says by whom
-	KillChanged KillOutcome = "changed" // the port is no longer held by the process the client saw
-	KillRefused KillOutcome = "refused" // a protected process, or a request the action does not take
-)
-
-// KillReply is a kill action's reply: code KillFree with 200, otherwise an
-// error with 409 (400 for a refused one).
-type KillReply struct {
-	Code  KillOutcome `json:"code"`
-	Error string      `json:"error,omitempty"`
-	// Holder is the process on the port after a busy outcome.
-	Holder *ports.Listener `json:"holder,omitempty"`
-}
 
 // killSystem is what a kill action asks of the system; tests replace it.
 type killSystem struct {
@@ -85,7 +57,7 @@ type killSystem struct {
 	// listening reports whether something listens on port.
 	listening func(port int) bool
 	// procs identifies, holds and signals processes.
-	procs supervisor.Procs
+	procs holder.Procs
 	// grace is how long the action waits for the port to be free, poll
 	// the spacing of its checks meanwhile.
 	grace, poll time.Duration
@@ -103,7 +75,7 @@ func hostKillSystem() killSystem {
 		},
 		owner:     ports.Owner,
 		listening: ports.Listening,
-		procs:     supervisor.HostProcs(),
+		procs:     holder.HostProcs(),
 		grace:     killGrace,
 		poll:      100 * time.Millisecond,
 	}
@@ -123,7 +95,7 @@ func (s *Server) killListener(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.asksStart() {
-		writeJSON(w, http.StatusBadRequest, KillReply{Code: KillRefused, Error: errThenStart.Error()})
+		writeJSON(w, http.StatusBadRequest, api.KillReply{Code: api.KillRefused, Error: errThenStart.Error()})
 		return
 	}
 	if body.Port <= 0 || body.PID <= 0 || body.Start == "" {
@@ -133,8 +105,8 @@ func (s *Server) killListener(w http.ResponseWriter, r *http.Request) {
 	reply := s.runKill(r.Context(), body.KillRequest)
 	code := http.StatusOK
 	switch reply.Code {
-	case KillFree:
-	case KillRefused:
+	case api.KillFree:
+	case api.KillRefused:
 		code = http.StatusBadRequest
 	default:
 		code = http.StatusConflict
@@ -146,9 +118,9 @@ func (s *Server) killListener(w http.ResponseWriter, r *http.Request) {
 // Stop, and the wait for the port, bounded by the grace period and the
 // request (a client that hangs up ends the wait, which never makes the
 // port look free).
-func (s *Server) runKill(ctx context.Context, body KillRequest) KillReply {
+func (s *Server) runKill(ctx context.Context, body api.KillRequest) api.KillReply {
 	sys := s.killSys
-	changed := KillReply{Code: KillChanged, Error: fmt.Sprintf("port %d is no longer held by the process you saw (pid %d); nothing was stopped", body.Port, body.PID)}
+	changed := api.KillReply{Code: api.KillChanged, Error: fmt.Sprintf("port %d is no longer held by the process you saw (pid %d); nothing was stopped", body.Port, body.PID)}
 	l, ok := sys.holder(ctx, body.Port, body.PID)
 	if !ok {
 		return changed
@@ -167,7 +139,7 @@ func (s *Server) runKill(ctx context.Context, body KillRequest) KillReply {
 		case errors.Is(err, supervisor.ErrRunChanged):
 			return changed
 		case err != nil:
-			return KillReply{Code: KillRefused, Error: err.Error()}
+			return api.KillReply{Code: api.KillRefused, Error: err.Error()}
 		}
 	} else {
 		proc, ok := sys.procs.Open(body.PID, body.Start)
@@ -181,10 +153,10 @@ func (s *Server) runKill(ctx context.Context, body KillRequest) KillReply {
 		if l.Command == "" {
 			// A process whose name cannot be read could be a protected
 			// one: refused, never signalled.
-			return KillReply{Code: KillRefused, Error: fmt.Sprintf("pid %d: its command could not be read; nothing was signalled", body.PID)}
+			return api.KillReply{Code: api.KillRefused, Error: fmt.Sprintf("pid %d: its command could not be read; nothing was signalled", body.PID)}
 		}
 		if why := s.sup.Killable(l); why != "" {
-			return KillReply{Code: KillRefused, Error: why}
+			return api.KillReply{Code: api.KillRefused, Error: why}
 		}
 		// The pid may have left the port while the process was held.
 		if _, ok := sys.holder(ctx, body.Port, body.PID); !ok {
@@ -195,7 +167,7 @@ func (s *Server) runKill(ctx context.Context, body KillRequest) KillReply {
 			sig = syscall.SIGKILL
 		}
 		if err := proc.Signal(sig); err != nil {
-			return KillReply{Code: KillRefused, Error: fmt.Sprintf("signal pid %d: %v", body.PID, err)}
+			return api.KillReply{Code: api.KillRefused, Error: fmt.Sprintf("signal pid %d: %v", body.PID, err)}
 		}
 	}
 	return s.awaitFree(ctx, body.Port)
@@ -206,13 +178,13 @@ func (s *Server) runKill(ctx context.Context, body KillRequest) KillReply {
 // the loopback probe covers holders it cannot see, such as another
 // account's. The grace period also bounds the lookups: a slow one is cut
 // short and leaves the holder the last lookup found.
-func (s *Server) awaitFree(req context.Context, port int) KillReply {
+func (s *Server) awaitFree(req context.Context, port int) api.KillReply {
 	sys := s.killSys
 	deadline := time.Now().Add(sys.grace)
 	ctx, cancel := context.WithDeadline(req, deadline)
 	defer cancel()
-	busy := func(h *ports.Listener, why string) KillReply {
-		reply := KillReply{Code: KillBusy, Error: fmt.Sprintf("port %d is still busy%s", port, why)}
+	busy := func(h *ports.Listener, why string) api.KillReply {
+		reply := api.KillReply{Code: api.KillBusy, Error: fmt.Sprintf("port %d is still busy%s", port, why)}
 		if h != nil {
 			// The command and directory shown belong to the token a force
 			// kill names, or the holder has neither and no token. The
@@ -237,7 +209,7 @@ func (s *Server) awaitFree(req context.Context, port int) KillReply {
 		case ctx.Err() != nil:
 			cur = last
 		case !sys.listening(port):
-			return KillReply{Code: KillFree}
+			return api.KillReply{Code: api.KillFree}
 		}
 		if req.Err() != nil {
 			return busy(cur, " (the request ended before it was free)")

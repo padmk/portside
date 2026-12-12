@@ -11,9 +11,9 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/docker"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/detail"
 	"github.com/padmk/portside/internal/tui/keymap"
@@ -43,7 +43,7 @@ var (
 type detailsMsg struct {
 	gen int
 	id  string
-	d   server.ContainerDetails
+	d   api.ContainerDetails
 	err error
 }
 
@@ -61,7 +61,7 @@ type Detail struct {
 	// jobSettled is set once the ended job's stream was told to close.
 	jobSettled bool
 
-	inspected  server.ContainerDetails
+	inspected  api.ContainerDetails
 	detailsFor string // the id the details are of
 	detailsErr string
 	gen        int
@@ -151,7 +151,7 @@ func (d *Detail) sync(env *ui.Env) tea.Cmd {
 	}
 	if ok && d.detailsFor != c.ID && d.tab == tabDetails {
 		d.detailsFor, d.detailsErr = c.ID, ""
-		d.inspected = server.ContainerDetails{}
+		d.inspected = api.ContainerDetails{}
 		d.gen++
 		cmds = append(cmds, fetchDetails(env.Client, d.gen, c.ID))
 	}
@@ -160,7 +160,7 @@ func (d *Detail) sync(env *ui.Env) tea.Cmd {
 
 func fetchDetails(c *client.Client, gen int, id string) tea.Cmd {
 	return func() tea.Msg {
-		var d server.ContainerDetails
+		var d api.ContainerDetails
 		err := act.Request(c, http.MethodGet, "/api/containers/"+url.PathEscape(id), nil, &d)
 		return detailsMsg{gen: gen, id: id, d: d, err: err}
 	}
@@ -458,7 +458,7 @@ func (d *Detail) details(env *ui.Env, c docker.Container) []detail.Fact {
 // envLines are the container's variables as NAME=value lines in the
 // engine's order, secret-looking values masked (viewfmt.SecretEnv, the
 // rule of the servers' Env tab), with a last line saying so.
-func envLines(vars []server.EnvVar) string {
+func envLines(vars []api.EnvVar) string {
 	lines := make([]string, 0, len(vars)+1)
 	hidden := 0
 	for _, v := range vars {

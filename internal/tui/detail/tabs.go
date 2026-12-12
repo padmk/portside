@@ -6,7 +6,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/ui"
 	"github.com/padmk/portside/internal/viewfmt"
 )
@@ -239,7 +239,7 @@ func (t *Strip) tabs(env *ui.Env, level stripLevel) []tabPart {
 // header is the server's top border: its state glyph and name, the tab
 // strip, and at the right the state word with the uptime, which goes
 // first, then the state word alone (the glyph still shows the state).
-func (c *Pane) header(env *ui.Env, v supervisor.View, ok bool, inner int, focused bool) (string, string) {
+func (c *Pane) header(env *ui.Env, v api.View, ok bool, inner int, focused bool) (string, string) {
 	s := env.Styles
 	name := viewfmt.PlainText(c.shown)
 	var glyph, word, uptime string
@@ -247,7 +247,7 @@ func (c *Pane) header(env *ui.Env, v supervisor.View, ok bool, inner int, focuse
 		d := v.Display()
 		glyph = s.State(string(d)).Render(env.Glyphs.State(d, env.Frame))
 		word = s.StateWord(string(d)).Render(string(d))
-		if v.Status == supervisor.Running && v.StartedAt != nil {
+		if v.Status == api.Running && v.StartedAt != nil {
 			uptime = word + s.Muted.Render(env.Glyphs.Separator+durationLabel(env.Now().Sub(*v.StartedAt)))
 		}
 	}

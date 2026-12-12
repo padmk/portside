@@ -3,17 +3,10 @@ package edit
 import (
 	"strconv"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/tui/form"
 )
-
-// settingsView is GET /api/settings: the top-level keys as written, the
-// values in effect for those not set, and the file's revision.
-type settingsView struct {
-	Values   config.Settings `json:"values"`
-	Defaults config.Settings `json:"defaults"`
-	Revision string          `json:"revision"`
-}
 
 // or is a placeholder: the default when there is one, else what empty
 // means.
@@ -28,7 +21,7 @@ func or(def, empty string) string {
 // defaults as placeholders, in the dashboard's order and words. The keys
 // the API does not serve here (editor, terminal, share) and the
 // dashboard's own appearance stay out.
-func settingsFields(v settingsView) []form.Field {
+func settingsFields(v api.SettingsView) []form.Field {
 	s, d := v.Values, v.Defaults
 	port := ""
 	if s.Port != 0 {
@@ -57,7 +50,7 @@ func settingsFields(v settingsView) []form.Field {
 // settingsFrom is the settings the form's values describe: the ones v
 // served with every changed field's key replaced; the other keys stay
 // exactly as loaded.
-func settingsFrom(m *form.Model, v settingsView) (config.Settings, error) {
+func settingsFrom(m *form.Model, v api.SettingsView) (config.Settings, error) {
 	s := v.Values
 	ch := changedKeys(m, settingsFields(v))
 	str := func(key string, dst *string) {

@@ -4,6 +4,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
@@ -51,8 +52,8 @@ func (s *Supervisor) flush() {
 		ev := s.outbox[0]
 		s.outbox = s.outbox[1:]
 		s.mu.Unlock()
-		_, err := call(s.h, time.Now().Add(outboxDeadline), func(h *host) struct{} {
-			h.step(ev)
+		_, err := host.Call(s.h, time.Now().Add(outboxDeadline), func(h *host.Host) struct{} {
+			h.Step(ev)
 			return struct{}{}
 		})
 		if err != nil {

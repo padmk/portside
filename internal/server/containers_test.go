@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/coder/websocket"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 
 	"slices"
@@ -19,15 +20,14 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/docker"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 func TestIssueFor(t *testing.T) {
 	started := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	before, after := started.Add(-time.Minute), started.Add(time.Minute)
-	views := []supervisor.View{
-		{Name: "web", Status: supervisor.Running, StartedAt: &started},
-		{Name: "docs", Status: supervisor.Stopped},
+	views := []api.View{
+		{Name: "web", Status: api.Running, StartedAt: &started},
+		{Name: "docs", Status: api.Stopped},
 	}
 	code := 1
 	cases := []struct {

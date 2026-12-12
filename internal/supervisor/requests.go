@@ -3,11 +3,10 @@ package supervisor
 import (
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
-	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
@@ -68,10 +67,10 @@ func (e portBusyError) Is(target error) bool { return target == ErrPortBusy }
 
 // submit steps the loop with the event mk builds for a new waiter and
 // returns the channel of its answer, which may already hold it.
-func (s *Supervisor) submit(mk func(*host, loop.WaiterID) loop.Event) (<-chan loop.Outcome, error) {
-	return call(s.h, time.Now().Add(requestWait), func(h *host) <-chan loop.Outcome {
-		id, ch := h.waiter()
-		h.step(mk(h, id))
+func (s *Supervisor) submit(mk func(*host.Host, loop.WaiterID) loop.Event) (<-chan loop.Outcome, error) {
+	return host.Call(s.h, time.Now().Add(requestWait), func(h *host.Host) <-chan loop.Outcome {
+		id, ch := h.Waiter()
+		h.Step(mk(h, id))
 		return ch
 	})
 }
@@ -89,7 +88,7 @@ func (s *Supervisor) decidedRecords(names []string) []loop.RecordID {
 		return out
 	}
 	for i, n := range names {
-		v, _ := s.snap.view(n)
+		v, _ := s.snap.View(n)
 		out[i] = v.ID
 	}
 	return out
@@ -108,7 +107,7 @@ func await(ch <-chan loop.Outcome, deadline time.Time) (loop.Outcome, error) {
 	case o := <-ch:
 		return o, nil
 	case <-timer.C:
-		return loop.Outcome{}, errNoAnswer
+		return loop.Outcome{}, host.ErrNoAnswer
 	}
 }
 
@@ -124,7 +123,7 @@ func answered(ch <-chan loop.Outcome) (loop.Outcome, bool) {
 
 // inform posts ev, a finding nobody waits for, to the host.
 func (s *Supervisor) inform(ev loop.Event) {
-	s.h.post(func() { s.h.step(ev) })
+	s.h.Post(func() { s.h.Step(ev) })
 }
 
 // outcomeErr is the error a caller gets for o: nil for a start that ran,
@@ -213,17 +212,7 @@ func (s *Supervisor) StartTogether(names []string, opt StartOptions) []error {
 	err := ErrBusy
 	if !ending {
 		decided := s.decidedRecords(names)
-		ws, err = call(s.h, deadline, func(h *host) []admitted {
-			targets := make([]loop.Target, len(names))
-			out := make([]admitted, len(names))
-			for i, name := range names {
-				id, ch := h.waiter()
-				targets[i] = loop.Target{Name: name, Record: decided[i], Waiter: id, UntilReady: opt.UntilReady}
-				out[i] = admitted{id: id, ch: ch}
-			}
-			h.step(loop.StartTogether{Targets: targets})
-			return out
-		})
+		ws, err = s.admit(names, decided, opt, deadline, func(t []loop.Target) loop.Event { return loop.StartTogether{Targets: t} })
 	}
 	if err != nil {
 		for i := range errs {
@@ -254,7 +243,7 @@ func (s *Supervisor) collectReady(names []string, ws []admitted, errs []error, o
 	for i, w := range ws {
 		o, ok := awaitUntil(w.ch, deadline, opt.Done)
 		if !ok {
-			s.abandon(w.id)
+			s.h.Abandon(w.id)
 			if late, ok := answered(w.ch); ok {
 				errs[i] = s.readyErr(names[i], late)
 				continue
@@ -278,14 +267,6 @@ func awaitUntil(ch <-chan loop.Outcome, deadline time.Time, done <-chan struct{}
 	case <-done:
 	}
 	return loop.Outcome{}, false
-}
-
-// abandon tells the host that nobody waits for w any more.
-func (s *Supervisor) abandon(w loop.WaiterID) {
-	s.h.post(func() {
-		delete(s.h.waiters, w)
-		s.h.step(loop.Abandon{Waiter: w})
-	})
 }
 
 // readyErr is the error of a start until ready of name with outcome o:
@@ -361,7 +342,7 @@ func (s *Supervisor) startErr(name string, o loop.Outcome) error {
 // has ended.
 func (s *Supervisor) withTail(name, msg string) string {
 	s.mu.Lock()
-	v, ok := s.snap.view(name)
+	v, ok := s.snap.View(name)
 	r := s.recs[name]
 	s.mu.Unlock()
 	if ok && r != nil && (v.Status == loop.Crashed || v.Status == loop.Exited) {
@@ -417,7 +398,7 @@ func (s *Supervisor) DismissDecided(name string, batch StopBatch) error {
 // stop asks for the stop of name's record: record is the one the caller
 // decided for, "" for none, which the host refuses.
 func (s *Supervisor) stop(name string, record loop.RecordID, run string, dismiss bool) error {
-	ch, err := s.submit(func(h *host, w loop.WaiterID) loop.Event {
+	ch, err := s.submit(func(h *host.Host, w loop.WaiterID) loop.Event {
 		return loop.Stop{Name: name, Record: record, Waiter: w, Run: run, Dismiss: dismiss}
 	})
 	if err != nil {
@@ -430,15 +411,11 @@ func (s *Supervisor) stop(name string, record loop.RecordID, run string, dismiss
 	return s.outcomeErr(o)
 }
 
-// answerGrace bounds the wait for an answer the host is sending: it sends
-// the answers of a step right after it publishes that step's snapshot.
-const answerGrace = time.Second
-
 // stopUnanswered is the error of a Stop whose caller's deadline passed. An
 // answer the host sent meanwhile wins, since it says what happened: it is
-// waited for up to answerGrace before the timeout is reported.
+// waited for up to host.AnswerGrace before the timeout is reported.
 func (s *Supervisor) stopUnanswered(ch <-chan loop.Outcome) error {
-	if o, err := await(ch, time.Now().Add(answerGrace)); err == nil {
+	if o, err := await(ch, time.Now().Add(host.AnswerGrace)); err == nil {
 		return s.outcomeErr(o)
 	}
 	return errors.New("the daemon did not answer the stop in time")
@@ -508,21 +485,27 @@ func (s *Supervisor) RestartTogether(names []string, opt StartOptions) []error {
 	return out
 }
 
+// admit steps the event ev builds from one target per name, each decided
+// for its record and with its own waiter, and returns the waiters.
+func (s *Supervisor) admit(names []string, decided []loop.RecordID, opt StartOptions, deadline time.Time, ev func([]loop.Target) loop.Event) ([]admitted, error) {
+	return host.Call(s.h, deadline, func(h *host.Host) []admitted {
+		targets := make([]loop.Target, len(names))
+		out := make([]admitted, len(names))
+		for i, n := range names {
+			id, ch := h.Waiter()
+			targets[i] = loop.Target{Name: n, Record: decided[i], Waiter: id, UntilReady: opt.UntilReady}
+			out[i] = admitted{id: id, ch: ch}
+		}
+		h.Step(ev(targets))
+		return out
+	})
+}
+
 // restartAll admits the Restart of names, whose start counts are taken,
 // and collects each one's answer until deadline.
 func (s *Supervisor) restartAll(names []string, errs []error, opt StartOptions, deadline time.Time) {
 	decided := s.decidedRecords(names)
-	ws, err := call(s.h, deadline, func(h *host) []admitted {
-		targets := make([]loop.Target, len(names))
-		out := make([]admitted, len(names))
-		for i, n := range names {
-			id, ch := h.waiter()
-			targets[i] = loop.Target{Name: n, Record: decided[i], Waiter: id, UntilReady: opt.UntilReady}
-			out[i] = admitted{id: id, ch: ch}
-		}
-		h.step(loop.Restart{Targets: targets})
-		return out
-	})
+	ws, err := s.admit(names, decided, opt, deadline, func(t []loop.Target) loop.Event { return loop.Restart{Targets: t} })
 	if err != nil {
 		for i := range errs {
 			errs[i] = err
@@ -549,173 +532,6 @@ func (s *Supervisor) restartAll(names []string, errs []error, opt StartOptions, 
 	}
 }
 
-// Apply swaps in a new configuration. Running servers keep running unless
-// what their launch reads changed, which restarts them. Servers that
-// disappeared from the file are stopped, and a name the configuration adds
-// starts only once the runs it drops are gone, so a rename never runs two
-// commands of one server. It returns once the configuration applies,
-// before what it stops has ended.
-func (s *Supervisor) Apply(cfg *config.Config) {
-	s.mu.Lock()
-	rev := s.snap.Applied.Rev
-	s.mu.Unlock()
-	s.ApplyRead(cfg, rev, "", Rename{})
-}
-
-// Rename is a rename a reload carries over (loop.Rename).
-type Rename = loop.Rename
-
-// Renaming is the rename of the configured server from to the name to,
-// for the record from resolves to now. Decided before the configuration
-// file changes, it lets the reload start to only when that record is
-// still wanted as the reload applies, so a Stop of from that lands first
-// wins.
-func (s *Supervisor) Renaming(from, to string) Rename {
-	return Rename{From: s.decidedRecord(from), To: to}
-}
-
-// ApplyRead applies one read of the configuration file in one loop step:
-// cfg is the parsed file, or nil with errText saying why it did not parse,
-// which keeps the applied configuration. rev is the revision of the bytes
-// read; it is published with errText, so a reader never sees one without
-// the other. rename, when set, starts the renamed server (also a disabled
-// one, as a rename carries a manual start over) if its old record is
-// wanted as cfg applies. It returns why that start was refused, "" when
-// it was asked or none was due.
-func (s *Supervisor) ApplyRead(cfg *config.Config, rev, errText string, rename Rename) string {
-	return s.sendRead(s.prepareRead(cfg, rev, errText, rename))
-}
-
-// prepareRead readies the shell for the read and returns the event that
-// applies it; the event is sent with sendRead.
-func (s *Supervisor) prepareRead(cfg *config.Config, rev, errText string, rename Rename) func(w loop.WaiterID) loop.Event {
-	var ev func(w loop.WaiterID) loop.Event
-	if cfg == nil {
-		ev = func(w loop.WaiterID) loop.Event { return loop.ReadStatus{Rev: rev, Err: errText, Waiter: w} }
-	} else {
-		s.mu.Lock()
-		digests := s.reloadDigestsLocked(cfg, rename.To)
-		s.mu.Unlock()
-		defs := configuredDefs(cfg)
-		ev = func(w loop.WaiterID) loop.Event {
-			return loop.Reload{Rev: rev, Global: cfg, Servers: defs, Rename: rename, CopyDigests: digests, Waiter: w}
-		}
-	}
-	return ev
-}
-
-// sendRead sends the event of a read prepared by prepareRead and waits for
-// the step that applies it; it returns the reason its answer gives, or
-// why there was none.
-func (s *Supervisor) sendRead(ev func(w loop.WaiterID) loop.Event) string {
-	defer s.changes.Notify()
-	ch, err := s.submit(func(_ *host, w loop.WaiterID) loop.Event { return ev(w) })
-	if err != nil {
-		return err.Error()
-	}
-	o, err := await(ch, time.Now().Add(requestWait)) // the reload answers in the step that applies it
-	if err != nil {
-		return err.Error()
-	}
-	return o.Err
-}
-
-// reloadDigestsLocked is what the reload of cfg reads from the shell: the new
-// launch digests of the temporary copies, and the start count of start's
-// record, which a queued watch restart compares. It creates no record: the
-// loop's snapshot does, once the reload applies. A temporary copy keeps its
-// frozen definition, but its launch reads the new global settings, which its
-// Digest covers. The definitions of configured records change only when the
-// published snapshot shows the new generation (see adoptLocked).
-func (s *Supervisor) reloadDigestsLocked(cfg *config.Config, start string) map[string]string {
-	digests := map[string]string{}
-	for name, r := range s.recs {
-		if r.temp != nil {
-			digests[name] = launchDigest(cfg, r.cfg)
-		}
-	}
-	if r := s.recs[start]; r != nil {
-		r.starts++
-	}
-	return digests
-}
-
-// BeginShutdown begins the daemon's shutdown once: from now on every
-// start is refused, whichever route asked for it, and the shutdown route
-// calls it before it answers, so no process starts after a shutdown was
-// accepted. The servers keep running for the next daemon to adopt
-// (detach), and no signal is sent; a stop of everything stops them once
-// this daemon released daemon.lock (StopAll). A later call changes
-// nothing. Shutdown waits for its end.
-func (s *Supervisor) BeginShutdown() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.beginShutdownLocked(false)
-}
-
-// beginShutdownLocked asks the loop for the shutdown once. It posts
-// without waiting for the host: s.shutdown closes once it is answered.
-func (s *Supervisor) beginShutdownLocked(all bool) {
-	if s.ending {
-		return
-	}
-	s.ending = true
-	done := make(chan struct{})
-	s.shutdown = done
-	h := s.h
-	go func() {
-		defer close(done)
-		o, err := h.ask(time.Now().Add(s.shutdownWait()), func(w loop.WaiterID) loop.Event {
-			return loop.Shutdown{Waiter: w, All: all}
-		})
-		switch {
-		case err != nil:
-			log.Printf("shutdown: %v", err)
-		case o.Kind != loop.OK:
-			log.Printf("shutdown: %s", o.Err)
-		}
-	}()
-}
-
-// shutdownWait bounds the shutdown: the longest stop, the shutdown's
-// margin and the final save.
-func (s *Supervisor) shutdownWait() time.Duration { return s.stopWait() + 10*time.Second }
-
-// Shutdown ends the shutdown BeginShutdown began, or begins a stop-all
-// when none began, and records which servers the next daemon start
-// restores: the servers the user wanted running when the shutdown was
-// accepted, less those a Stop was accepted for since. Once the runs it
-// stops have ended (or were given up on at the deadline) and the final
-// state is written, it calls drained (the daemon refuses API commands
-// there) and closes the loop. Stops accepted meanwhile answer once the
-// final state is written.
-func (s *Supervisor) Shutdown(drained func()) {
-	s.mu.Lock()
-	s.beginShutdownLocked(true)
-	done := s.shutdown
-	s.mu.Unlock()
-	<-done
-	if drained != nil {
-		drained()
-	}
-	if err := s.h.close(time.Now().Add(time.Duration(loop.CloseWait) + 5*time.Second)); err != nil {
-		log.Printf("shutdown: %v", err)
-	}
-	s.mu.Lock()
-	for id, w := range s.watches {
-		w.stop()
-		delete(s.watches, id)
-	}
-	s.mu.Unlock()
-}
-
-// Recover brings the schedules up to date once the previous daemon's
-// state is restored (New restores it): every scheduled run whose time
-// passed while no daemon ran is skipped. Call once, before serving
-// requests.
-func (s *Supervisor) Recover() {
-	s.mu.Lock()
-	s.skipMissedLocked()
-	s.mu.Unlock()
-	s.waitOutbox()
-}
+// requestWait bounds a request that answers once the loop decided it
+// without waiting for a run's stop: a start's launch, a reload.
+const requestWait = 2 * time.Minute

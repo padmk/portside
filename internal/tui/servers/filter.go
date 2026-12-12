@@ -7,14 +7,14 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
 // matches reports whether every term is in the server's name, group,
 // directory, port or display state (the word its lamp shows); terms are
 // lower case.
-func matches(v supervisor.View, terms []string) bool {
+func matches(v api.View, terms []string) bool {
 	if len(terms) == 0 {
 		return true
 	}
@@ -33,7 +33,7 @@ func matches(v supervisor.View, terms []string) bool {
 
 // inStates reports whether the server's display state is one of states;
 // no states keep every server.
-func inStates(v supervisor.View, states []supervisor.Display) bool {
+func inStates(v api.View, states []api.Display) bool {
 	return len(states) == 0 || slices.Contains(states, v.Display())
 }
 

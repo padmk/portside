@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/ui"
 	"github.com/padmk/portside/internal/viewfmt"
 )
@@ -18,7 +18,7 @@ var detailsLayout = layout{labelW: 12, right: true, sep: "  "}
 // its addresses, what it runs and where, and how the config ties it to
 // others. v's addresses must already be as they open from here
 // (Session.URL).
-func detailFields(env *ui.Env, v supervisor.View) []field {
+func detailFields(env *ui.Env, v api.View) []field {
 	s := env.Styles
 	now := env.Now()
 	var fields []field
@@ -45,7 +45,7 @@ func detailFields(env *ui.Env, v supervisor.View) []field {
 	}
 	if v.StartedAt != nil {
 		value := detailTime(*v.StartedAt, now)
-		if v.Status == supervisor.Running || v.Status == supervisor.Starting {
+		if v.Status == api.Running || v.Status == api.Starting {
 			value += " (for " + durationLabel(now.Sub(*v.StartedAt)) + ")"
 		}
 		add(text("Started", value))
@@ -127,7 +127,7 @@ func detailFields(env *ui.Env, v supervisor.View) []field {
 
 // restartValue is the restart policy, the automatic restarts so far and
 // a restart waiting to happen.
-func restartValue(v supervisor.View) string {
+func restartValue(v api.View) string {
 	var parts []string
 	if v.Restart != "" {
 		parts = append(parts, v.Restart)

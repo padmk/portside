@@ -9,9 +9,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/docker"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/theme"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -23,7 +22,7 @@ func code(n int) *int { return &n }
 // state is a ready engine with a compose project of two services, an
 // exited one-off container outside any project and a project whose job
 // runs.
-func state() *server.State {
+func state() *api.State {
 	compose := func(name, project, service, st string) docker.Container {
 		return docker.Container{ID: "id-" + name, Name: name, Project: project, Service: service, WorkingDir: "/srv/" + project, State: st}
 	}
@@ -36,7 +35,7 @@ func state() *server.State {
 	loose := docker.Container{ID: "id-tool", Name: "tool", State: "exited"}
 	busy := compose("jobs-app-1", "jobs", "app", "running")
 	busy.Job = &docker.JobView{Kind: "recreate", Running: true}
-	return &server.State{Docker: docker.State{Status: docker.Ready, Containers: []docker.Container{busy, cache, db, loose}}}
+	return &api.State{Docker: docker.State{Status: docker.Ready, Containers: []docker.Container{busy, cache, db, loose}}}
 }
 
 func testEnv() *ui.Env {
@@ -133,11 +132,11 @@ func TestRowsShowProblemsPortsAndOwner(t *testing.T) {
 }
 
 func TestShownNeedsContainersOrAnEngineProblem(t *testing.T) {
-	st := &server.State{Docker: docker.State{Status: docker.Unavailable}}
+	st := &api.State{Docker: docker.State{Status: docker.Unavailable}}
 	if Shown(st) {
 		t.Error("shown with the engine down and no server using it")
 	}
-	st.Servers = []supervisor.View{{Name: "db", Cmd: "docker compose up"}}
+	st.Servers = []api.View{{Name: "db", Cmd: "docker compose up"}}
 	if !Shown(st) {
 		t.Error("hidden with the engine down and a compose server")
 	}
@@ -151,7 +150,7 @@ func TestShownNeedsContainersOrAnEngineProblem(t *testing.T) {
 }
 
 func TestContainerEnvironmentMasksSecrets(t *testing.T) {
-	got := envLines([]server.EnvVar{
+	got := envLines([]api.EnvVar{
 		{Key: "PATH", Value: "/usr/bin"},
 		{Key: "POSTGRES_PASSWORD", Value: "hunter2"},
 		{Key: "DATABASE_URL", Value: "postgres://app:pw@db/app"},
@@ -238,7 +237,7 @@ func TestWheelScrollsTheListByItsStep(t *testing.T) {
 		name := fmt.Sprintf("c%02d", i)
 		cs = append(cs, docker.Container{ID: "id-" + name, Name: name, State: "running"})
 	}
-	env.State = &server.State{Docker: docker.State{Status: docker.Ready, Containers: cs}}
+	env.State = &api.State{Docker: docker.State{Status: docker.Ready, Containers: cs}}
 	p := New()
 	p.View(env, 40, 12, true)
 	for step := 1; step <= 3; step++ {

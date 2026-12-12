@@ -11,47 +11,46 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/docker"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
 // Status is how a container shows: the display state its glyph and color
 // come from, and its word.
 type Status struct {
-	Display supervisor.Display
+	Display api.Display
 	Label   string
 }
 
 // StatusOf is a container's status; health refines a running container
 // (web/src/features/containers/status.ts).
 func StatusOf(c docker.Container) Status {
-	d := func(s supervisor.Status) supervisor.Display { return supervisor.Display(s) }
+	d := func(s api.Status) api.Display { return api.Display(s) }
 	switch c.State {
 	case "running":
 		switch c.Health {
 		case "unhealthy":
-			return Status{d(supervisor.Crashed), "unhealthy"}
+			return Status{d(api.Crashed), "unhealthy"}
 		case "starting":
-			return Status{d(supervisor.Starting), "checking health"}
+			return Status{d(api.Starting), "checking health"}
 		}
-		return Status{d(supervisor.Running), "running"}
+		return Status{d(api.Running), "running"}
 	case "restarting":
-		return Status{d(supervisor.Starting), "restarting"}
+		return Status{d(api.Starting), "restarting"}
 	case "removing":
-		return Status{d(supervisor.Stopping), "removing"}
+		return Status{d(api.Stopping), "removing"}
 	case "paused":
-		return Status{d(supervisor.Stopped), "paused"}
+		return Status{d(api.Stopped), "paused"}
 	case "created":
-		return Status{d(supervisor.Stopped), "created"}
+		return Status{d(api.Stopped), "created"}
 	case "dead":
-		return Status{d(supervisor.Crashed), "dead"}
+		return Status{d(api.Crashed), "dead"}
 	}
 	if c.Failed {
-		return Status{d(supervisor.Crashed), "crashed"}
+		return Status{d(api.Crashed), "crashed"}
 	}
-	return Status{d(supervisor.Exited), "stopped"}
+	return Status{d(api.Exited), "stopped"}
 }
 
 // canStop reports whether stop and restart apply: the container runs or
@@ -65,7 +64,7 @@ var usesDocker = regexp.MustCompile(`\b(docker|docker-compose|podman)\b`)
 // Shown reports whether the containers pane belongs on screen: the daemon
 // reports containers, or the engine is not ready while it starts or a
 // server runs containers.
-func Shown(st *server.State) bool {
+func Shown(st *api.State) bool {
 	if st == nil {
 		return false
 	}
@@ -79,17 +78,17 @@ func Shown(st *server.State) bool {
 	if d.Starting {
 		return true
 	}
-	return slices.ContainsFunc(st.Servers, func(v supervisor.View) bool { return usesDocker.MatchString(v.Cmd) })
+	return slices.ContainsFunc(st.Servers, func(v api.View) bool { return usesDocker.MatchString(v.Cmd) })
 }
 
 // Animating reports whether a container row shows a spinner: a container
 // starting, restarting or being removed, or a compose job running.
-func Animating(st *server.State) bool {
+func Animating(st *api.State) bool {
 	if st == nil {
 		return false
 	}
 	for _, c := range st.Docker.Containers {
-		if StatusOf(c).Display == supervisor.Display(supervisor.Starting) || c.State == "removing" || (c.Job != nil && c.Job.Running) {
+		if StatusOf(c).Display == api.Display(api.Starting) || c.State == "removing" || (c.Job != nil && c.Job.Running) {
 			return true
 		}
 	}
@@ -108,7 +107,7 @@ type Project struct {
 
 // Projects groups the containers by Compose project, projects by name and
 // the other containers last, each in the daemon's order (service, name).
-func Projects(st *server.State) []Project {
+func Projects(st *api.State) []Project {
 	if st == nil {
 		return nil
 	}
@@ -135,7 +134,7 @@ func Projects(st *server.State) []Project {
 
 // Find is the container an item names: by id, else by name (a recreated
 // container keeps its name and gets a new id).
-func Find(st *server.State, it ui.Selection) (docker.Container, bool) {
+func Find(st *api.State, it ui.Selection) (docker.Container, bool) {
 	if st == nil || it.Kind != ui.SelectContainer {
 		return docker.Container{}, false
 	}
@@ -153,7 +152,7 @@ func Find(st *server.State, it ui.Selection) (docker.Container, bool) {
 }
 
 // FindProject is a project's containers.
-func FindProject(st *server.State, name string) (Project, bool) {
+func FindProject(st *api.State, name string) (Project, bool) {
 	for _, p := range Projects(st) {
 		if p.Name == name {
 			return p, true
@@ -199,7 +198,7 @@ func URL(env *ui.Env, c docker.Container) string {
 
 // jobRunning reports whether a compose job runs for the container's
 // project (or the container, outside one): compose runs one at a time.
-func jobRunning(st *server.State, c docker.Container) bool {
+func jobRunning(st *api.State, c docker.Container) bool {
 	if c.Job != nil && c.Job.Running {
 		return true
 	}
@@ -326,7 +325,7 @@ func Off(env *ui.Env, id string, it ui.Selection) string {
 }
 
 // projectOff is why action id does nothing on a project's header.
-func projectOff(st *server.State, id, name string) string {
+func projectOff(st *api.State, id, name string) string {
 	p, ok := FindProject(st, name)
 	if !ok {
 		return "no project named " + name
@@ -366,7 +365,7 @@ func projectOff(st *server.State, id, name string) string {
 
 // ProjectVerb resolves an action on a project header to the project's
 // action: toggle, start and stop become start-project or stop-project.
-func ProjectVerb(st *server.State, id, name string) string {
+func ProjectVerb(st *api.State, id, name string) string {
 	if id == "toggle" {
 		p, _ := FindProject(st, name)
 		return ProjectToggleVerb(p)
@@ -399,7 +398,7 @@ var (
 
 // Label names action id on a container or project for the palette:
 // "Restart container shop-db-1", "Stop project shop".
-func Label(st *server.State, id string, it ui.Selection) string {
+func Label(st *api.State, id string, it ui.Selection) string {
 	if it.Kind == ui.SelectProject {
 		switch id {
 		case "start-project":

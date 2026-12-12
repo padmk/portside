@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor"
 )
@@ -63,7 +64,7 @@ func TestRenameStartsTheNewNameWhenTheOldWasWanted(t *testing.T) {
 		t.Fatalf("rename idle: %d %s", code, body)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if v := viewNamed(t, sup, "quiet"); v.Wanted || v.PID != 0 || v.Status != supervisor.Stopped {
+	if v := viewNamed(t, sup, "quiet"); v.Wanted || v.PID != 0 || v.Status != api.Stopped {
 		t.Fatalf("quiet after the rename of a stopped server: %+v", v)
 	}
 }

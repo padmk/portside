@@ -9,7 +9,7 @@ The design of `portside tui`: a full-screen terminal client of the daemon that d
 3. **Keyboard like lazygit and lazydocker, mouse like a desktop app.** One key per action, the same keys those tools use for the same things (`h`/`l` between panes, `[`/`]` between tabs, `J`/`K` scroll the main panel, `x` a menu of the pane's actions, `?` the keys), `/` to filter or search and `:` commands with completion. Rows, tabs, headers, footer keys, dialogs, toasts and the host overlays' lines can also be clicked, panes scrolled with the wheel and rows right-clicked for their menu ("Mouse" lists what is clickable).
 4. **Quiet chrome, loud state.** Borders, titles and labels stay muted; color goes to server state, ports, log levels and the focused pane. The one signature element is the server row: lamp, name, berth (port) and a live braille sparkline.
 5. **Fast and calm.** Render only on change, at most 30 frames per second; no animation except a spinner on pending actions and a one-time fade of a new toast. Built for 80x24 and SSH sessions; inside tmux, the mouse and the clipboard need tmux's `mouse` and `set-clipboard` options.
-6. **Same truth as the dashboard.** Data and rules come from the daemon's API and the Go types it serves (`server.State`, `supervisor.View` and its `Health`, `Unready` and `displayStatus`-equivalent rules). The TUI never decides on its own what a state means.
+6. **Same truth as the dashboard.** Data and rules come from the daemon's API and the Go types it serves (`api.State`, `api.View` and its `Health`, `Unready` and `displayStatus`-equivalent rules). The TUI never decides on its own what a state means.
 
 ## Look
 

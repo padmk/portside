@@ -9,7 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/theme"
 	"github.com/padmk/portside/internal/tui/ui"
 	"github.com/padmk/portside/internal/viewfmt"
@@ -18,7 +18,7 @@ import (
 // Metrics renders CPU and memory histories in w x h: per chart a header
 // with the current value and the peak, the chart in the glyph set's
 // alphabet, a baseline and the span it covers.
-func Metrics(env *ui.Env, v supervisor.View, interval time.Duration, w, h int) []string {
+func Metrics(env *ui.Env, v api.View, interval time.Duration, w, h int) []string {
 	s, g := env.Styles, env.Glyphs
 	if h <= 0 {
 		return nil
@@ -35,7 +35,7 @@ func Metrics(env *ui.Env, v supervisor.View, interval time.Duration, w, h int) [
 		}
 		return out
 	}
-	running := v.Status == supervisor.Running || v.Status == supervisor.Starting
+	running := v.Status == api.Running || v.Status == api.Starting
 	mem := make([]float64, len(v.MemHistory))
 	for i, n := range v.MemHistory {
 		mem[i] = float64(n)
@@ -92,9 +92,9 @@ func Metrics(env *ui.Env, v supervisor.View, interval time.Duration, w, h int) [
 }
 
 // emptyMetrics explains why there is no chart yet.
-func emptyMetrics(v supervisor.View, interval time.Duration) string {
+func emptyMetrics(v api.View, interval time.Duration) string {
 	switch v.Status {
-	case supervisor.Running, supervisor.Starting:
+	case api.Running, api.Starting:
 		return "Running; the first sample comes within " + durationLabel(interval)
 	default:
 	}

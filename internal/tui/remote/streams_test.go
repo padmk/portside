@@ -18,9 +18,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/coder/websocket"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/tui/live"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -35,7 +35,7 @@ func eventsDaemon(t *testing.T, snapshots int, size int) (c *client.Client, writ
 	c = fakeDaemon(t, func(r *http.Request, ws *websocket.Conn) {
 		pad := strings.Repeat("x", size)
 		for i := range snapshots {
-			data, _ := json.Marshal(server.State{Daemon: server.Health{Version: "test", API: server.APIVersion}, Groups: []string{strconv.Itoa(i), pad}})
+			data, _ := json.Marshal(api.State{Daemon: api.Daemon{Version: "test", API: api.APIVersion}, Groups: []string{strconv.Itoa(i), pad}})
 			ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
 			err := ws.Write(ctx, websocket.MessageText, data)
 			cancel()
@@ -64,7 +64,7 @@ func fakeDaemon(t *testing.T, events func(r *http.Request, ws *websocket.Conn)) 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/health":
-			body, _ := json.Marshal(client.Health{App: app.ID, Version: "test", PID: 1})
+			body, _ := json.Marshal(api.Daemon{App: app.ID, Version: "test", PID: 1})
 			signing.ProveReply(w.Header(), r.Header, token, epoch, http.StatusOK, body)
 			_, _ = w.Write(body)
 		case "/api/events":
@@ -91,14 +91,14 @@ func fakeDaemon(t *testing.T, events func(r *http.Request, ws *websocket.Conn)) 
 
 // The stream drives only a daemon whose API this build reads: a frame
 // without a state (another computer that has not answered yet) is passed
-// over, and a daemon below server.MinAPI is a failed connection whose
+// over, and a daemon below api.MinAPI is a failed connection whose
 // error says how to update it, its state never shown.
 func TestStreamRefusesADaemonBelowTheMinimumAPI(t *testing.T) {
-	for _, api := range []int{0, server.APIVersion} {
-		t.Run(strconv.Itoa(api), func(t *testing.T) {
+	for _, version := range []int{0, api.APIVersion} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
 			c := fakeDaemon(t, func(r *http.Request, ws *websocket.Conn) {
 				for _, frame := range []string{`{"remote":{"status":"connecting"}}`,
-					`{"daemon":{"version":"0.12.1","api":` + strconv.Itoa(api) + `},"servers":[{"name":"web","status":"running"}]}`} {
+					`{"daemon":{"version":"0.12.1","api":` + strconv.Itoa(version) + `},"servers":[{"name":"web","status":"running"}]}`} {
 					if ws.Write(r.Context(), websocket.MessageText, []byte(frame)) != nil {
 						return
 					}
@@ -117,7 +117,7 @@ func TestStreamRefusesADaemonBelowTheMinimumAPI(t *testing.T) {
 			// An older daemon's: the failure. A current one's: connected,
 			// then its state.
 			want := 2
-			if api == 0 {
+			if version == 0 {
 				want = 1
 			}
 			var first []tea.Msg
@@ -130,8 +130,8 @@ func TestStreamRefusesADaemonBelowTheMinimumAPI(t *testing.T) {
 				}
 			}
 			conn, ok := first[0].(ui.ConnMsg)
-			if api == 0 {
-				var older *server.OlderAPIError
+			if version == 0 {
+				var older *api.OlderAPIError
 				if !ok || conn.Connected || !errors.As(conn.Err, &older) || older.Version != "0.12.1" {
 					t.Fatalf("an older daemon gave %#v", first)
 				}
@@ -172,7 +172,7 @@ func TestStreamKeepsReadingWhileTheProgramIsSuspended(t *testing.T) {
 		t.Fatalf("the daemon wrote %d snapshots and timed out %d times", written.Load(), failed.Load())
 	}
 	close(resume)
-	var last *server.State
+	var last *api.State
 	timeout := time.After(5 * time.Second)
 	for last == nil || last.Groups[0] != strconv.Itoa(snapshots-1) {
 		select {
@@ -200,7 +200,7 @@ func TestStreamKeepsReadingWhileTheProgramIsSuspended(t *testing.T) {
 func TestMailboxKeepsTheLatestOfEachKind(t *testing.T) {
 	b := mailbox{ready: make(chan struct{}, 1)}
 	s := func(gen int, group string) tea.Msg {
-		return ui.GenMsg{Gen: gen, Msg: ui.StateMsg{State: &server.State{Groups: []string{group}}}}
+		return ui.GenMsg{Gen: gen, Msg: ui.StateMsg{State: &api.State{Groups: []string{group}}}}
 	}
 	b.put(s(1, "a"))
 	b.put(ui.GenMsg{Gen: 1, Msg: ui.ConnMsg{Connected: true}})

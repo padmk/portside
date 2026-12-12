@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/remote"
@@ -71,7 +72,7 @@ func newAPIServer(t *testing.T, cfg *config.Config, opt func(*Options)) (s *Serv
 }
 
 // viewNamed returns the server named name in sup's snapshot.
-func viewNamed(t *testing.T, sup *supervisor.Supervisor, name string) supervisor.View {
+func viewNamed(t *testing.T, sup *supervisor.Supervisor, name string) api.View {
 	t.Helper()
 	for _, v := range sup.Snapshot(7999) {
 		if v.Name == name {
@@ -79,11 +80,11 @@ func viewNamed(t *testing.T, sup *supervisor.Supervisor, name string) supervisor
 		}
 	}
 	t.Fatalf("no server %s", name)
-	return supervisor.View{}
+	return api.View{}
 }
 
 // waitView waits until ok holds for the server named name.
-func waitView(t *testing.T, sup *supervisor.Supervisor, name, what string, ok func(supervisor.View) bool) {
+func waitView(t *testing.T, sup *supervisor.Supervisor, name, what string, ok func(api.View) bool) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); !ok(viewNamed(t, sup, name)); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -102,7 +103,7 @@ func TestBulkStartRunsSharedTaskOnce(t *testing.T) {
 	sup, call := apiServer(t, cfg)
 	code, body := call(http.MethodPost, "/api/bulk", `{"action":"start","servers":["migrate","web","api"]}`)
 	var reply struct {
-		Results []bulkResult `json:"results"`
+		Results []api.BulkResult `json:"results"`
 	}
 	if code != http.StatusOK {
 		t.Fatalf("bulk start: %d %s", code, body)
@@ -110,11 +111,11 @@ func TestBulkStartRunsSharedTaskOnce(t *testing.T) {
 	if err := json.Unmarshal(body, &reply); err != nil {
 		t.Fatal(err)
 	}
-	if want := []bulkResult{{Name: "migrate"}, {Name: "web"}, {Name: "api"}}; !slices.Equal(reply.Results, want) {
+	if want := []api.BulkResult{{Name: "migrate"}, {Name: "web"}, {Name: "api"}}; !slices.Equal(reply.Results, want) {
 		t.Fatalf("bulk results = %+v, want %+v", reply.Results, want)
 	}
 	for _, name := range []string{"web", "api"} {
-		waitView(t, sup, name, "dependent running", func(v supervisor.View) bool { return v.PID != 0 })
+		waitView(t, sup, name, "dependent running", func(v api.View) bool { return v.PID != 0 })
 	}
 	got, err := os.ReadFile(filepath.Join(dir, "runs"))
 	if err != nil || string(got) != "ran\n" {
@@ -133,12 +134,12 @@ func TestStopDuringBulkRestartWins(t *testing.T) {
 	if err := sup.Start("web", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "web", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "web", "running", func(v api.View) bool { return v.PID != 0 })
 	time.Sleep(300 * time.Millisecond) // the trap is set
 	first := viewNamed(t, sup, "web").PID
 	done := make(chan int, 1)
 	go func() { done <- post("/api/bulk", `{"action":"restart","names":["web"]}`) }()
-	waitView(t, sup, "web", "stopping", func(v supervisor.View) bool { return v.Status == supervisor.Stopping })
+	waitView(t, sup, "web", "stopping", func(v api.View) bool { return v.Status == api.Stopping })
 	if code := post("/api/servers/web/stop", "{}"); code != http.StatusOK {
 		t.Fatalf("stop: %d", code)
 	}
@@ -146,7 +147,7 @@ func TestStopDuringBulkRestartWins(t *testing.T) {
 		t.Fatalf("bulk restart: %d", code)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if v := viewNamed(t, sup, "web"); v.Status != supervisor.Stopped || v.Wanted || (v.PID != 0 && v.PID != first) {
+	if v := viewNamed(t, sup, "web"); v.Status != api.Stopped || v.Wanted || (v.PID != 0 && v.PID != first) {
 		t.Fatalf("after the restart and the stop: %s, wanted %v, pid %d", v.Status, v.Wanted, v.PID)
 	}
 }
@@ -156,7 +157,7 @@ func TestStopDuringBulkRestartWins(t *testing.T) {
 func running(sup *supervisor.Supervisor) map[string]bool {
 	out := map[string]bool{}
 	for _, v := range sup.Snapshot(7999) {
-		out[v.Name] = v.Status != supervisor.Stopped
+		out[v.Name] = v.Status != api.Stopped
 	}
 	return out
 }
@@ -176,7 +177,7 @@ func TestBulkTargetsByKind(t *testing.T) {
 			if err := sup.Start(sv.Name, supervisor.StartOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			waitView(t, sup, sv.Name, "running", func(v supervisor.View) bool { return v.PID != 0 })
+			waitView(t, sup, sv.Name, "running", func(v api.View) bool { return v.PID != 0 })
 		}
 	}
 	startAll()
@@ -199,7 +200,7 @@ func TestBulkTargetsByKind(t *testing.T) {
 }
 
 // A group in a bulk request takes the members its action applies to
-// (supervisor.GroupTargets), which the daemon picks from its own state: a
+// (api.GroupTargets), which the daemon picks from its own state: a
 // start leaves a disabled member out, a stop and a restart take the members
 // with something to stop or restart, a server named like the group is not a
 // member, and "" is the servers without a group. A request naming a group
@@ -225,7 +226,7 @@ func TestBulkGroupsTakeGroupTargets(t *testing.T) {
 	want := func(what string, names ...string) {
 		t.Helper()
 		for _, n := range names {
-			waitView(t, sup, n, what+": "+n+" running", func(v supervisor.View) bool { return v.PID != 0 })
+			waitView(t, sup, n, what+": "+n+" running", func(v api.View) bool { return v.PID != 0 })
 		}
 		time.Sleep(100 * time.Millisecond) // a start the request should not have made is under way by now
 		r := running(sup)
@@ -261,11 +262,11 @@ func TestBulkGroupsTakeGroupTargets(t *testing.T) {
 
 	// The state tells how many members each group action applies to.
 	code, out := call(http.MethodGet, "/api/state", "")
-	var st State
+	var st api.State
 	if err := json.Unmarshal(out, &st); code != http.StatusOK || err != nil {
 		t.Fatalf("state: %d %v", code, err)
 	}
-	wantActions := map[string]supervisor.GroupActions{"shop": {Start: 1}, "api": {Stop: 1, Restart: 1}, "": {Stop: 1, Restart: 1}}
+	wantActions := map[string]api.GroupActions{"shop": {Start: 1}, "api": {Stop: 1, Restart: 1}, "": {Stop: 1, Restart: 1}}
 	if !maps.Equal(st.GroupActions, wantActions) {
 		t.Errorf("groupActions %+v, want %+v", st.GroupActions, wantActions)
 	}
@@ -290,15 +291,15 @@ func TestAPIVersionReported(t *testing.T) {
 		if path == "/api/state" {
 			got = reply.Daemon.API
 		}
-		if got == nil || *got != APIVersion {
-			t.Errorf("%s reports API %v, want %d: %s", path, got, APIVersion, out)
+		if got == nil || *got != api.APIVersion {
+			t.Errorf("%s reports API %v, want %d: %s", path, got, api.APIVersion, out)
 		}
 	}
-	if err := CheckAPI(Health{API: APIVersion}); err != nil || MinAPI > APIVersion {
-		t.Errorf("this daemon's API %d is refused (MinAPI %d): %v", APIVersion, MinAPI, err)
+	if err := api.CheckAPI(api.Daemon{API: api.APIVersion}); err != nil || api.MinAPI > api.APIVersion {
+		t.Errorf("this daemon's API %d is refused (MinAPI %d): %v", api.APIVersion, api.MinAPI, err)
 	}
-	var older *OlderAPIError
-	if err := CheckAPI(Health{Version: "0.12.1"}); !errors.As(err, &older) || older.Version != "0.12.1" {
+	var older *api.OlderAPIError
+	if err := api.CheckAPI(api.Daemon{Version: "0.12.1"}); !errors.As(err, &older) || older.Version != "0.12.1" {
 		t.Errorf("a daemon without an API version: %v, want an OlderAPIError", err)
 	}
 }

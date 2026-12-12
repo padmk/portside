@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/procgroup"
 )
@@ -98,7 +99,7 @@ func TestRenameStartSurvivesAStaleSnapshot(t *testing.T) {
 	s.sendRead(read)
 	waitFor(t, "the renamed server to run or show its failure", func() bool {
 		v := viewOf(s, "renamed")
-		return v.Status == Running || v.Note != ""
+		return v.Status == api.Running || v.Note != ""
 	})
 }
 
@@ -123,7 +124,7 @@ func TestRenameAfterAStopOfTheOldNameStartsNothing(t *testing.T) {
 	if why := s.ApplyRead(&cfg, rev, "", rename); why != "" {
 		t.Fatalf("the reload answered %q", why)
 	}
-	if v := viewOf(s, "renamed"); v.Wanted || v.Status != Stopped || v.PID != 0 {
+	if v := viewOf(s, "renamed"); v.Wanted || v.Status != api.Stopped || v.PID != 0 {
 		t.Fatalf("the renamed server was started after the old name's Stop: %+v", v)
 	}
 }

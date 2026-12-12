@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor"
 )
@@ -33,12 +34,12 @@ func shuttingDown(t *testing.T, extra ...config.Server) (sup *supervisor.Supervi
 		if err := sup.Start(name, supervisor.StartOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		waitView(t, sup, name, "running", func(v supervisor.View) bool { return v.PID != 0 })
+		waitView(t, sup, name, "running", func(v api.View) bool { return v.PID != 0 })
 	}
 	time.Sleep(300 * time.Millisecond) // the traps are set
 	done = make(chan struct{})
 	go func() { sup.Shutdown(s.CloseCommands); close(done) }()
-	waitView(t, sup, "b", "stopping", func(v supervisor.View) bool { return v.Status == supervisor.Stopping })
+	waitView(t, sup, "b", "stopping", func(v api.View) bool { return v.Status == api.Stopping })
 	return sup, call, state, done
 }
 
@@ -96,7 +97,7 @@ func TestStartDuringShutdownIsRefused(t *testing.T) {
 		t.Fatalf("bulk start: %d %s", code, body)
 	}
 	<-done
-	if v := viewNamed(t, sup, "c"); v.Status != supervisor.Stopped || v.PID != 0 || v.Wanted {
+	if v := viewNamed(t, sup, "c"); v.Status != api.Stopped || v.PID != 0 || v.Wanted {
 		t.Fatalf("c after the refused starts: %s, pid %d, wanted %v", v.Status, v.PID, v.Wanted)
 	}
 	if got := restoreSet(t, state); !slices.Equal(got, []string{"a", "b"}) {
@@ -155,7 +156,7 @@ func TestShutdownRouteRefusesRestarts(t *testing.T) {
 	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"restart","names":["web"]}`); code != http.StatusOK || !busyBulk(body) {
 		t.Fatalf("bulk restart after the shutdown was accepted: %d %s", code, body)
 	}
-	if v := viewNamed(t, sup, "web"); v.Status != supervisor.Stopped || v.Wanted {
+	if v := viewNamed(t, sup, "web"); v.Status != api.Stopped || v.Wanted {
 		t.Fatalf("web after the refused restarts: %s, wanted %v", v.Status, v.Wanted)
 	}
 	close(shutdown)

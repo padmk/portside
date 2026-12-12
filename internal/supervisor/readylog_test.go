@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/shim"
@@ -35,7 +36,7 @@ func TestHealthNeedsSuccessOrRedirect(t *testing.T) {
 }
 
 // startedFor starts web and reports its status after d.
-func startedFor(t *testing.T, s *Supervisor, d time.Duration) Status {
+func startedFor(t *testing.T, s *Supervisor, d time.Duration) api.Status {
 	t.Helper()
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -48,20 +49,20 @@ func TestReadyLogHoldsStartingUntilTheLine(t *testing.T) {
 	s := hookServer(t, "echo booting; sleep 3; echo 'Worker ready'; sleep 60", config.RestartNo, func(sv *config.Server) {
 		sv.ReadyLog = `Worker ready$`
 	})
-	if st := startedFor(t, s, 2*time.Second); st != Starting {
+	if st := startedFor(t, s, 2*time.Second); st != api.Starting {
 		t.Fatalf("status before the line: %s", st)
 	}
 	if err := s.Start("web", untilReady(5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if st := s.Snapshot(19000)[0].Status; st != Running {
+	if st := s.Snapshot(19000)[0].Status; st != api.Running {
 		t.Fatalf("status after the line: %s", st)
 	}
 }
 
 func TestReadyAfterDelaysRunning(t *testing.T) {
 	s := hookServer(t, "sleep 60", config.RestartNo, func(sv *config.Server) { sv.ReadyAfter = 3 * time.Second })
-	if st := startedFor(t, s, 2*time.Second); st != Starting {
+	if st := startedFor(t, s, 2*time.Second); st != api.Starting {
 		t.Fatalf("status before ready_after: %s", st)
 	}
 	if err := s.Start("web", untilReady(5*time.Second)); err != nil {
@@ -97,8 +98,10 @@ func TestAdoptedReadyRunServesDependentsWhenItsLineIsOld(t *testing.T) {
 		t.Fatalf("web in the first daemon: %v", err)
 	}
 	// The first daemon detaches: web keeps running for the next one.
-	ask(t, first.h, "detach", func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} })
-	if err := first.h.close(soon()); err != nil {
+	if _, err := first.h.Ask(soon(), func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} }); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.h.Close(soon()); err != nil {
 		t.Fatal(err)
 	}
 	ageRunStart(t, state, 3*time.Minute)

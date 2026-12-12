@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
@@ -32,10 +33,10 @@ func TestTerminalOfAdoptedRun(t *testing.T) {
 		return strings.Contains(string(lb.Raw()), "before-detach")
 	})
 	run := loopViewOf(first, "web").Run
-	if _, err := first.h.ask(soon(), func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} }); err != nil {
+	if _, err := first.h.Ask(soon(), func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} }); err != nil {
 		t.Fatal(err)
 	}
-	if err := first.h.close(soon()); err != nil {
+	if err := first.h.Close(soon()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -99,10 +100,10 @@ func TestDetachDrainsWithoutEnding(t *testing.T) {
 	// Detach as soon as the run's output is on disk, before the display
 	// has to have read it.
 	waitFor(t, "the late output on disk", func() bool { return onDisk(state, "late-marker") })
-	if _, err := first.h.ask(soon(), func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} }); err != nil {
+	if _, err := first.h.Ask(soon(), func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} }); err != nil {
 		t.Fatal(err)
 	}
-	if err := first.h.close(soon()); err != nil {
+	if err := first.h.Close(soon()); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -110,8 +111,8 @@ func TestDetachDrainsWithoutEnding(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the detached daemon's stream did not end")
 	}
-	if old.Why() != EndDetached {
-		t.Fatalf("the detached daemon's stream ended with %q, want %q", old.Why(), EndDetached)
+	if old.Why() != host.EndDetached {
+		t.Fatalf("the detached daemon's stream ended with %q, want %q", old.Why(), host.EndDetached)
 	}
 	if !strings.Contains(string(old.Output().Raw()), "late-marker") {
 		t.Fatal("the detached daemon's stream lacks output written before the detach")

@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/daemon"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/stopmark"
 )
@@ -38,7 +38,7 @@ func (d *stubDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/api/health":
-		body, _ := json.Marshal(server.Health{App: app.ID, Version: "0.12.2", API: server.APIVersion, PID: os.Getpid(), StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
+		body, _ := json.Marshal(api.Daemon{App: app.ID, Version: "0.12.2", API: api.APIVersion, PID: os.Getpid(), StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
 		reply(http.StatusOK, body)
 		return
 	case "/api/state":

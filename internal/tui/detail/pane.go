@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor"
@@ -253,9 +254,9 @@ func clip(s, ellipsis string, n int) string {
 }
 
 // view finds the shown server in the latest state.
-func (c *Pane) view(env *ui.Env) (supervisor.View, bool) {
+func (c *Pane) view(env *ui.Env) (api.View, bool) {
 	if c.shown == "" {
-		return supervisor.View{}, false
+		return api.View{}, false
 	}
 	return env.Server(c.shown)
 }
@@ -276,7 +277,7 @@ func (c *Pane) View(env *ui.Env, w, h int, focused bool) string {
 
 // content renders the active tab's rows in cw x ch and the bottom
 // border's status: the log mode, or the position in a tab that overflows.
-func (c *Pane) content(env *ui.Env, v supervisor.View, ok bool, cw, ch int, focused bool) ([]string, string) {
+func (c *Pane) content(env *ui.Env, v api.View, ok bool, cw, ch int, focused bool) ([]string, string) {
 	s := env.Styles
 	if c.tab == tabLogs {
 		return strings.Split(c.logs.View(env, cw, ch, focused), "\n"), c.logs.Status()

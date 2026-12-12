@@ -17,7 +17,9 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
+	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/signing"
 )
 
@@ -57,8 +59,8 @@ func (f *fakeDaemon) handler(token string) http.Handler {
 			_, _ = w.Write(body)
 		}
 		if r.URL.Path == "/api/health" {
-			body, _ := json.Marshal(Health{App: app.ID, Version: version, PID: 1})
-			altered, _ := json.Marshal(Health{App: app.ID, Version: version, PID: 2})
+			body, _ := json.Marshal(api.Daemon{App: app.ID, Version: version, PID: 1})
+			altered, _ := json.Marshal(api.Daemon{App: app.ID, Version: version, PID: 2})
 			reply(body, altered)
 			return
 		}
@@ -230,13 +232,9 @@ func TestClientExplainsOlderDaemon(t *testing.T) {
 // computer opens on this computer: at the forwarded port on localhost, or
 // through this daemon's proxy, whatever host the other computer named.
 func TestLocalURLKeepsThisComputersHost(t *testing.T) {
-	cn := &Connection{LocalPort: 7878}
+	cn := &Connection{remote.Info{LocalPort: 7878}}
 	cn.Peer.Label = "devbox"
-	cn.Mirrors = append(cn.Mirrors, struct {
-		Port  int    `json:"port"`
-		Local int    `json:"local"`
-		State string `json:"state"`
-	}{Port: 5432, Local: 15432, State: "mirrored"})
+	cn.Mirrors = append(cn.Mirrors, remote.Mirror{Port: 5432, Local: 15432, State: "mirrored"})
 	for _, c := range []struct{ server, raw, want string }{
 		{"db", "https://example.org:5432/admin?x=1", "https://localhost:15432/admin?x=1"},
 		{"web", "http://evil.example:3000/", "http://web.devbox.localhost:7878/"},

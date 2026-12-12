@@ -8,9 +8,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/padmk/portside/internal/agentsetup"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/remote"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/share"
 )
 
@@ -18,24 +18,17 @@ import (
 // tailnet takes up to 8 seconds on the daemon's side.
 const requestTimeout = 20 * time.Second
 
-// Discovery is GET /api/remote/peers: the tailnet and the computers on it
-// that share their daemon.
-type Discovery struct {
-	remote.Discovery
-	Prompt string `json:"prompt"`
-}
-
 // Replies of the requests, each with the overlay's sequence number so a
 // reply to a closed or reopened overlay is dropped.
 type (
 	overviewMsg struct {
 		seq int
-		ov  server.RemoteOverview
+		ov  api.RemoteOverview
 		err error
 	}
 	peersMsg struct {
 		seq  int
-		disc Discovery
+		disc api.Peers
 		err  error
 	}
 	// doneMsg is a computers action's reply: what it was ("connect
@@ -47,7 +40,7 @@ type (
 		// info is the connection after connect, pair and forwarding.
 		info *remote.Info
 		// ov is the overview after a change of sharing.
-		ov *server.RemoteOverview
+		ov *api.RemoteOverview
 		// code is a new pairing code of this computer.
 		code *share.Code
 		// switchTo asks for the session to follow the connection.
@@ -76,20 +69,20 @@ func get[T any](c *client.Client, path string) (T, error) {
 
 func fetchOverview(c *client.Client, seq int) tea.Cmd {
 	return func() tea.Msg {
-		ov, err := get[server.RemoteOverview](c, "/api/remote")
+		ov, err := get[api.RemoteOverview](c, "/api/remote")
 		return overviewMsg{seq: seq, ov: ov, err: err}
 	}
 }
 
 func fetchPeers(c *client.Client, seq int) tea.Cmd {
 	return func() tea.Msg {
-		d, err := get[Discovery](c, "/api/remote/peers")
+		d, err := get[api.Peers](c, "/api/remote/peers")
 		return peersMsg{seq: seq, disc: d, err: err}
 	}
 }
 
 // call sends a computers action and reports it as a doneMsg; into, when
-// set, decodes the reply (*remote.Info, *server.RemoteOverview or
+// set, decodes the reply (*remote.Info, *api.RemoteOverview or
 // *share.Code).
 func call(c *client.Client, seq int, what, method, path string, body any, into any, timeout time.Duration) tea.Cmd {
 	return func() tea.Msg {
@@ -101,7 +94,7 @@ func call(c *client.Client, seq int, what, method, path string, body any, into a
 			switch v := into.(type) {
 			case *remote.Info:
 				d.info = v
-			case *server.RemoteOverview:
+			case *api.RemoteOverview:
 				d.ov = v
 			case *share.Code:
 				d.code = v
@@ -113,9 +106,7 @@ func call(c *client.Client, seq int, what, method, path string, body any, into a
 
 func fetchAgents(c *client.Client, seq int) tea.Cmd {
 	return func() tea.Msg {
-		v, err := get[struct {
-			Items []agentsetup.Item `json:"items"`
-		}](c, "/api/agents")
+		v, err := get[api.Agents](c, "/api/agents")
 		return agentsMsg{seq: seq, items: v.Items, err: err}
 	}
 }

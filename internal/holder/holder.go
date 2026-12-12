@@ -1,4 +1,11 @@
-package supervisor
+// Package holder identifies and signals the process that holds a port,
+// which the daemon may not have started. A port holder is named to
+// clients by its pid and an identity token: the kernel's start stamp of
+// the process at full precision, as the shim records a run's leader (shim.ProcState: microseconds since the epoch on
+// macOS, clock ticks since boot with the boot id on Linux). Clients only
+// echo the token back; the kill action signals the pid only while its
+// token is still the one the client named.
+package holder
 
 import (
 	"context"
@@ -7,13 +14,6 @@ import (
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/shim"
 )
-
-// A port holder is named to clients by its pid and an identity token: the
-// kernel's start stamp of the process at full precision, as the shim
-// records a run's leader (shim.ProcState: microseconds since the epoch on
-// macOS, clock ticks since boot with the boot id on Linux). Clients only
-// echo the token back; the kill action signals the pid only while its
-// token is still the one the client named.
 
 // Procs is what identifying and signalling a port holder asks of the
 // system; tests replace it.
@@ -125,3 +125,14 @@ func (p Procs) Open(pid int, token string) (Held, bool) {
 	}
 	return h, true
 }
+
+// foreign is a process this daemon did not start, held while a kill action
+// signals it: signals reach that process only, also once its pid belongs to
+// another one (foreign_linux.go, foreign_darwin.go).
+type foreign struct{ fp *foreignProcess }
+
+// Signal sends sig to the held process while it runs.
+func (f *foreign) Signal(sig syscall.Signal) error { return f.fp.signal(sig) }
+
+// Close lets go of the process.
+func (f *foreign) Close() { f.fp.close() }

@@ -11,17 +11,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 // serveState runs a daemon stand-in on 127.0.0.1:port that proves itself
 // with the token in state and answers signed /api/state requests with st.
-func serveState(t *testing.T, state string, port int, st server.State) {
+func serveState(t *testing.T, state string, port int, st api.State) {
 	t.Helper()
 	serveDaemon(t, state, port, map[string]func([]byte) any{"/api/state": func([]byte) any { return st }})
 }
@@ -42,7 +41,7 @@ func serveDaemon(t *testing.T, state string, port int, routes map[string]func(bo
 		route, ok := routes[r.URL.Path]
 		switch {
 		case r.URL.Path == "/api/health":
-			body, _ = json.Marshal(server.Health{App: app.ID, Version: "9.9.9", PID: 4242})
+			body, _ = json.Marshal(api.Daemon{App: app.ID, Version: "9.9.9", PID: 4242})
 		case ok:
 			req, _ := io.ReadAll(r.Body)
 			var v signing.Verifier
@@ -73,22 +72,22 @@ func serveDaemon(t *testing.T, state string, port int, routes map[string]func(bo
 }
 
 func TestCheckExitCodes(t *testing.T) {
-	running := supervisor.View{Name: "web", Status: supervisor.Running, Wanted: true, Restart: config.RestartNo}
-	stopped := supervisor.View{Name: "docs", Status: supervisor.Stopped, Restart: config.RestartNo}
-	crashed := supervisor.View{Name: "api", Status: supervisor.Crashed, Note: "exited with code 1", Restart: config.RestartNo}
+	running := api.View{Name: "web", Status: api.Running, Wanted: true, Restart: config.RestartNo}
+	stopped := api.View{Name: "docs", Status: api.Stopped, Restart: config.RestartNo}
+	crashed := api.View{Name: "api", Status: api.Crashed, Note: "exited with code 1", Restart: config.RestartNo}
 	tests := []struct {
 		name     string
-		servers  []supervisor.View
+		servers  []api.View
 		wantCode int
 		wantOut  []string
 	}{
-		{"all ready", []supervisor.View{running, stopped}, 0, []string{"1 of 1 server that should run is ready"}},
-		{"one crashed", []supervisor.View{running, crashed, stopped}, checkDegraded, []string{"api", "crashed", "exited with code 1", "1 of 2 servers that should run are ready"}},
+		{"all ready", []api.View{running, stopped}, 0, []string{"1 of 1 server that should run is ready"}},
+		{"one crashed", []api.View{running, crashed, stopped}, checkDegraded, []string{"api", "crashed", "exited with code 1", "1 of 2 servers that should run are ready"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, state, port := isolateDaemon(t)
-			serveState(t, state, port, server.State{Daemon: server.Health{Version: "9.9.9", PID: 4242}, Servers: tt.servers})
+			serveState(t, state, port, api.State{Daemon: api.Daemon{Version: "9.9.9", PID: 4242}, Servers: tt.servers})
 
 			e, out, _ := testEnv(cfg)
 			if got := exitCode(cmdCheck(e, nil)); got != tt.wantCode {
@@ -150,7 +149,7 @@ func TestCheckCannotTell(t *testing.T) {
 		{"no daemon", func(*testing.T, string, string, int) {}, "not running"},
 		{"unproven daemon", func(t *testing.T, _, _ string, port int) { serveHealth(t, port, &fakeHealth{pid: 4242}) }, "cannot prove"},
 		{"config error in the daemon", func(t *testing.T, _, state string, port int) {
-			serveState(t, state, port, server.State{Config: server.ConfigInfo{Error: "line 3: unknown key"}})
+			serveState(t, state, port, api.State{Config: api.ConfigInfo{Error: "line 3: unknown key"}})
 		}, "unknown key"},
 		{"config error", func(t *testing.T, cfg, _ string, _ int) {
 			if err := os.WriteFile(cfg, []byte("root = \"a\"\nroot = \"b\"\n"), 0o600); err != nil {
@@ -192,10 +191,10 @@ func TestCheckCannotTell(t *testing.T) {
 
 func TestCheckNamedServersAreRequired(t *testing.T) {
 	cfg, state, port := isolateDaemon(t)
-	serveState(t, state, port, server.State{Daemon: server.Health{Version: "9.9.9", PID: 4242}, Servers: []supervisor.View{
-		{Name: "web", Group: "shop", Status: supervisor.Running, Wanted: true, Restart: config.RestartNo},
-		{Name: "docs", Status: supervisor.Stopped, Restart: config.RestartNo},
-		{Name: "api", Status: supervisor.Crashed, Restart: config.RestartNo},
+	serveState(t, state, port, api.State{Daemon: api.Daemon{Version: "9.9.9", PID: 4242}, Servers: []api.View{
+		{Name: "web", Group: "shop", Status: api.Running, Wanted: true, Restart: config.RestartNo},
+		{Name: "docs", Status: api.Stopped, Restart: config.RestartNo},
+		{Name: "api", Status: api.Crashed, Restart: config.RestartNo},
 	}})
 	for _, c := range []struct {
 		args []string

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 )
@@ -82,7 +83,7 @@ func scheduleTimes(s *Supervisor, name string) (next, last time.Time) {
 }
 
 // waitStatusOf waits until name's status is want.
-func waitStatusOf(t *testing.T, s *Supervisor, name string, want Status) {
+func waitStatusOf(t *testing.T, s *Supervisor, name string, want api.Status) {
 	t.Helper()
 	waitFor(t, name+" "+string(want), func() bool { return viewOf(s, name).Status == want })
 }
@@ -106,7 +107,7 @@ func TestScheduledRunStarts(t *testing.T) {
 	clock.set(due)
 	s.checkSchedules()
 	drainOutbox(t, s)
-	waitStatusOf(t, s, "job", Crashed)
+	waitStatusOf(t, s, "job", api.Crashed)
 	if n := runCount(t, runs); n != 1 {
 		t.Fatalf("%d runs, want 1", n)
 	}
@@ -133,7 +134,7 @@ func TestScheduledRunSkippedWhileRunning(t *testing.T) {
 	if err := s.Start("job", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitStatusOf(t, s, "job", Running)
+	waitStatusOf(t, s, "job", api.Running)
 	pid := viewOf(s, "job").PID
 
 	clock.set(time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local))
@@ -141,7 +142,7 @@ func TestScheduledRunSkippedWhileRunning(t *testing.T) {
 	drainOutbox(t, s)
 	waitOutput(t, s, "job", "scheduled run skipped: running")
 	time.Sleep(300 * time.Millisecond)
-	if v := viewOf(s, "job"); v.PID != pid || v.Status != Running {
+	if v := viewOf(s, "job"); v.PID != pid || v.Status != api.Running {
 		t.Error("the skipped run started the server again")
 	}
 	if next, last := scheduleTimes(s, "job"); !last.IsZero() || !next.Equal(time.Date(2026, 1, 1, 10, 2, 0, 0, time.Local)) {
@@ -170,7 +171,7 @@ func TestScheduleSkipsMissedFirings(t *testing.T) {
 	if n := runCount(t, runs); n != 0 {
 		t.Fatalf("%d runs after the gap, want none", n)
 	}
-	if v := viewOf(s, "job"); v.Status != Stopped || v.LastRun != nil {
+	if v := viewOf(s, "job"); v.Status != api.Stopped || v.LastRun != nil {
 		t.Errorf("view = %+v", v)
 	}
 	if next, _ := scheduleTimes(s, "job"); !next.Equal(time.Date(2026, 1, 1, 13, 31, 0, 0, time.Local)) {
@@ -212,7 +213,7 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 	clock.set(due)
 	first.checkSchedules()
 	drainOutbox(t, first)
-	waitStatusOf(t, first, "job", Exited)
+	waitStatusOf(t, first, "job", api.Exited)
 	next, last := scheduleTimes(first, "job")
 	first.Shutdown(nil)
 
@@ -289,7 +290,7 @@ func TestDisabledScheduleDoesNotRun(t *testing.T) {
 	if n := runCount(t, runs); n != 0 {
 		t.Fatalf("%d runs of a disabled server", n)
 	}
-	if v := viewOf(s, "job"); v.Status != Stopped || v.NextRun != nil || v.LastRun != nil {
+	if v := viewOf(s, "job"); v.Status != api.Stopped || v.NextRun != nil || v.LastRun != nil {
 		t.Errorf("view = %+v", v)
 	}
 }
@@ -309,12 +310,12 @@ func TestTemporaryCopyIgnoresSchedule(t *testing.T) {
 	clock.set(time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local))
 	s.checkSchedules()
 	drainOutbox(t, s)
-	waitStatusOf(t, s, "job", Exited)
+	waitStatusOf(t, s, "job", api.Exited)
 	if n := runCount(t, runs); n != 1 {
 		t.Fatalf("%d runs, want 1 (the configured server's)", n)
 	}
 	next, _ := scheduleTimes(s, copyName)
-	if v := viewOf(s, copyName); v.Status != Stopped || v.Wanted || !next.IsZero() {
+	if v := viewOf(s, copyName); v.Status != api.Stopped || v.Wanted || !next.IsZero() {
 		t.Errorf("temporary copy: %s, want %v, next %s", v.Status, v.Wanted, next)
 	}
 	if v := viewOf(s, copyName); v.Schedule != "" || v.NextRun != nil {

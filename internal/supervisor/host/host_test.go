@@ -1,10 +1,9 @@
-package supervisor
+package host
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/padmk/portside/internal/config"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/padmk/portside/internal/config"
 
 	"golang.org/x/sys/unix"
 
@@ -30,8 +31,6 @@ func TestMain(m *testing.M) {
 			os.Exit(shim.GateMain(os.Args[2:]))
 		case "shim":
 			os.Exit(shim.Main(os.Args[2:]))
-		case "listen":
-			os.Exit(listenMain(os.Args[2:]))
 		}
 	}
 	os.Exit(m.Run())
@@ -80,13 +79,13 @@ func TestDueTimerBeforeLaterInput(t *testing.T) {
 		}
 		return nil
 	}
-	h := newHost(hostConfig{Clock: clk, Save: save},
+	h := New(Config{Clock: clk, Save: save},
 		loop.Config{Servers: []loop.ServerDef{{Name: "web", Enabled: true}}, Epoch: "e"}, nil, nil)
-	defer func() { _ = h.close(soon()) }()
+	defer func() { _ = h.Close(soon()) }()
 
 	shut := make(chan loop.Outcome, 1)
 	go func() {
-		o, err := h.ask(soon(), func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} })
+		o, err := h.Ask(soon(), func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} })
 		if err != nil {
 			o = loop.Outcome{Err: err.Error()}
 		}
@@ -204,7 +203,7 @@ var webDefs = []loop.ServerDef{{Name: "web", Enabled: true, Digest: "1"}}
 
 // host starts a host over the env's shims directory, its inventory and
 // img, whose servers run argv.
-func (e *hostEnv) host(t *testing.T, epoch string, img *loop.Image, argv ...string) *host {
+func (e *hostEnv) host(t *testing.T, epoch string, img *loop.Image, argv ...string) *Host {
 	t.Helper()
 	entries, err := shimclient.Inventory(e.shims)
 	if err != nil {
@@ -219,17 +218,17 @@ func (e *hostEnv) host(t *testing.T, epoch string, img *loop.Image, argv ...stri
 		}
 	}
 	boot, _ := shimclient.BootID()
-	h := newHost(hostConfig{
+	h := New(Config{
 		Shims: e.shims, Exe: os.Args[0], Launcher: shimclient.Launcher{Mode: shim.LaunchPlain}, Boot: boot,
 		Spec: spec, Save: e.save, Output: e.output,
 	}, loop.Config{Servers: webDefs, Restore: true, Epoch: epoch, Boot: boot}, img, entries)
-	t.Cleanup(func() { _ = h.close(soon()) })
+	t.Cleanup(func() { _ = h.Close(soon()) })
 	return h
 }
 
-func ask(t *testing.T, h *host, what string, mk func(loop.WaiterID) loop.Event) {
+func ask(t *testing.T, h *Host, what string, mk func(loop.WaiterID) loop.Event) {
 	t.Helper()
-	o, err := h.ask(soon(), mk)
+	o, err := h.Ask(soon(), mk)
 	if err != nil || o.Kind != loop.OK {
 		t.Fatalf("%s: %+v, %v", what, o, err)
 	}
@@ -237,11 +236,11 @@ func ask(t *testing.T, h *host, what string, mk func(loop.WaiterID) loop.Event) 
 
 // awaitView waits, on the snapshots' change signal, for a snapshot whose
 // first view cond accepts.
-func awaitView(t *testing.T, h *host, what string, cond func(loop.View) bool) loop.View {
+func awaitView(t *testing.T, h *Host, what string, cond func(loop.View) bool) loop.View {
 	t.Helper()
 	timeout := time.After(hostBound)
 	for {
-		s := h.snapshot()
+		s := h.Snapshot()
 		if len(s.Views) > 0 && cond(s.Views[0]) {
 			return s.Views[0]
 		}
@@ -269,9 +268,9 @@ func gone(path string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
-func heldRun(t *testing.T, h *host, id loop.RunID) bool {
+func heldRun(t *testing.T, h *Host, id loop.RunID) bool {
 	t.Helper()
-	held, err := call(h, soon(), func(h *host) bool {
+	held, err := Call(h, soon(), func(h *Host) bool {
 		r, ok := h.st.Run(id)
 		return ok && r.Held && r.Phase == loop.Live
 	})
@@ -302,7 +301,7 @@ func TestHostRunsServersOnShims(t *testing.T) {
 	if v := awaitView(t, h, "stopped", func(v loop.View) bool { return v.Run == "" }); v.Status != loop.Stopped {
 		t.Fatalf("after the stop: %+v", v)
 	}
-	eventuallyTrue(t, "the stopped run's removal", func() bool { return gone(runDir(e.shims, first)) })
+	eventuallyTrue(t, "the stopped run's removal", func() bool { return gone(RunDir(e.shims, first)) })
 
 	ask(t, h, "start again", start)
 	id := awaitView(t, h, "running again", func(v loop.View) bool { return v.Status == loop.Running }).Run
@@ -313,7 +312,7 @@ func TestHostRunsServersOnShims(t *testing.T) {
 		t.Fatal("the running run is not held")
 	}
 	ask(t, h, "detach", func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} })
-	if err := h.close(soon()); err != nil {
+	if err := h.Close(soon()); err != nil {
 		t.Fatal(err)
 	}
 	img := e.saved()
@@ -333,7 +332,7 @@ func TestHostRunsServersOnShims(t *testing.T) {
 		t.Fatalf("%d run directories, want only the adopted one", len(entries))
 	}
 	ask(t, next, "stop-all", func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w, All: true} })
-	eventuallyTrue(t, "the stopped run's removal", func() bool { return gone(runDir(e.shims, id)) })
+	eventuallyTrue(t, "the stopped run's removal", func() bool { return gone(RunDir(e.shims, id)) })
 }
 
 // TestStopAllOffline: with no daemon, StopAll stops a detached run
@@ -346,10 +345,10 @@ func TestStopAllOffline(t *testing.T) {
 	})
 	id := awaitView(t, h, "running", func(v loop.View) bool { return v.Status == loop.Running }).Run
 	ask(t, h, "detach", func(w loop.WaiterID) loop.Event { return loop.Shutdown{Waiter: w} })
-	if err := h.close(soon()); err != nil {
+	if err := h.Close(soon()); err != nil {
 		t.Fatal(err)
 	}
-	dir := runDir(e.shims, id)
+	dir := RunDir(e.shims, id)
 	if len(shimclient.LivePids(dir)) == 0 {
 		t.Fatal("the detached run is not alive")
 	}
@@ -376,7 +375,7 @@ func TestReadyLogFromLogStart(t *testing.T) {
 	// The banner is "banner"; this server's ready line is "ready" and
 	// "banner" would match a scan from before logStart.
 	matched := make(chan struct{})
-	err := h.watchReady(soon(), id, func(line string) bool {
+	err := h.WatchReady(soon(), id, func(line string) bool {
 		line = strings.TrimSpace(line)
 		return line == "ready" || line == "banner"
 	}, func() { close(matched) })
@@ -388,8 +387,8 @@ func TestReadyLogFromLogStart(t *testing.T) {
 		t.Fatal("the banner's line matched")
 	case <-time.After(300 * time.Millisecond):
 	}
-	sent, err := call(h, soon(), func(h *host) error {
-		c := h.terminal(hostRecord(h, "web"), id)
+	sent, err := Call(h, soon(), func(h *Host) error {
+		c := h.Terminal(hostRecord(h, "web"), id)
 		if c == nil {
 			return errors.New("no session")
 		}
@@ -411,17 +410,17 @@ func TestReadyLogFromLogStart(t *testing.T) {
 func TestAnswerFollowsItsSnapshot(t *testing.T) {
 	var taken sync.Mutex
 	took := false
-	changed := func(s *hostSnapshot) {
-		if _, ok := s.view("api"); ok {
+	changed := func(s *Snapshot) {
+		if _, ok := s.View("api"); ok {
 			time.Sleep(50 * time.Millisecond) // the shell takes its time
 			taken.Lock()
 			took = true
 			taken.Unlock()
 		}
 	}
-	h := newHost(hostConfig{Changed: changed},
+	h := New(Config{Changed: changed},
 		loop.Config{Servers: []loop.ServerDef{{Name: "web", Enabled: true}}, Epoch: "e"}, nil, nil)
-	defer func() { _ = h.close(soon()) }()
+	defer func() { _ = h.Close(soon()) }()
 	defs := []loop.ServerDef{{Name: "web", Enabled: true}, {Name: "api", Enabled: true}}
 	ask(t, h, "the reload", func(w loop.WaiterID) loop.Event {
 		return loop.Reload{Servers: defs, Global: &config.Config{}, Waiter: w}
@@ -436,9 +435,9 @@ func TestAnswerFollowsItsSnapshot(t *testing.T) {
 func TestStagePublishesRunBeforeSpec(t *testing.T) {
 	var published loop.RunID
 	seen := make(chan bool, 1)
-	h := newHost(hostConfig{
-		Changed: func(s *hostSnapshot) {
-			v, _ := s.view("web")
+	h := New(Config{
+		Changed: func(s *Snapshot) {
+			v, _ := s.View("web")
 			published = v.Run
 		},
 		Spec: func(run loop.RunID, _ loop.Launch) func() (shim.Spec, *loop.StageFailure) {
@@ -448,8 +447,8 @@ func TestStagePublishesRunBeforeSpec(t *testing.T) {
 			}
 		},
 	}, loop.Config{Servers: webDefs, Epoch: "e"}, nil, nil)
-	defer func() { _ = h.close(soon()) }()
-	o, err := h.ask(soon(), func(w loop.WaiterID) loop.Event {
+	defer func() { _ = h.Close(soon()) }()
+	o, err := h.Ask(soon(), func(w loop.WaiterID) loop.Event {
 		return loop.Start{Name: "web", Record: hostRecord(h, "web"), Waiter: w}
 	})
 	if err != nil || o.Kind != loop.PortBusy {
@@ -468,9 +467,9 @@ func TestStagePublishesRunBeforeSpec(t *testing.T) {
 // A snapshot a reader keeps is not changed by the steps that publish after
 // it: the reader goes on reading it while the host publishes new views.
 func TestPublishedSnapshotIsNotChangedByLaterSteps(t *testing.T) {
-	h := newHost(hostConfig{}, loop.Config{Servers: webDefs, Epoch: "e"}, nil, nil)
-	defer func() { _ = h.close(soon()) }()
-	kept := h.snapshot()
+	h := New(Config{}, loop.Config{Servers: webDefs, Epoch: "e"}, nil, nil)
+	defer func() { _ = h.Close(soon()) }()
+	kept := h.Snapshot()
 	views, runs := len(kept.Views), len(kept.Runs)
 	done := make(chan struct{})
 	read := make(chan struct{})
@@ -500,14 +499,14 @@ func TestPublishedSnapshotIsNotChangedByLaterSteps(t *testing.T) {
 	if len(kept.Views) != views || len(kept.Runs) != runs {
 		t.Fatalf("the kept snapshot changed: %d views and %d runs, want %d and %d", len(kept.Views), len(kept.Runs), views, runs)
 	}
-	if got := len(h.snapshot().Views); got != len(defs) {
+	if got := len(h.Snapshot().Views); got != len(defs) {
 		t.Fatalf("the host published %d views, want %d", got, len(defs))
 	}
 }
 
 // hostRecord is the id of the record name resolves to in the host's last
 // snapshot: the record a request made now is decided for.
-func hostRecord(h *host, name string) loop.RecordID {
-	v, _ := h.snapshot().view(name)
+func hostRecord(h *Host, name string) loop.RecordID {
+	v, _ := h.Snapshot().View(name)
 	return v.ID
 }

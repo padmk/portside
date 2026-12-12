@@ -1,4 +1,4 @@
-package supervisor
+package host
 
 import (
 	"testing"
@@ -12,12 +12,12 @@ import (
 // the result. A result for an effect the loop does not hold is not
 // accepted, so its resource is released and nothing registers it.
 func TestAnswerRegistersOnlyAcceptedResources(t *testing.T) {
-	h := newHost(hostConfig{}, loop.Config{Servers: webDefs, Epoch: "e"}, nil, nil)
-	defer func() { _ = h.close(soon()) }()
+	h := New(Config{}, loop.Config{Servers: webDefs, Epoch: "e"}, nil, nil)
+	defer func() { _ = h.Close(soon()) }()
 	var registered, released bool
 	done := make(chan struct{})
 	const unheld loop.EffectID = 1 << 40
-	if !h.post(func() {
+	if !h.Post(func() {
 		h.answer(unheld, loop.RunResult{ID: unheld, Ev: runview.Dialed{}},
 			func() { registered = true },
 			func() { released = true })

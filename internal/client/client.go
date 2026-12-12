@@ -22,9 +22,11 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
+	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/service"
 	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/stopmark"
@@ -89,21 +91,7 @@ func (c *Client) WebSocketURL(p string) string {
 
 // Connection is this daemon's connection to another computer, as
 // GET /api/remote reports it.
-type Connection struct {
-	Peer struct {
-		Name    string `json:"name"`
-		Label   string `json:"label"`
-		DNSName string `json:"dnsName"`
-	} `json:"peer"`
-	Status    string `json:"status"`
-	Error     string `json:"error,omitempty"`
-	LocalPort int    `json:"localPort"`
-	Mirrors   []struct {
-		Port  int    `json:"port"`
-		Local int    `json:"local"`
-		State string `json:"state"`
-	} `json:"mirrors"`
-}
+type Connection struct{ remote.Info }
 
 // Is reports whether name is the connected computer's name, DNS label or
 // DNS name.
@@ -152,13 +140,14 @@ func (cn *Connection) LocalURL(server, raw string) string {
 // and the connection. It fails when this daemon is not connected to that
 // computer.
 func (c *Client) On(ctx context.Context, name string) (*Client, *Connection, error) {
-	var ov struct {
-		Connection *Connection `json:"connection"`
-	}
+	var ov api.RemoteOverview
 	if err := c.Do(ctx, http.MethodGet, "/api/remote", nil, &ov); err != nil {
 		return nil, nil, err
 	}
-	cn := ov.Connection
+	var cn *Connection
+	if ov.Connection != nil {
+		cn = &Connection{*ov.Connection}
+	}
 	switch {
 	case cn == nil:
 		return nil, nil, fmt.Errorf("not connected to %s; connect first with `%s connect %s`", name, app.ID, name)
@@ -544,11 +533,7 @@ func (c *Client) explainMissingRoute(ctx context.Context, err error) error {
 
 func decodeReply(resp *http.Response, data []byte, method, path string, out any) error {
 	if resp.StatusCode >= 400 {
-		var e struct {
-			Error     string `json:"error"`
-			Code      string `json:"code"`
-			Retryable bool   `json:"retryable"`
-		}
+		var e api.Error
 		_ = json.Unmarshal(data, &e)
 		if e.Error == "" {
 			e.Error = fmt.Sprintf("%s %s: %s", method, path, resp.Status)
@@ -565,15 +550,11 @@ func decodeReply(resp *http.Response, data []byte, method, path string, out any)
 	return json.Unmarshal(data, out)
 }
 
-// Health is the daemon's identity.
+// Health is the daemon's identity. Verified is true when it proved that
+// it holds this account's token; only then does the client send it signed
+// requests.
 type Health struct {
-	App       string    `json:"app"`
-	Version   string    `json:"version"`
-	PID       int       `json:"pid"`
-	Port      int       `json:"port"`
-	StartedAt time.Time `json:"startedAt"`
-	// Verified is true when it proved that it holds this account's token;
-	// only then does the client send it signed requests.
+	api.Daemon
 	Verified bool `json:"-"`
 }
 

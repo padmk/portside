@@ -10,10 +10,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/logs"
 	"github.com/padmk/portside/internal/tui/theme"
@@ -22,17 +21,17 @@ import (
 
 var now = time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)
 
-func testEnv(views ...supervisor.View) *ui.Env {
+func testEnv(views ...api.View) *ui.Env {
 	started := now.Add(-5 * time.Minute)
 	if len(views) == 0 {
-		views = []supervisor.View{{Name: "web", Status: supervisor.Running, Enabled: true, StartedAt: &started, Port: 3000, Cmd: "npm run dev", DirDisplay: "~/shop/web"}}
+		views = []api.View{{Name: "web", Status: api.Running, Enabled: true, StartedAt: &started, Port: 3000, Cmd: "npm run dev", DirDisplay: "~/shop/web"}}
 	}
 	return &ui.Env{
 		Client:   client.New(1),
 		Styles:   theme.New(theme.TerminalFamily.Dark),
 		Glyphs:   theme.Unicode,
 		Keys:     keymap.Default(),
-		State:    &server.State{Config: server.ConfigInfo{PathDisplay: "~/portside.toml", Revision: "r1"}, Servers: views},
+		State:    &api.State{Config: api.ConfigInfo{PathDisplay: "~/portside.toml", Revision: "r1"}, Servers: views},
 		Selected: ui.ServerItem(views[0].Name),
 		Target:   ui.ServerItem(views[0].Name),
 		Now:      func() time.Time { return now },
@@ -53,8 +52,8 @@ var sgrOrLink = regexp.MustCompile(`\x1b\[[0-9;:]*m|\x1b\]8;[^\x1b\a]*(\x1b\\|\a
 func plain(s string) string { return ansi.Strip(s) }
 
 func TestDetailsNeutralizeControlsAndWrap(t *testing.T) {
-	v := supervisor.View{
-		Name: "web", Status: supervisor.Stopped, Enabled: true,
+	v := api.View{
+		Name: "web", Status: api.Stopped, Enabled: true,
 		Cmd:        "sh -c 'echo one\n  echo \x1b[2Jtwo\u202e'",
 		DirDisplay: "~/" + strings.Repeat("deep/", 12) + "web",
 	}
@@ -158,7 +157,7 @@ func TestTabStripWidths(t *testing.T) {
 		{24, "storefront", []string{"‹", "Details", "›"}, []string{"Metrics"}},
 	} {
 		started := now.Add(-5 * time.Minute)
-		env := testEnv(supervisor.View{Name: tc.name, Status: supervisor.Running, StartedAt: &started})
+		env := testEnv(api.View{Name: tc.name, Status: api.Running, StartedAt: &started})
 		p := newTestPane(t, env)
 		p.tab = tabDetails
 		top := strings.Split(p.View(env, tc.w, 10, false), "\n")[0]
@@ -207,7 +206,7 @@ func TestMetricsCharts(t *testing.T) {
 	}
 
 	started := now.Add(-time.Minute)
-	v := supervisor.View{Name: "web", Status: supervisor.Running, StartedAt: &started, CPU: 12, Mem: 64 << 20,
+	v := api.View{Name: "web", Status: api.Running, StartedAt: &started, CPU: 12, Mem: 64 << 20,
 		CPUHistory: []float64{5, 30, 12}, MemHistory: []int64{60 << 20, 64 << 20, 64 << 20}}
 	env := testEnv(v)
 	env.Glyphs = theme.ASCII
@@ -222,10 +221,10 @@ func TestMetricsCharts(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		status supervisor.Status
+		status api.Status
 		want   string
-	}{{supervisor.Running, "first sample comes within 2 sec"}, {supervisor.Stopped, "No samples yet. The daemon samples CPU and memory while the server runs."}} {
-		v := supervisor.View{Name: "web", Status: tc.status}
+	}{{api.Running, "first sample comes within 2 sec"}, {api.Stopped, "No samples yet. The daemon samples CPU and memory while the server runs."}} {
+		v := api.View{Name: "web", Status: tc.status}
 		// The note wraps in a narrow tab instead of being cut.
 		lines := Metrics(testEnv(v), v, 2*time.Second, 30, 6)
 		if got := strings.Join(strings.Fields(plain(strings.Join(lines, " "))), " "); !strings.Contains(got, tc.want) {

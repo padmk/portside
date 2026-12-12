@@ -6,10 +6,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -18,9 +18,9 @@ func listener(port, pid int, cmd string) Listener {
 }
 
 func TestRolesAndOffReasons(t *testing.T) {
-	env := &ui.Env{State: &server.State{Servers: []supervisor.View{
-		{Name: "web", Status: supervisor.Running, PID: 10},
-		{Name: "api", Status: supervisor.Stopped, Port: 3002},
+	env := &ui.Env{State: &api.State{Servers: []api.View{
+		{Name: "web", Status: api.Running, PID: 10},
+		{Name: "api", Status: api.Stopped, Port: 3002},
 	}}}
 	managed := listener(3001, 10, "node")
 	managed.Server, managed.Managed = "web", true
@@ -159,10 +159,10 @@ func TestKillWaitsForTheFirstListAndRefreshKeepsTheCursor(t *testing.T) {
 // server's own port opens through the proxy, but another of its ports
 // without a forwarded port has no address, and says so.
 func TestRemoteAuxiliaryPortHasNoProxyFallback(t *testing.T) {
-	cn := &client.Connection{LocalPort: 7878}
+	cn := &client.Connection{Info: remote.Info{LocalPort: 7878}}
 	cn.Peer.Name, cn.Peer.Label = "mbp", "mbp"
 	env := &ui.Env{Session: ui.Session{Computer: "mbp", Conn: cn},
-		State: &server.State{Servers: []supervisor.View{{Name: "web", Status: supervisor.Running, PID: 10, Port: 3000}}}}
+		State: &api.State{Servers: []api.View{{Name: "web", Status: api.Running, PID: 10, Port: 3000}}}}
 	own := listener(3000, 10, "node")
 	own.Server, own.Managed = "web", true
 	aux := listener(5432, 10, "node")
@@ -176,11 +176,7 @@ func TestRemoteAuxiliaryPortHasNoProxyFallback(t *testing.T) {
 	if got := Off(env, "open", aux); got != "no local address for :5432 on mbp" {
 		t.Errorf("open on 5432: %q", got)
 	}
-	cn.Mirrors = append(cn.Mirrors, struct {
-		Port  int    `json:"port"`
-		Local int    `json:"local"`
-		State string `json:"state"`
-	}{5432, 15432, "mirrored"})
+	cn.Mirrors = append(cn.Mirrors, remote.Mirror{Port: 5432, Local: 15432, State: "mirrored"})
 	if got := URL(env, aux); got != "http://localhost:15432" {
 		t.Errorf("a forwarded auxiliary port opens at %q", got)
 	}
@@ -189,10 +185,10 @@ func TestRemoteAuxiliaryPortHasNoProxyFallback(t *testing.T) {
 // Free port is offered only for a holder the daemon could name, with the
 // start time the kill action checks.
 func TestFreePortNeedsAKnownHolder(t *testing.T) {
-	env := &ui.Env{State: &server.State{Servers: []supervisor.View{
-		{Name: "api", Status: supervisor.Blocked, Port: 3002, External: &ports.Listener{Port: 3002}},
-		{Name: "web", Status: supervisor.Blocked, Port: 3003, External: &ports.Listener{Port: 3003, PID: 20}},
-		{Name: "blog", Status: supervisor.Blocked, Port: 3004, External: &ports.Listener{Port: 3004, PID: 21, Start: "Thu Nov 26 10:00:00 2026"}},
+	env := &ui.Env{State: &api.State{Servers: []api.View{
+		{Name: "api", Status: api.Blocked, Port: 3002, External: &ports.Listener{Port: 3002}},
+		{Name: "web", Status: api.Blocked, Port: 3003, External: &ports.Listener{Port: 3003, PID: 20}},
+		{Name: "blog", Status: api.Blocked, Port: 3004, External: &ports.Listener{Port: 3004, PID: 21, Start: "Thu Nov 26 10:00:00 2026"}},
 	}}}
 	for _, name := range []string{"api", "web"} {
 		if why := FreePortOff(env, name); !strings.Contains(why, "not known") {

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/ports"
@@ -236,7 +237,7 @@ func TestUnreadyAndRecoveryReportedOnce(t *testing.T) {
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "web running", func() bool { return viewOf(s, "web").Status == Running })
+	waitFor(t, "web running", func() bool { return viewOf(s, "web").Status == api.Running })
 	pid := viewOf(s, "web").PID
 	if err := syscall.Kill(pid, syscall.SIGUSR1); err != nil {
 		t.Fatal(err)
@@ -342,7 +343,7 @@ func TestBusyPortSettlesTheStart(t *testing.T) {
 	s.mu.Lock()
 	holder := s.recs["web"].external
 	s.mu.Unlock()
-	if Status(v.Status) != Blocked || v.Wanted || holder == nil || holder.PID != os.Getpid() || holder.Start == "" {
+	if api.Status(v.Status) != api.Blocked || v.Wanted || holder == nil || holder.PID != os.Getpid() || holder.Start == "" {
 		t.Fatalf("after the busy start: %s, wanted %v, holder %+v", v.Status, v.Wanted, holder)
 	}
 	waitFor(t, "the saved state without web", func() bool { return !slices.Contains(wantedNames(readState(t, s)), "web") })

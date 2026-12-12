@@ -6,8 +6,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/containers"
 	"github.com/padmk/portside/internal/tui/edit"
@@ -408,14 +408,14 @@ func (m *model) keepSelection() {
 // firstToShow is the server the first frame opens on, from servers in
 // list order: the first that needs attention, else the first running,
 // else the first. It is the one owner of that rule.
-func firstToShow(servers []supervisor.View) supervisor.View {
+func firstToShow(servers []api.View) api.View {
 	for _, v := range servers {
 		if needsAttention(v) {
 			return v
 		}
 	}
 	for _, v := range servers {
-		if v.Display() == supervisor.Display(supervisor.Running) {
+		if v.Display() == api.Display(api.Running) {
 			return v
 		}
 	}
@@ -424,13 +424,13 @@ func firstToShow(servers []supervisor.View) supervisor.View {
 
 // needsAttention reports whether a server broke: crashed or blocked,
 // running but not answering, or exited with an error.
-func needsAttention(v supervisor.View) bool {
+func needsAttention(v api.View) bool {
 	switch v.Display() {
-	case supervisor.Display(supervisor.Crashed), supervisor.Display(supervisor.Blocked), supervisor.DisplayUnready:
+	case api.Display(api.Crashed), api.Display(api.Blocked), api.DisplayUnready:
 		return true
-	case supervisor.Display(supervisor.Exited):
+	case api.Display(api.Exited):
 		return v.ExitCode != nil && *v.ExitCode != 0
-	case supervisor.DisplayExternal, supervisor.DisplayDone:
+	case api.DisplayExternal, api.DisplayDone:
 	}
 	return false
 }
@@ -465,9 +465,9 @@ func (m *model) animating() bool {
 	}
 	for _, v := range m.env.State.Servers {
 		switch v.Display() {
-		case supervisor.Display(supervisor.Starting), supervisor.Display(supervisor.Stopping):
+		case api.Display(api.Starting), api.Display(api.Stopping):
 			return true
-		case supervisor.DisplayExternal, supervisor.DisplayUnready, supervisor.DisplayDone:
+		case api.DisplayExternal, api.DisplayUnready, api.DisplayDone:
 		}
 	}
 	return false

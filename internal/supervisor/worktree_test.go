@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 )
 
@@ -111,7 +112,7 @@ func TestForCheckoutCreatesTemporaryCopy(t *testing.T) {
 		t.Errorf("definition not copied: %+v", sv)
 	}
 
-	var view *View
+	var view *api.View
 	order := []string{}
 	for _, v := range s.Snapshot(7878) {
 		order = append(order, v.Name)
@@ -278,7 +279,7 @@ func TestPruneKeepsReplacementServer(t *testing.T) {
 	var first, next string
 	waitFor(t, "the first dismissal", func() bool {
 		for i, name := range names {
-			if viewOf(s, name).Status == Stopping {
+			if viewOf(s, name).Status == api.Stopping {
 				first, next = name, names[1-i]
 				return true
 			}
@@ -291,11 +292,11 @@ func TestPruneKeepsReplacementServer(t *testing.T) {
 	s.Apply(&config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{cfg.Servers[0], newDef}})
 	startOnceNotBusy(t, s, next)
 	waitFor(t, "the replacement running", func() bool {
-		return !s.IsTemporary(next) && viewOf(s, next).Status == Running
+		return !s.IsTemporary(next) && viewOf(s, next).Status == api.Running
 	})
 	receiveWithin(t, done)
 	waitFor(t, first+" gone", func() bool { _, ok := s.Logs(first); return !ok })
-	if v := viewOf(s, next); v.Status != Running {
+	if v := viewOf(s, next); v.Status != api.Running {
 		t.Errorf("prune stopped replacement %s, status %s", next, v.Status)
 	}
 }

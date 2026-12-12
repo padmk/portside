@@ -9,8 +9,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 )
 
 func TestFamiliesHaveEveryToken(t *testing.T) {
@@ -54,12 +53,12 @@ func TestFamiliesHaveEveryToken(t *testing.T) {
 }
 
 func TestGlyphSetsAreComplete(t *testing.T) {
-	states := []supervisor.Display{
-		supervisor.Display(supervisor.Running), supervisor.DisplayUnready, supervisor.Display(supervisor.Crashed),
-		supervisor.Display(supervisor.Stopped), supervisor.DisplayDone, supervisor.DisplayExternal, supervisor.Display(supervisor.Starting),
+	states := []api.Display{
+		api.Display(api.Running), api.DisplayUnready, api.Display(api.Crashed),
+		api.Display(api.Stopped), api.DisplayDone, api.DisplayExternal, api.Display(api.Starting),
 	}
 	for _, g := range GlyphSets() {
-		shapes := map[string]supervisor.Display{}
+		shapes := map[string]api.Display{}
 		for _, d := range states {
 			s := g.State(d, 0)
 			if s == "" {

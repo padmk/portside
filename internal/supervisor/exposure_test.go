@@ -6,11 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/ports"
 )
 
-func exposureView(t *testing.T, s *Supervisor, name string) View {
+func exposureView(t *testing.T, s *Supervisor, name string) api.View {
 	t.Helper()
 	for _, v := range s.Snapshot(7878) {
 		if v.Name == name {
@@ -18,7 +19,7 @@ func exposureView(t *testing.T, s *Supervisor, name string) View {
 		}
 	}
 	t.Fatalf("no view for %s", name)
-	return View{}
+	return api.View{}
 }
 
 // A running server's exposure comes from the sockets actually listening on
@@ -29,7 +30,7 @@ func TestCheckExposureReadsListeners(t *testing.T) {
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "web running", func() bool { return viewOf(s, "web").Status == Running })
+	waitFor(t, "web running", func() bool { return viewOf(s, "web").Status == api.Running })
 
 	s.checkExposure(context.Background(), nil, time.Now())
 	if v := exposureView(t, s, "web"); v.Exposure != ports.Loopback || v.NetworkWarning {
@@ -78,7 +79,7 @@ func TestLANSilencesNetworkWarning(t *testing.T) {
 		if err := s.Start(name, StartOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		waitFor(t, name+" running", func() bool { return viewOf(s, name).Status == Running })
+		waitFor(t, name+" running", func() bool { return viewOf(s, name).Status == api.Running })
 	}
 	s.mu.Lock()
 	for _, name := range []string{"open", "lan", "stopped"} {

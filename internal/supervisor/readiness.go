@@ -19,6 +19,7 @@ import (
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/procgroup"
 	"github.com/padmk/portside/internal/shim"
+	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
@@ -90,24 +91,10 @@ func probeReady(port int, health string) (host, reason string) {
 	return host, reason
 }
 
-func inProcessTree(table map[int]procSample, pid, root int) bool {
-	for hops := 0; pid > 1 && hops < 64; hops++ {
-		if pid == root {
-			return true
-		}
-		p, ok := table[pid]
-		if !ok {
-			return false
-		}
-		pid = p.ppid
-	}
-	return false
-}
-
 // watchRunLocked starts the watcher of the held run id: it reads the
 // time its child started and, for a server, checks its readiness until
 // the run is gone (see watchRun).
-func (s *Supervisor) watchRunLocked(id loop.RunID, info runInfo) {
+func (s *Supervisor) watchRunLocked(id loop.RunID, info host.RunInfo) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.watches[id] = &runWatch{stop: cancel}
 	def := s.watchDefLocked(id, info)
@@ -124,7 +111,7 @@ type watchDef struct {
 
 // watchDefLocked is the definition the run started with, else its
 // record's with the run's port.
-func (s *Supervisor) watchDefLocked(id loop.RunID, info runInfo) watchDef {
+func (s *Supervisor) watchDefLocked(id loop.RunID, info host.RunInfo) watchDef {
 	def := watchDef{server: info.Server, port: info.Port}
 	sv := s.metaLocked(id)
 	switch {
@@ -140,7 +127,7 @@ func (s *Supervisor) watchDefLocked(id loop.RunID, info runInfo) watchDef {
 
 // readChild reads the run's child.json, waiting for it until ctx ends.
 func (s *Supervisor) readChild(ctx context.Context, id loop.RunID) (shim.Child, bool) {
-	path := filepath.Join(runDir(s.h.cfg.Shims, id), shim.ChildFile)
+	path := filepath.Join(s.h.Dir(id), shim.ChildFile)
 	for {
 		var child shim.Child
 		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &child) == nil {
@@ -184,7 +171,7 @@ func (s *Supervisor) watchRun(ctx context.Context, id loop.RunID, def watchDef) 
 		re, err := regexp.Compile(def.readyLog) // checked when the config loaded
 		if err == nil {
 			deadline := started.Add(readyLogTimeout)
-			err = s.h.watchReady(time.Now().Add(requestWait), id, readyLineMatch(re), func() {
+			err = s.h.WatchReady(time.Now().Add(requestWait), id, readyLineMatch(re), func() {
 				if time.Now().Before(deadline) {
 					matched.Store(true)
 					select {
@@ -299,7 +286,7 @@ func (s *Supervisor) recordReadiness(id loop.RunID, def watchDef, c probeResult,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	info := s.snap.Runs[id]
-	v, _ := s.snap.view(def.server)
+	v, _ := s.snap.View(def.server)
 	r := s.recs[def.server]
 	wasReady := info.Ready && v.Run == id && !v.Dropped
 	if r != nil && v.Run == id && !v.Dropped {

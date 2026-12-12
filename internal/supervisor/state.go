@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/supervisor/loop"
@@ -46,7 +47,7 @@ type persisted struct {
 // exitState is one record's entry.
 type exitState struct {
 	Name    string        `json:"name"`
-	Status  Status        `json:"status"`
+	Status  api.Status    `json:"status"`
 	Note    string        `json:"note,omitempty"`
 	Exit    loop.ExitFact `json:"exit"`
 	Retries int           `json:"retries,omitempty"`
@@ -101,7 +102,7 @@ func stateOf(img loop.Image) persisted {
 		Servers: map[loop.RecordID]exitState{}, Applied: slices.Clone(img.Applied),
 		Boot: img.Boot}
 	for _, e := range img.Servers {
-		st.Servers[e.ID] = exitState{Name: e.Name, Status: Status(e.Status), Note: e.Note, Retries: e.Retries, Crashes: e.Crashes,
+		st.Servers[e.ID] = exitState{Name: e.Name, Status: api.Status(e.Status), Note: e.Note, Retries: e.Retries, Crashes: e.Crashes,
 			Restart: e.RestartPending, Done: e.Done, Exit: e.LastExit, Hooks: e.Hooks, Schedule: e.Schedule,
 			Trigger: triggerName(e.Trigger), SettledAt: e.SettledAt, DoneAt: e.DoneAt}
 	}
@@ -248,22 +249,6 @@ func (s *Supervisor) load(cfg *config.Config) *loop.Image {
 	}
 	img := imageOf(st, cfg)
 	return &img
-}
-
-// recordIDLocked is the id of the record name resolves to in the last
-// snapshot, "" for none.
-func (s *Supervisor) recordIDLocked(name string) loop.RecordID {
-	v, _ := s.snapViewLocked(name)
-	return v.ID
-}
-
-// snapViewLocked is the view of the record name resolves to in the last
-// snapshot, false before the first one.
-func (s *Supervisor) snapViewLocked(name string) (loop.View, bool) {
-	if s.snap == nil {
-		return loop.View{}, false
-	}
-	return s.snap.view(name)
 }
 
 // UnreadableState reports why the previous daemon's state could not be

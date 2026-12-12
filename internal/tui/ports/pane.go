@@ -14,6 +14,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/theme"
@@ -81,9 +82,7 @@ func fetch(c *client.Client, gen int) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		var body struct {
-			Listeners []Listener `json:"listeners"`
-		}
+		var body api.Listeners
 		err := c.Do(ctx, http.MethodGet, "/api/listeners", nil, &body)
 		return listMsg{gen: gen, list: body.Listeners, err: err}
 	}

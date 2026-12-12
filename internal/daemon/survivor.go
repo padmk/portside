@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/supervisor/host"
 )
 
 // SurvivorText is one line about a run a stop-all could not end: its
 // server, run ID, reason, processes and command, as far as they are known.
-func SurvivorText(l supervisor.Survivor) string {
+func SurvivorText(l host.Survivor) string {
 	var b strings.Builder
 	name := l.Server
 	if name == "" {

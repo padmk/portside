@@ -1,14 +1,13 @@
 package remote
 
 import (
-	"encoding/json"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/remote"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -22,7 +21,7 @@ type (
 	connTickMsg struct{ seq int }
 	connMsg     struct {
 		seq int
-		ov  server.RemoteOverview
+		ov  api.RemoteOverview
 		err error
 	}
 )
@@ -42,7 +41,7 @@ func (h *Host) WatchConnection(env *ui.Env) tea.Cmd {
 
 func fetchConn(c *client.Client, seq int) tea.Cmd {
 	return func() tea.Msg {
-		ov, err := get[server.RemoteOverview](c, "/api/remote")
+		ov, err := get[api.RemoteOverview](c, "/api/remote")
 		return connMsg{seq: seq, ov: ov, err: err}
 	}
 }
@@ -86,19 +85,10 @@ func SyncConn(env *ui.Env, info *remote.Info) {
 	env.Session.Conn = cn
 }
 
-// clientConn is the client's view of a connection, decoded from the same
-// JSON the API sends (client.Client.On reads it so), nil for none.
+// clientConn is the client's view of a connection, nil for none.
 func clientConn(info *remote.Info) *client.Connection {
 	if info == nil {
 		return nil
 	}
-	b, err := json.Marshal(info)
-	if err != nil {
-		return nil
-	}
-	var cn client.Connection
-	if json.Unmarshal(b, &cn) != nil {
-		return nil
-	}
-	return &cn
+	return &client.Connection{Info: *info}
 }

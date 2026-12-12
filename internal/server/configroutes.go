@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/supervisor"
@@ -71,10 +72,7 @@ func (s *Server) createServer(w http.ResponseWriter, r *http.Request) {
 // the reload applies, the new name starts once the old one's process group
 // is gone.
 func (s *Server) updateServer(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		config.Spec
-		Revision string `json:"revision"`
-	}
+	var body api.ServerUpdate
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
@@ -128,22 +126,12 @@ func (s *Server) deleteServer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setEnabled(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Enabled bool `json:"enabled"`
-	}
+	var body api.EnabledRequest
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
 	s.edit(w, r, func() error { return config.SetEnabled(s.opt.ConfigPath, r.PathValue("name"), body.Enabled) }, nil)
-}
-
-// settingsView is the top-level settings as written, the values in effect
-// for those not set, and the revision of the file they were read from.
-type settingsView struct {
-	Values   config.Settings `json:"values"`
-	Defaults config.Settings `json:"defaults"`
-	Revision string          `json:"revision"`
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -152,16 +140,13 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, settingsView{Values: values, Defaults: config.DefaultSettings(s.opt.ConfigPath), Revision: rev})
+	writeJSON(w, http.StatusOK, api.SettingsView{Values: values, Defaults: config.DefaultSettings(s.opt.ConfigPath), Revision: rev})
 }
 
 // putSettings writes the top-level settings that changed, refused with 409
 // when the file is no longer at the revision the form was loaded from.
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		config.Settings
-		Revision string `json:"revision"`
-	}
+	var body api.SettingsUpdate
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
@@ -185,14 +170,11 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"path": s.opt.ConfigPath, "text": string(data), "revision": config.Revision(data)})
+	writeJSON(w, http.StatusOK, api.ConfigDoc{Path: s.opt.ConfigPath, Revision: config.Revision(data), Text: string(data)})
 }
 
 func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Text     string `json:"text"`
-		Revision string `json:"revision"`
-	}
+	var body api.ConfigUpdate
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return

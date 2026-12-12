@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
@@ -38,7 +39,7 @@ func slowStopSupervisor(t *testing.T) (*Supervisor, string) {
 	return s, ints
 }
 
-func waitStatus(t *testing.T, s *Supervisor, name string, want Status) {
+func waitStatus(t *testing.T, s *Supervisor, name string, want api.Status) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -66,7 +67,7 @@ func stopInBackground(t *testing.T, s *Supervisor, name string) <-chan error {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- s.Stop(name) }()
-	waitStatus(t, s, name, Stopping)
+	waitStatus(t, s, name, api.Stopping)
 	return done
 }
 
@@ -88,7 +89,7 @@ func TestStartWhileStopping(t *testing.T) {
 	if err := <-stopped; err != nil {
 		t.Fatal(err)
 	}
-	if v := s.Snapshot(19000)[0]; v.PID != 0 || v.Wanted || v.Status != Stopped {
+	if v := s.Snapshot(19000)[0]; v.PID != 0 || v.Wanted || v.Status != api.Stopped {
 		t.Fatalf("the busy requests did not leave the Stop effective: %+v", v)
 	}
 	if err := s.Start("web", StartOptions{}); err != nil {
@@ -112,7 +113,7 @@ func TestShutdownDuringStopSendsOneInterrupt(t *testing.T) {
 	waitLog(t, s, "web", upLine)
 	stopped := make(chan struct{})
 	go func() { _ = s.Stop("web"); close(stopped) }()
-	waitStatus(t, s, "web", Stopping)
+	waitStatus(t, s, "web", api.Stopping)
 	s.Shutdown(nil)
 	<-stopped
 	data, _ := os.ReadFile(ints)
@@ -263,7 +264,7 @@ func TestUnreadableStateIsKeptAndNotRestored(t *testing.T) {
 		t.Fatalf("UnreadableState = %q, want the format named", msg)
 	}
 	s.Recover()
-	if v := viewOf(s, "web"); v.Wanted || Status(v.Status) == Running {
+	if v := viewOf(s, "web"); v.Wanted || api.Status(v.Status) == api.Running {
 		t.Fatalf("restored from an unreadable state: %+v", v)
 	}
 	waitFor(t, "the fresh state file", func() bool { _, _, err := readStateFile(statePath(state)); return err == nil })

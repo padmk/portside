@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor/loop"
 	"github.com/padmk/portside/internal/supervisor/shimclient"
@@ -31,7 +32,7 @@ func TestSavedCopyNamedAsConfiguredServerKeepsItsDefinitionAside(t *testing.T) {
 	if err := writeState(statePath(state), persisted{
 		Format: stateFormat,
 		Servers: map[loop.RecordID]exitState{
-			"r3": {Name: "web", Status: Crashed, Exit: loop.ExitFact{Code: code, Known: true}, Hooks: loop.HookState{Streak: 2}},
+			"r3": {Name: "web", Status: api.Crashed, Exit: loop.ExitFact{Code: code, Known: true}, Hooks: loop.HookState{Streak: 2}},
 		},
 		Temporary:  []temporaryState{{ID: "r3", Definition: json.RawMessage(def)}},
 		NextRecord: 3,
@@ -69,8 +70,8 @@ func TestStateRoundTripKeepsCopyDefinitionAndTimesUnderTheirRecords(t *testing.T
 	if err := writeState(statePath(state), persisted{
 		Format: stateFormat, Boot: boot, NextRecord: 3, Running: []loop.RecordID{},
 		Servers: map[loop.RecordID]exitState{
-			"r1": {Name: "migrate", Status: Exited, Note: "done", Done: true, SettledAt: settled, DoneAt: done},
-			"r3": {Name: "migrate--feature", Status: Stopped},
+			"r1": {Name: "migrate", Status: api.Exited, Note: "done", Done: true, SettledAt: settled, DoneAt: done},
+			"r3": {Name: "migrate--feature", Status: api.Stopped},
 		},
 		Temporary: []temporaryState{{ID: "r3", Definition: json.RawMessage(def)}},
 	}); err != nil {

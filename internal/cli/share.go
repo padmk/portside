@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/share"
 )
 
@@ -17,7 +17,7 @@ func cmdShare(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	var ov server.RemoteOverview
+	var ov api.RemoteOverview
 	sub := ""
 	if len(args) > 0 {
 		sub = args[0]

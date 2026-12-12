@@ -14,9 +14,8 @@ import (
 	"unicode"
 
 	"github.com/coder/websocket"
+	"github.com/padmk/portside/internal/api"
 	"golang.org/x/term"
-
-	"github.com/padmk/portside/internal/server"
 )
 
 const (
@@ -109,13 +108,13 @@ func cmdAttach(e *env, args []string) error {
 		fmt.Fprintf(os.Stderr, "\r\n\x1b[2mdetached from %s\x1b[0m\n", name)
 	}()
 
-	send := func(m server.TermMsg) {
+	send := func(m api.TermMsg) {
 		data, _ := json.Marshal(m)
 		_ = ws.Write(ctx, websocket.MessageText, data)
 	}
 	resize := func() {
 		if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
-			send(server.TermMsg{T: "r", Cols: uint16(w), Rows: uint16(h)})
+			send(api.TermMsg{T: "r", Cols: uint16(w), Rows: uint16(h)})
 		}
 	}
 	resize()
@@ -139,12 +138,12 @@ func cmdAttach(e *env, args []string) error {
 			for i := range n {
 				if buf[i] == 0x1d { // Ctrl-]
 					if i > 0 {
-						send(server.TermMsg{T: "i", D: string(buf[:i])})
+						send(api.TermMsg{T: "i", D: string(buf[:i])})
 					}
 					return
 				}
 			}
-			send(server.TermMsg{T: "i", D: string(buf[:n])})
+			send(api.TermMsg{T: "i", D: string(buf[:n])})
 		}
 	}()
 	return printSession(ctx, ws, name)
@@ -169,7 +168,7 @@ func printSession(ctx context.Context, ws *websocket.Conn, name string) error {
 			}
 			continue
 		}
-		var st server.TermStatus
+		var st api.TermStatus
 		if json.Unmarshal(data, &st) != nil {
 			continue
 		}

@@ -10,10 +10,10 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/logbuf"
-	"github.com/padmk/portside/internal/server"
 )
 
 // cmdContainers lists the containers on the active engine and the server
@@ -163,7 +163,7 @@ func followStream(e *env, ws *websocket.Conn, out io.Writer, scrollback, first b
 			write(data)
 			continue
 		}
-		var status server.TermStatus
+		var status api.TermStatus
 		if json.Unmarshal(data, &status) != nil {
 			continue
 		}

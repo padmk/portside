@@ -16,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/procgroup"
+	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
@@ -32,12 +34,9 @@ func TestReadinessDiagnosticsAndReloadGrace(t *testing.T) {
 	const run = loop.RunID("r1")
 	s.mu.Lock()
 	// A snapshot of its own that the host's later ones do not replace.
-	s.snap = &hostSnapshot{
-		Applied: loop.AppliedConfig{Gen: 1, Global: s.appliedLocked()},
-		Views:   []loop.View{{Name: "web", Wanted: true, Status: loop.Running, Run: run}},
-		Runs:    map[loop.RunID]runInfo{run: {Server: "web", Phase: loop.Live, Held: true, Running: true, PGID: 1 << 24, Port: 4802}},
-		changed: make(chan struct{}),
-	}
+	s.snap = host.NewSnapshot(loop.AppliedConfig{Gen: 1, Global: s.appliedLocked()},
+		[]loop.View{{Name: "web", Wanted: true, Status: loop.Running, Run: run}},
+		map[loop.RunID]host.RunInfo{run: {Server: "web", Phase: loop.Live, Held: true, Running: true, PGID: 1 << 24, Port: 4802}}, false)
 	s.mu.Unlock()
 	def := watchDef{server: "web", port: 4802}
 	ev, _ := s.recordReadiness(run, def, probeResult{reason: "waiting for port 4802", inspected: true, listen: []int{4803}}, time.Now().Add(-11*time.Second), time.Now())
@@ -185,14 +184,14 @@ func TestRecoverCrashStateAndLogs(t *testing.T) {
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "web crashed", func() bool { return viewOf(s, "web").Status == Crashed })
+	waitFor(t, "web crashed", func() bool { return viewOf(s, "web").Status == api.Crashed })
 	s.Shutdown(nil)
 	recovered := New(s.Config(), filepath.Dir(s.state))
 	recovered.env.Store(os.Environ())
 	t.Cleanup(func() { recovered.Shutdown(nil) })
 	recovered.Recover()
 	v := recovered.Snapshot(19000)[0]
-	if v.Status != Crashed || v.ExitCode == nil || *v.ExitCode != 9 || v.ExitedAt == nil {
+	if v.Status != api.Crashed || v.ExitCode == nil || *v.ExitCode != 9 || v.ExitedAt == nil {
 		t.Fatalf("lost crash: %+v", v)
 	}
 	logs, _ := recovered.Logs("web")
@@ -210,7 +209,7 @@ func TestRenameStopsTheOldAndAddsTheNew(t *testing.T) {
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus(t, s, "web", Running)
+	waitStatus(t, s, "web", api.Running)
 	pgid := viewOf(s, "web").PID
 	logs, _ := s.Logs("web")
 	cfg := *s.Config()
@@ -218,7 +217,7 @@ func TestRenameStopsTheOldAndAddsTheNew(t *testing.T) {
 	cfg.Servers[0].Name = "renamed"
 	s.Apply(&cfg)
 	waitFor(t, "the old server's group to end", func() bool { live, err := procgroup.Live(pgid); return err == nil && !live })
-	if v := viewOf(s, "renamed"); v.Status != Stopped || v.Wanted || v.PID != 0 {
+	if v := viewOf(s, "renamed"); v.Status != api.Stopped || v.Wanted || v.PID != 0 {
 		t.Fatalf("renamed = %+v", v)
 	}
 	if next, _ := s.Logs("renamed"); next == logs {
@@ -228,7 +227,7 @@ func TestRenameStopsTheOldAndAddsTheNew(t *testing.T) {
 	if err := s.Start("renamed", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus(t, s, "renamed", Running)
+	waitStatus(t, s, "renamed", api.Running)
 }
 
 // waitGone waits until the supervisor no longer knows name.
@@ -291,7 +290,7 @@ func TestStopWinsWhileTheSpecIsBuilt(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = receiveWithin(t, started) // the start is withdrawn by the stop
-	if v := viewOf(s, "web"); v.Status != Stopped || v.Wanted || v.PID != 0 {
+	if v := viewOf(s, "web"); v.Status != api.Stopped || v.Wanted || v.PID != 0 {
 		t.Fatalf("the start undid the stop: %+v", v)
 	}
 }
@@ -335,7 +334,7 @@ func TestRecoverRestoresTheSavedServers(t *testing.T) {
 	prev := persisted{
 		Format:  stateFormat,
 		Running: []loop.RecordID{"r1", "r2"},
-		Servers: map[loop.RecordID]exitState{"r1": {Name: "web", Status: Crashed, Note: "exit status 3", Exit: loop.ExitFact{Code: 3, Known: true, At: time.Now().UnixNano()}}, "r2": {Name: "api"}},
+		Servers: map[loop.RecordID]exitState{"r1": {Name: "web", Status: api.Crashed, Note: "exit status 3", Exit: loop.ExitFact{Code: 3, Known: true, At: time.Now().UnixNano()}}, "r2": {Name: "api"}},
 	}
 	data, err := json.Marshal(prev)
 	if err != nil {

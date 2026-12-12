@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/holder"
 	"github.com/padmk/portside/internal/logbuf"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
@@ -69,7 +70,7 @@ func (s *Supervisor) specFor(run loop.RunID, l loop.Launch) func() (shim.Spec, *
 		spec, fail, owner := s.buildSpec(context.Background(), in)
 		if owner != nil {
 			s.mu.Lock()
-			if v, ok := s.snap.view(l.Name); ok && !v.Dropped && v.Run == run && s.recs[l.Name] == r {
+			if v, ok := s.snap.View(l.Name); ok && !v.Dropped && v.Run == run && s.recs[l.Name] == r {
 				r.external = owner
 			}
 			s.mu.Unlock()
@@ -96,7 +97,7 @@ func (s *Supervisor) buildSpec(ctx context.Context, in specInputs) (shim.Spec, *
 		note := fmt.Sprintf("port %d is already in use", sv.Port)
 		var held *ports.Listener
 		if found {
-			owner = HostProcs().IdentifyOne(ctx, owner)
+			owner = holder.HostProcs().IdentifyOne(ctx, owner)
 			held = &owner
 			note = fmt.Sprintf("port %d is used by %s (pid %d)", sv.Port, owner.Command, owner.PID)
 		}

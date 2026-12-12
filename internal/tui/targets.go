@@ -7,7 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/containers"
 	"github.com/padmk/portside/internal/tui/keymap"
@@ -47,8 +47,8 @@ type op struct {
 func (m *model) cursorTarget() ui.Selection { return m.env.Target }
 
 // members are a group's servers in config order; "" is the ungrouped ones.
-func (m *model) members(group string) []supervisor.View {
-	var out []supervisor.View
+func (m *model) members(group string) []api.View {
+	var out []api.View
 	if m.env.State != nil {
 		for _, v := range viewfmt.Ordered(m.env.State) {
 			if v.Group == group {
@@ -60,7 +60,7 @@ func (m *model) members(group string) []supervisor.View {
 }
 
 // groupCount is how many members of group the daemon applies a group verb
-// to (server.State.GroupActions); 0 for other verbs.
+// to (api.State.GroupActions); 0 for other verbs.
 func (m *model) groupCount(verb, group string) int {
 	if m.env.State == nil {
 		return 0
@@ -93,7 +93,7 @@ func (m *model) groupVerb(id, group string) (string, bool) {
 
 // serverVerb is the verb action id runs on server v: space stops a server
 // that can stop, else starts it; any other id is its own verb.
-func serverVerb(id string, v supervisor.View) string {
+func serverVerb(id string, v api.View) string {
 	switch {
 	case id != "toggle":
 		return id

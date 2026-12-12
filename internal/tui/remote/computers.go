@@ -11,10 +11,10 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/remote"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/share"
 	"github.com/padmk/portside/internal/tui/overlay"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -46,8 +46,8 @@ type row struct {
 // connected one.
 type computers struct {
 	seq      int
-	ov       *server.RemoteOverview
-	disc     *Discovery
+	ov       *api.RemoteOverview
+	disc     *api.Peers
 	scanning bool
 	// err is the last failure, shown under the lists (and as a notice).
 	err    string
@@ -315,10 +315,10 @@ func (c *computers) toggleShare(local *client.Client) tea.Cmd {
 		return ui.Notice(ui.LevelInfo, "still loading this computer's sharing")
 	}
 	if c.ov.Share.Enabled {
-		return c.request(local, "sharing off", http.MethodPut, "/api/remote/share", map[string]bool{"enabled": false}, new(server.RemoteOverview), "")
+		return c.request(local, "sharing off", http.MethodPut, "/api/remote/share", map[string]bool{"enabled": false}, new(api.RemoteOverview), "")
 	}
 	seq := c.seq
-	yes := call(local, seq, "sharing on", http.MethodPut, "/api/remote/share", map[string]bool{"enabled": true}, new(server.RemoteOverview), requestTimeout)
+	yes := call(local, seq, "sharing on", http.MethodPut, "/api/remote/share", map[string]bool{"enabled": true}, new(api.RemoteOverview), requestTimeout)
 	return func() tea.Msg {
 		return ui.ConfirmMsg{
 			Title: "Share this computer?",

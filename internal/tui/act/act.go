@@ -17,9 +17,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/browser"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/ui"
 )
 
@@ -62,12 +62,7 @@ func Group(c *client.Client, id int, verb, group string) tea.Cmd {
 	items := []ui.Selection{ui.GroupItem(group)}
 	label := verb + " " + ui.GroupLabel(group)
 	return func() tea.Msg {
-		var result struct {
-			Results []struct {
-				Name  string `json:"name"`
-				Error string `json:"error"`
-			} `json:"results"`
-		}
+		var result api.BulkReply
 		body := struct {
 			Action string   `json:"action"`
 			Groups []string `json:"groups"`
@@ -100,9 +95,7 @@ func SetEnabled(env *ui.Env, name string, on bool) tea.Cmd {
 		state = "enabled"
 		verb = "enable"
 	}
-	return noticeRequest(env.Client, http.MethodPost, "/api/servers/"+url.PathEscape(name)+"/enabled", struct {
-		Enabled bool `json:"enabled"`
-	}{on}, verb, name, name+" "+state)
+	return noticeRequest(env.Client, http.MethodPost, "/api/servers/"+url.PathEscape(name)+"/enabled", api.EnabledRequest{Enabled: on}, verb, name, name+" "+state)
 }
 
 // Delete removes a server from the config; the caller confirms first.
@@ -123,10 +116,7 @@ func OpenOnDesktop(env *ui.Env, name, kind string) tea.Cmd {
 	if env.Session.Remote() {
 		return remoteOnly(env, "opening apps")
 	}
-	return noticeRequest(env.Client, http.MethodPost, "/api/open", struct {
-		Target string `json:"target"`
-		Name   string `json:"name"`
-	}{kind, name}, "open", name, "opened "+name+" in "+kind)
+	return noticeRequest(env.Client, http.MethodPost, "/api/open", api.OpenRequest{Target: kind, Name: name}, "open", name, "opened "+name+" in "+kind)
 }
 
 // ShellDoneMsg reports that the shell of Shell ended.
@@ -139,7 +129,7 @@ type ShellDoneMsg struct {
 // /bin/sh) in the server's directory, in this terminal, until it exits
 // or the program ends; it works over SSH.
 // A session on another computer has no such directory here.
-func Shell(env *ui.Env, v supervisor.View) tea.Cmd {
+func Shell(env *ui.Env, v api.View) tea.Cmd {
 	if env.Session.Remote() {
 		return remoteOnly(env, "the shell")
 	}
@@ -200,7 +190,7 @@ func Open(what, u string) tea.Cmd {
 // ConfirmDelete asks before removing a server from the config, saying
 // that a running one is stopped first; a temporary copy, which is not in
 // the config, gets a hint instead.
-func ConfirmDelete(env *ui.Env, v supervisor.View) tea.Cmd {
+func ConfirmDelete(env *ui.Env, v api.View) tea.Cmd {
 	if v.Temporary {
 		return ui.Notice(ui.LevelWarn, v.Name+" is a temporary copy, not in the config; stop it to remove it.")
 	}

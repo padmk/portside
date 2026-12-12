@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
 )
 
@@ -127,7 +127,7 @@ type fakeHealth struct {
 
 func (f *fakeHealth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/health" {
-		_ = json.NewEncoder(w).Encode(client.Health{App: app.ID, Version: "0.0.1-old", PID: f.pid})
+		_ = json.NewEncoder(w).Encode(api.Daemon{App: app.ID, Version: "0.0.1-old", PID: f.pid})
 		return
 	}
 	f.mu.Lock()
@@ -199,11 +199,11 @@ func TestDaemonInfoUnverifiedWithConfigError(t *testing.T) {
 func TestRestartRefusesNewerDaemon(t *testing.T) {
 	defer func(v string) { app.Version = v }(app.Version)
 	app.Version = "0.3.1"
-	if err := refuseDowngrade(client.Health{Version: "0.4.3"}); err == nil || !strings.Contains(err.Error(), "not supported") {
+	if err := refuseDowngrade(client.Health{Daemon: api.Daemon{Version: "0.4.3"}}); err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Errorf("newer daemon: %v, want a refusal", err)
 	}
 	for _, v := range []string{"0.3.1", "0.2.0", "dev"} {
-		if err := refuseDowngrade(client.Health{Version: v}); err != nil {
+		if err := refuseDowngrade(client.Health{Daemon: api.Daemon{Version: v}}); err != nil {
 			t.Errorf("daemon %s: %v", v, err)
 		}
 	}
@@ -245,7 +245,7 @@ func (d *handoffDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/health":
 		started := time.Date(2026, 1, 1, 0, 0, instance, 0, time.UTC)
-		body, _ := json.Marshal(server.Health{App: app.ID, Version: app.Version, API: server.APIVersion, PID: os.Getpid(), StartedAt: started})
+		body, _ := json.Marshal(api.Daemon{App: app.ID, Version: app.Version, API: api.APIVersion, PID: os.Getpid(), StartedAt: started})
 		reply(body)
 	case "/api/shutdown":
 		reply([]byte(`{"ok":true}`))

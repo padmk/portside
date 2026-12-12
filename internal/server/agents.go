@@ -6,15 +6,8 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/agentsetup"
+	"github.com/padmk/portside/internal/api"
 )
-
-// agentsView is the coding-agent setup the dashboard shows: the items of the
-// agents installed for this account and the prompt that has an agent do the
-// whole setup.
-type agentsView struct {
-	Items  []agentsetup.Item `json:"items"`
-	Prompt string            `json:"prompt"`
-}
 
 func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 	items := []agentsetup.Item{}
@@ -23,7 +16,7 @@ func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
 			items = append(items, it)
 		}
 	}
-	writeJSON(w, http.StatusOK, agentsView{Items: items, Prompt: agentsetup.Prompt()})
+	writeJSON(w, http.StatusOK, api.Agents{Items: items, Prompt: agentsetup.Prompt()})
 }
 
 // applyAgents applies the chosen items, the same as `setup --apply`. A

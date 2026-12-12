@@ -2,8 +2,7 @@ package theme
 
 import (
 	"charm.land/lipgloss/v2"
-
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 )
 
 // Glyphs is one glyph set (design/tui.md "Glyphs"). Every state has its
@@ -21,7 +20,7 @@ type Glyphs struct {
 	Logo                string // the top bar's mark
 
 	// Kind is the icon before a server's name by discover.CommandKind
-	// (supervisor.View.Kind); empty in sets without tool icons.
+	// (api.View.Kind); empty in sets without tool icons.
 	Kind map[string]string
 	// Badge icons; empty strings fall back to the badge's word.
 	Task, Schedule, Watch, Worktree, Network string
@@ -88,19 +87,19 @@ var (
 
 // State returns the glyph for a display state; frame picks the spinner frame
 // for states in progress.
-func (g Glyphs) State(d supervisor.Display, frame int) string {
+func (g Glyphs) State(d api.Display, frame int) string {
 	switch d {
-	case supervisor.Display(supervisor.Running):
+	case api.Display(api.Running):
 		return g.Running
-	case supervisor.DisplayUnready:
+	case api.DisplayUnready:
 		return g.Unready
-	case supervisor.Display(supervisor.Crashed), supervisor.Display(supervisor.Blocked):
+	case api.Display(api.Crashed), api.Display(api.Blocked):
 		return g.Crashed
-	case supervisor.DisplayDone:
+	case api.DisplayDone:
 		return g.Done
-	case supervisor.DisplayExternal:
+	case api.DisplayExternal:
 		return g.External
-	case supervisor.Display(supervisor.Starting), supervisor.Display(supervisor.Stopping):
+	case api.Display(api.Starting), api.Display(api.Stopping):
 		return g.Spinner[frame%len(g.Spinner)]
 	}
 	return g.Stopped

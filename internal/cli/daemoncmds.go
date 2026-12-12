@@ -21,6 +21,7 @@ import (
 	"github.com/padmk/portside/internal/service"
 	"github.com/padmk/portside/internal/stopmark"
 	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/supervisor/host"
 )
 
 func cmdDaemon(e *env, args []string) error {
@@ -300,7 +301,7 @@ func stopAll(e *env) (*os.File, error) {
 // listRemaining lists, read-only, the run directories a stop-all that
 // could not take the state lock leaves.
 func listRemaining(e *env) {
-	left, err := supervisor.Remaining(paths.StateDir())
+	left, err := host.Remaining(paths.StateDir())
 	if err != nil {
 		fmt.Fprintf(e.errOut, "the run directories cannot be read: %v\n", err)
 		return

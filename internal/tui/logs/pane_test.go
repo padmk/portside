@@ -9,8 +9,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/theme"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -388,7 +387,7 @@ func TestSettleClosesTheFeedKeepingLines(t *testing.T) {
 // in the focused pane, where space does nothing.
 func TestEmptyLogNamesAWorkingStart(t *testing.T) {
 	env := testEnv()
-	env.State = &server.State{Servers: []supervisor.View{{Name: "my app", Status: supervisor.Stopped}}}
+	env.State = &api.State{Servers: []api.View{{Name: "my app", Status: api.Stopped}}}
 	p := New()
 	p.server = "my app"
 	for _, c := range []struct {

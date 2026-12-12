@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/cli"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/daemon"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/stopmark"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/supervisor/shimclient"
 )
 
@@ -62,7 +62,7 @@ func (in *instance) startStubborn() (*client.Client, <-chan error, []int) {
 	}
 	for _, name := range []string{"a", "b"} {
 		// Ready: it listens, which it does once its signal handlers are set.
-		pids = append(pids, await(in.t, c, name, "ready", func(v supervisor.View) bool { return running(v) }).PID)
+		pids = append(pids, await(in.t, c, name, "ready", func(v api.View) bool { return running(v) }).PID)
 	}
 	return c, errc, pids
 }

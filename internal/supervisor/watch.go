@@ -194,7 +194,7 @@ func (s *Supervisor) checkWatches(now time.Time) bool {
 	changedView := false
 	for i, j := range jobs {
 		r := j.r
-		v, ok := s.snap.view(r.name)
+		v, ok := s.snap.View(r.name)
 		if !ok || v.Dropped || s.recs[r.name] != r || s.ending || r.watch == nil || r.watch.key != j.key {
 			continue
 		}

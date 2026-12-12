@@ -8,7 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/containers"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/overlay"
@@ -393,7 +393,7 @@ func (m *model) filterState(state string) tea.Cmd {
 	if !slices.Contains(stateNames(), state) {
 		return m.fail("unknown state " + state + "; states: " + strings.Join(stateNames(), ", ") + ", all")
 	}
-	states := []supervisor.Display{supervisor.Display(state)}
+	states := []api.Display{api.Display(state)}
 	for _, g := range countOrder {
 		if string(g[0]) == state {
 			states = g
@@ -404,7 +404,7 @@ func (m *model) filterState(state string) tea.Cmd {
 
 // setStateFilter passes a state filter to the servers list, after checking
 // that a server is in one of the states.
-func (m *model) setStateFilter(states []supervisor.Display, label string) tea.Cmd {
+func (m *model) setStateFilter(states []api.Display, label string) tea.Cmd {
 	if len(states) > 0 {
 		found := false
 		if m.env.State != nil {

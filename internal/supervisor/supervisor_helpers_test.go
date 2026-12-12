@@ -12,9 +12,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/shim"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
+
+// The test binary is also the shim and its gate, as the installed
+// executable is, and a server ("listen").
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "shim-gate":
+			os.Exit(shim.GateMain(os.Args[2:]))
+		case "shim":
+			os.Exit(shim.Main(os.Args[2:]))
+		case "listen":
+			os.Exit(listenMain(os.Args[2:]))
+		}
+	}
+	os.Exit(m.Run())
+}
+
+// soon is the deadline of one wait in a test.
+func soon() time.Time { return time.Now().Add(20 * time.Second) }
 
 // stateDir is a state directory for a test daemon: short, since its shims'
 // sockets live in it and a socket path has about 104 bytes.
@@ -54,13 +75,13 @@ func (s *Supervisor) recFor(name string) *rec {
 }
 
 // viewOf is name's view, or a zero view when the daemon does not list it.
-func viewOf(s *Supervisor, name string) View {
+func viewOf(s *Supervisor, name string) api.View {
 	for _, v := range s.Snapshot(19000) {
 		if v.Name == name {
 			return v
 		}
 	}
-	return View{}
+	return api.View{}
 }
 
 // waitFor waits up to 10 s for cond.
@@ -91,7 +112,7 @@ func startOnceNotBusy(t *testing.T, s *Supervisor, name string) {
 func loopViewOf(s *Supervisor, name string) loop.View {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v, _ := s.snap.view(name)
+	v, _ := s.snap.View(name)
 	return v
 }
 

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/supervisor"
@@ -33,7 +34,7 @@ func TestOpenLogsRefusesPaths(t *testing.T) {
 	defer sup.Shutdown(nil)
 	srv := &Server{sup: sup, opt: Options{StateDir: state}}
 	open := func(name string) int {
-		body, _ := json.Marshal(openBody{Target: "logs", Name: name})
+		body, _ := json.Marshal(api.OpenRequest{Target: "logs", Name: name})
 		rec := httptest.NewRecorder()
 		srv.open(rec, httptest.NewRequest(http.MethodPost, "/api/open", bytes.NewReader(body)))
 		return rec.Code

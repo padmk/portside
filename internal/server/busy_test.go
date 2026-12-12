@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor"
 )
@@ -23,7 +24,7 @@ func busyReply(code int, body []byte) bool {
 
 // busyBulk says every result of a bulk reply is busy.
 func busyBulk(body []byte) bool {
-	var reply struct{ Results []bulkResult }
+	var reply struct{ Results []api.BulkResult }
 	if json.Unmarshal(body, &reply) != nil || len(reply.Results) == 0 {
 		return false
 	}
@@ -46,11 +47,11 @@ func TestStartOfAStoppingServerIsBusy(t *testing.T) {
 	if err := sup.Start("web", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "web", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "web", "running", func(v api.View) bool { return v.PID != 0 })
 	time.Sleep(300 * time.Millisecond) // the trap is set
 	stopped := make(chan error, 1)
 	go func() { stopped <- sup.Stop("web") }()
-	waitView(t, sup, "web", "stopping", func(v supervisor.View) bool { return v.Status == supervisor.Stopping })
+	waitView(t, sup, "web", "stopping", func(v api.View) bool { return v.Status == api.Stopping })
 
 	if code, body := call(http.MethodPost, "/api/servers/web/start", "{}"); !busyReply(code, body) {
 		t.Fatalf("a start of a stopping server: %d %s, want 409 %s", code, body, busyBody)
@@ -65,7 +66,7 @@ func TestStartOfAStoppingServerIsBusy(t *testing.T) {
 	if err := <-stopped; err != nil {
 		t.Fatal(err)
 	}
-	if v := viewNamed(t, sup, "web"); v.PID != 0 || v.Wanted || v.Status != supervisor.Stopped {
+	if v := viewNamed(t, sup, "web"); v.PID != 0 || v.Wanted || v.Status != api.Stopped {
 		t.Fatalf("web after the busy start and the stop: %+v", v)
 	}
 }

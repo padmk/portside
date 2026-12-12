@@ -21,14 +21,13 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/coder/websocket"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/live"
 	"github.com/padmk/portside/internal/tui/theme"
@@ -63,7 +62,7 @@ var snapshotLogs = strings.Join([]string{
 	"",
 }, "\r\n")
 
-func snapshotState() *server.State {
+func snapshotState() *api.State {
 	at := time.Date(2026, 11, 12, 11, 0, 0, 0, time.UTC)
 	exit1, exit0, exit137 := 1, 0, 137
 	next := at.Add(15 * time.Hour)
@@ -75,22 +74,22 @@ func snapshotState() *server.State {
 	for i := range mem {
 		mem[i] = int64(100+i) << 20
 	}
-	return &server.State{
-		Config: server.ConfigInfo{Path: "/x/portside.toml", Revision: "r1"},
+	return &api.State{
+		Config: api.ConfigInfo{Path: "/x/portside.toml", Revision: "r1"},
 		Groups: []string{"shop", "数据"},
-		Servers: []supervisor.View{
-			{Name: "web", Group: "shop", Enabled: true, Status: supervisor.Running, Port: 3101, URL: "http://web.localhost:7878", Kind: "vite",
+		Servers: []api.View{
+			{Name: "web", Group: "shop", Enabled: true, Status: api.Running, Port: 3101, URL: "http://web.localhost:7878", Kind: "vite",
 				PID: 101, StartedAt: &at, ReadyAt: &at, Listening: true, ListenPorts: []int{3101}, CPU: 12.5, Mem: 160 << 20, CPUHistory: history, MemHistory: mem},
-			{Name: "api", Group: "shop", Enabled: true, Status: supervisor.Running, Unready: true, Port: 3102, PID: 102, StartedAt: &at, CPUHistory: history[:10]},
-			{Name: "worker", Group: "shop", Enabled: true, Status: supervisor.Crashed, ExitCode: &exit1, ExitedAt: &at, Restarts: 3,
+			{Name: "api", Group: "shop", Enabled: true, Status: api.Running, Unready: true, Port: 3102, PID: 102, StartedAt: &at, CPUHistory: history[:10]},
+			{Name: "worker", Group: "shop", Enabled: true, Status: api.Crashed, ExitCode: &exit1, ExitedAt: &at, Restarts: 3,
 				Tail: []string{"starting worker", "ERROR boom"}},
-			{Name: "mailer", Group: "shop", Status: supervisor.Stopped},
-			{Name: cjkName, Group: "数据", Enabled: true, Status: supervisor.Running, Port: 4100, PID: 103, StartedAt: &at, CPUHistory: history},
-			{Name: emojiName, Group: "数据", Enabled: true, Status: supervisor.Running, PID: 104, StartedAt: &at, Stale: true},
-			{Name: longName, Enabled: true, Status: supervisor.Stopped, Port: 4321},
-			{Name: "backup", Enabled: true, Oneshot: true, Done: true, Status: supervisor.Exited, ExitCode: &exit0, ExitedAt: &at},
-			{Name: "nightly", Enabled: true, Oneshot: true, Schedule: "0 3 * * *", NextRun: &next, Status: supervisor.Stopped},
-			{Name: "café-é", Enabled: true, Status: supervisor.Starting, PID: 105},
+			{Name: "mailer", Group: "shop", Status: api.Stopped},
+			{Name: cjkName, Group: "数据", Enabled: true, Status: api.Running, Port: 4100, PID: 103, StartedAt: &at, CPUHistory: history},
+			{Name: emojiName, Group: "数据", Enabled: true, Status: api.Running, PID: 104, StartedAt: &at, Stale: true},
+			{Name: longName, Enabled: true, Status: api.Stopped, Port: 4321},
+			{Name: "backup", Enabled: true, Oneshot: true, Done: true, Status: api.Exited, ExitCode: &exit0, ExitedAt: &at},
+			{Name: "nightly", Enabled: true, Oneshot: true, Schedule: "0 3 * * *", NextRun: &next, Status: api.Stopped},
+			{Name: "café-é", Enabled: true, Status: api.Starting, PID: 105},
 		},
 		Docker: docker.State{Status: docker.Ready, Engine: "docker", Version: "27.0", Containers: []docker.Container{
 			{ID: "a1", Name: "shop-db-1", Image: "postgres:16", Project: "shop", Service: "db", State: "running", Health: "healthy",
@@ -102,11 +101,11 @@ func snapshotState() *server.State {
 	}
 }
 
-func snapshotListeners() []server.ListenerView {
-	return []server.ListenerView{
+func snapshotListeners() []api.ListenerView {
+	return []api.ListenerView{
 		{Listener: ports.Listener{Port: 3101, PID: 101, Command: "node vite", Cwd: "/x/shop/web", Addresses: []string{"127.0.0.1"}}, Server: "web", Managed: true},
 		{Listener: ports.Listener{Port: 4100, PID: 103, Command: "python3 -m http.server", Cwd: "/x/数据/同步", Addresses: []string{"*"}}, Server: cjkName, Managed: true},
-		{Listener: ports.Listener{Port: 5432, PID: 900, Command: "com.docker.backend", Addresses: []string{"127.0.0.1"}}, Via: "containers", Container: &server.ContainerRef{Name: "shop-db-1", Service: "db"}},
+		{Listener: ports.Listener{Port: 5432, PID: 900, Command: "com.docker.backend", Addresses: []string{"127.0.0.1"}}, Via: "containers", Container: &api.ContainerRef{Name: "shop-db-1", Service: "db"}},
 		{Listener: ports.Listener{Port: 8080, PID: 901, Command: strings.Repeat("java -jar something-long ", 6), Addresses: []string{"[::1]"}}},
 		{Listener: ports.Listener{Port: 22, PID: 1, Command: "sshd"}, Protected: "a system process"},
 	}
@@ -141,14 +140,14 @@ func snapshotDaemon(t *testing.T, done <-chan struct{}) int {
 		p := r.URL.Path
 		switch {
 		case p == "/api/health":
-			reply(http.StatusOK, client.Health{App: app.ID, Version: "test", PID: 1})
+			reply(http.StatusOK, api.Daemon{App: app.ID, Version: "test", PID: 1})
 		case p == "/api/listeners":
 			reply(http.StatusOK, map[string]any{"listeners": snapshotListeners()})
 		case strings.HasSuffix(p, "/spec"):
 			reply(http.StatusOK, config.Spec{Name: "web", Group: "shop", Dir: "shop/web", Cmd: "pnpm dev --port {PORT}", Port: &port,
 				Env: map[string]string{"NODE_ENV": "development", "LONG": strings.Repeat("x", 120)}})
 		case p == "/api/remote":
-			reply(http.StatusOK, server.RemoteOverview{})
+			reply(http.StatusOK, api.RemoteOverview{})
 		case p == "/api/remote/peers":
 			reply(http.StatusOK, map[string]any{"prompt": ""})
 		case strings.HasSuffix(p, "/terminal"):

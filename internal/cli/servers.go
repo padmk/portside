@@ -18,16 +18,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/browser"
 
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/viewfmt"
 )
 
-func (e *env) state() (*server.State, error) {
+func (e *env) state() (*api.State, error) {
 	c, err := e.client()
 	if err != nil {
 		return nil, err
@@ -36,8 +36,8 @@ func (e *env) state() (*server.State, error) {
 }
 
 // stateFrom reads the state from the daemon c talks to.
-func (e *env) stateFrom(c *client.Client) (*server.State, error) {
-	var st server.State
+func (e *env) stateFrom(c *client.Client) (*api.State, error) {
+	var st api.State
 	if err := c.Do(e.ctx, http.MethodGet, "/api/state", nil, &st); err != nil {
 		return nil, err
 	}
@@ -61,10 +61,10 @@ func cmdStatus(e *env, args []string) error {
 }
 
 // printStatus lists the servers of st, or prints them as JSON.
-func printStatus(e *env, st *server.State, asJSON bool) error {
+func printStatus(e *env, st *api.State, asJSON bool) error {
 	// The list shows what the daemon decides for each server, which a
 	// daemon too old for this build does not send.
-	if err := server.CheckAPI(st.Daemon); err != nil {
+	if err := api.CheckAPI(st.Daemon); err != nil {
 		if e.conn != nil {
 			return fmt.Errorf("%s: %w", e.conn.Peer.Name, err)
 		}
@@ -144,19 +144,19 @@ func printStatus(e *env, st *server.State, asJSON bool) error {
 	return nil
 }
 
-func (e *env) statusDot(s supervisor.View) string {
+func (e *env) statusDot(s api.View) string {
 	switch s.Display() {
-	case supervisor.DisplayUnready:
+	case api.DisplayUnready:
 		return e.paint(yellow, "●")
-	case supervisor.Display(supervisor.Running):
+	case api.Display(api.Running):
 		return e.paint(green, "●")
-	case supervisor.DisplayDone:
+	case api.DisplayDone:
 		return e.paint(green, "○")
-	case supervisor.Display(supervisor.Starting), supervisor.Display(supervisor.Stopping):
+	case api.Display(api.Starting), api.Display(api.Stopping):
 		return e.paint(yellow, "◐")
-	case supervisor.Display(supervisor.Crashed), supervisor.Display(supervisor.Blocked):
+	case api.Display(api.Crashed), api.Display(api.Blocked):
 		return e.paint(red, "●")
-	case supervisor.DisplayExternal:
+	case api.DisplayExternal:
 		return e.paint(blue, "○")
 	}
 	return e.paint(dim, "○")
@@ -166,16 +166,6 @@ func printJSON(e *env, v any) error {
 	enc := json.NewEncoder(e.out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
-}
-
-type bulkResp struct {
-	Results []struct {
-		Name  string `json:"name"`
-		Error string `json:"error"`
-		// Server is the target's view, for a request that waits and
-		// found it ready.
-		Server *supervisor.View `json:"server"`
-	} `json:"results"`
 }
 
 // bulkWait is how long `up --wait` and `restart --wait` wait for readiness.
@@ -197,6 +187,20 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 		return err
 	}
 	waits := allowWait && *wait
+	if waits {
+		// A daemon older than MinAPI ignores `wait` and answers before the
+		// servers are ready, so it gets nothing to start.
+		h, err := c.Ping(e.ctx)
+		if err != nil {
+			return err
+		}
+		if err := api.CheckAPI(h.Daemon); err != nil {
+			if e.conn != nil {
+				return fmt.Errorf("%s: %w", e.conn.Peer.Name, err)
+			}
+			return err
+		}
+	}
 	body := map[string]any{"action": action, "names": names, "all": *all}
 	ctx := e.ctx
 	if waits {
@@ -207,7 +211,7 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 		ctx, cancel = client.Waiting(ctx, bulkWait)
 		defer cancel()
 	}
-	var res bulkResp
+	var res api.BulkReply
 	if err := c.Do(ctx, http.MethodPost, "/api/bulk", body, &res); err != nil {
 		return err
 	}
@@ -236,7 +240,7 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 	} else if err != nil {
 		return err
 	}
-	var older *server.OlderAPIError
+	var older *api.OlderAPIError
 	if err := printStatus(e, st, false); errors.As(err, &older) {
 		fmt.Fprintf(e.errOut, "note: %v\n", err)
 	} else if err != nil {
@@ -260,7 +264,7 @@ func connectionLost(err error) bool {
 // reportReady prints the address of each target the bulk request res
 // answered ready, from the views that answer carries; failed says a target
 // failed already.
-func reportReady(e *env, res bulkResp, failed bool) error {
+func reportReady(e *env, res api.BulkReply, failed bool) error {
 	for _, r := range res.Results {
 		if r.Error != "" || r.Server == nil {
 			continue
@@ -311,10 +315,8 @@ func waitError(err error) error {
 	if !errors.As(err, &apiErr) {
 		return err
 	}
-	var body struct {
-		Server *supervisor.View `json:"server"`
-	}
-	if json.Unmarshal(apiErr.Body, &body) == nil && body.Server != nil && body.Server.Status == supervisor.Blocked && body.Server.External != nil {
+	var body api.StartRefusal
+	if json.Unmarshal(apiErr.Body, &body) == nil && body.Server != nil && body.Server.Status == api.Blocked && body.Server.External != nil {
 		return fmt.Errorf("%w%s", err, portHint)
 	}
 	return err
@@ -356,7 +358,7 @@ func cmdEnsure(e *env, args []string) error {
 	}
 	ctx, cancel := client.Waiting(e.ctx, wait)
 	defer cancel()
-	var v supervisor.View
+	var v api.View
 	err = c.Do(ctx, http.MethodPost, "/api/servers/"+url.PathEscape(names[0])+"/ensure", body, &v)
 	if err != nil {
 		var apiErr *client.APIError
@@ -415,7 +417,7 @@ func cmdLogs(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	var st server.State
+	var st api.State
 	if err := c.Do(e.ctx, http.MethodGet, "/api/state", nil, &st); err != nil {
 		return err
 	}
@@ -428,7 +430,7 @@ func cmdLogs(e *env, args []string) error {
 		defer func() { _ = fw.Flush() }()
 		out = fw
 	}
-	if !slices.ContainsFunc(st.Servers, func(v supervisor.View) bool { return v.Name == name }) {
+	if !slices.ContainsFunc(st.Servers, func(v api.View) bool { return v.Name == name }) {
 		// Any other name is a container's, which the daemon looks up even
 		// before its container monitor has listed them.
 		path := "/api/containers/" + url.PathEscape(name)
@@ -507,11 +509,8 @@ func cmdOpen(e *env, args []string) error {
 	// link. The link shows in the opener's arguments, so it is on
 	// 127.0.0.1 and does not name the dashboard host; the daemon forwards
 	// and redeems it only on a connection from this account, and only once.
-	var link struct {
-		URL       string `json:"url"`
-		Dashboard string `json:"dashboard"`
-	}
-	if err := c.Do(e.ctx, http.MethodPost, "/api/auth/code", map[string]any{"next": next}, &link); err != nil {
+	var link api.AuthLink
+	if err := c.Do(e.ctx, http.MethodPost, "/api/auth/code", api.AuthCodeRequest{Next: next}, &link); err != nil {
 		return err
 	}
 	u, err := url.Parse(link.URL)
@@ -546,9 +545,7 @@ func cmdPorts(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	var res struct {
-		Listeners []server.ListenerView `json:"listeners"`
-	}
+	var res api.Listeners
 	if err := c.Do(e.ctx, http.MethodGet, "/api/listeners", nil, &res); err != nil {
 		return err
 	}

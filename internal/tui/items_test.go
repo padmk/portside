@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/docker"
 	procports "github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/overlay"
 	"github.com/padmk/portside/internal/tui/ports"
@@ -382,7 +382,7 @@ func TestFreePortAsksAndNamesTheHolder(t *testing.T) {
 	blocked.Servers = slices.Clone(blocked.Servers)
 	for i := range blocked.Servers {
 		if blocked.Servers[i].Name == "blog" {
-			blocked.Servers[i].Status = supervisor.Blocked
+			blocked.Servers[i].Status = api.Blocked
 		}
 	}
 	m.Update(ui.StateMsg{State: &blocked})

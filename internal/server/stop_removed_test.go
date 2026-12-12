@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor"
 )
@@ -28,7 +29,7 @@ func TestStopByNameReachesARemovedServerRun(t *testing.T) {
 	if err := sup.Start("a", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "a", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "a", "running", func(v api.View) bool { return v.PID != 0 })
 	sup.Apply(&config.Config{Shell: "sh", Port: 7999})
 	if code, body := call(http.MethodPost, "/api/servers/a/stop", "{}"); code != http.StatusOK {
 		t.Fatalf("stop of a removed server by name: %d %s", code, body)
@@ -43,7 +44,7 @@ func TestBulkStopByNameReachesARemovedServerRun(t *testing.T) {
 	if err := sup.Start("a", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "a", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "a", "running", func(v api.View) bool { return v.PID != 0 })
 	sup.Apply(&config.Config{Shell: "sh", Port: 7999})
 	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"stop","names":["a"]}`); code != http.StatusOK {
 		t.Fatalf("bulk stop of a removed server by name: %d %s", code, body)
@@ -59,7 +60,7 @@ func TestBulkStopByExactServerReachesARemovedServerRun(t *testing.T) {
 	if err := sup.Start("a", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "a", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "a", "running", func(v api.View) bool { return v.PID != 0 })
 	sup.Apply(&config.Config{Shell: "sh", Port: 7999})
 	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"stop","servers":["a"]}`); code != http.StatusOK {
 		t.Fatalf("bulk stop of exact server names of a removed server: %d %s", code, body)
@@ -77,7 +78,7 @@ func TestBulkStopOfANameSharedWithAGroupKeepsItsMembers(t *testing.T) {
 	if err := sup.Start("g", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "g", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "g", "running", func(v api.View) bool { return v.PID != 0 })
 	sup.Apply(&config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{member}})
 	code, body := call(http.MethodPost, "/api/bulk", `{"action":"stop","names":["g"]}`)
 	if code != http.StatusOK || !strings.Contains(string(body), `"name":"m1"`) {

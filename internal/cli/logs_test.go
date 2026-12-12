@@ -3,8 +3,7 @@ package cli
 import (
 	"testing"
 
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
+	"github.com/padmk/portside/internal/api"
 )
 
 // Log lines are program output: `logs` prints characters that reorder or
@@ -14,7 +13,7 @@ func TestLogsReplaceTextHidingCharacters(t *testing.T) {
 	cfg, state, port := isolateDaemon(t)
 	logs := []byte("invoice\u202egpj.exe ok\n\u2066hidden\u2069 👩‍💻\n")
 	serveDaemon(t, state, port, map[string]func([]byte) any{
-		"/api/state":            func([]byte) any { return server.State{Servers: []supervisor.View{{Name: "web"}}} },
+		"/api/state":            func([]byte) any { return api.State{Servers: []api.View{{Name: "web"}}} },
 		"/api/servers/web/logs": func([]byte) any { return logs },
 	})
 
@@ -42,7 +41,7 @@ func TestLogsReplaceTextHidingCharacters(t *testing.T) {
 func TestLogsOfContainerNotListedYet(t *testing.T) {
 	cfg, state, port := isolateDaemon(t)
 	serveDaemon(t, state, port, map[string]func([]byte) any{
-		"/api/state":              func([]byte) any { return server.State{Servers: []supervisor.View{{Name: "web"}}} },
+		"/api/state":              func([]byte) any { return api.State{Servers: []api.View{{Name: "web"}}} },
 		"/api/containers/db/logs": func([]byte) any { return []byte("ready to accept connections\n") },
 	})
 	e, out, _ := testEnv(cfg)

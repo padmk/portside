@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/padmk/portside/internal/server"
+	"github.com/padmk/portside/internal/api"
 )
 
 // exposedListeners names the running servers and published container ports
 // that the daemon marks as maybe reachable from the network, such as
 // "web (:3000)" and "container db (:5432)".
-func exposedListeners(st server.State) []string {
+func exposedListeners(st api.State) []string {
 	var out []string
 	for _, s := range st.Servers {
 		if s.NetworkWarning {
@@ -36,7 +36,7 @@ func exposedListeners(st server.State) []string {
 // the ports of an engine on another computer, or of a forwarder that lsof
 // does not show (rootful Docker's docker-proxy on Linux). Containers whose
 // owning server sets lan = true are left out.
-func uncheckedPorts(st server.State) []string {
+func uncheckedPorts(st api.State) []string {
 	lan := map[string]bool{}
 	for _, s := range st.Servers {
 		lan[s.Name] = s.LAN
@@ -61,7 +61,7 @@ func uncheckedPorts(st server.State) []string {
 
 // doctorExposure warns about listeners that may be reachable from the
 // network and notes published ports it could not check.
-func doctorExposure(st server.State, warn, note func(string, ...any)) {
+func doctorExposure(st api.State, warn, note func(string, ...any)) {
 	if exposed := exposedListeners(st); len(exposed) > 0 {
 		warn("may be reachable from the network, so unless a firewall blocks them, other devices on it can connect: %s; bind them to 127.0.0.1 (in Compose, \"127.0.0.1:<host port>:<container port>\"), or set lan = true in the server's config if that is intended", strings.Join(exposed, ", "))
 	}

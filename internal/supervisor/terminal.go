@@ -5,18 +5,17 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/logbuf"
+	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 	"github.com/padmk/portside/internal/supervisor/shimclient"
 )
 
 // Why a terminal stream ended.
+// The host owns the reasons a bound run's output ends (host.EndRunEnded,
+// host.EndDetached).
 const (
-	EndRunEnded = "the run ended"
 	EndRunNew   = "a new run started"
 	EndReplaced = "the server was replaced or removed"
-	// EndDetached: the daemon stopped following a run that goes on (an
-	// update or a daemon stop); the next daemon shows the rest of it.
-	EndDetached = "the daemon stopped following the run"
 )
 
 // errSessionEnded refuses input to a stream whose run is no longer the
@@ -38,7 +37,7 @@ type Terminal struct {
 	run    loop.RunID
 	lb     *logbuf.LogBuffer
 	// out is the bound run's output, nil for a stream with no run.
-	out   *runOutput
+	out   *host.RunOutput
 	ended <-chan struct{}
 	// why is set before ended is closed, for a stream with no run.
 	why  string
@@ -50,7 +49,7 @@ type Terminal struct {
 func (s *Supervisor) Terminal(name string) (*Terminal, bool) {
 	s.mu.Lock()
 	r := s.recs[name]
-	v, _ := s.snap.view(name)
+	v, _ := s.snap.View(name)
 	_, _, run, _ := s.liveRunLocked(name)
 	s.mu.Unlock()
 	if r == nil {
@@ -58,9 +57,9 @@ func (s *Supervisor) Terminal(name string) (*Terminal, bool) {
 	}
 	t := &Terminal{s: s, name: name, rec: r, record: v.ID, stop: make(chan struct{})}
 	if run != "" {
-		out, err := call(s.h, time.Now().Add(shimclient.IODeadline), func(h *host) *runOutput { return h.output(v.ID, run) })
+		out, err := host.Call(s.h, time.Now().Add(shimclient.IODeadline), func(h *host.Host) *host.RunOutput { return h.Output(v.ID, run) })
 		if err == nil && out != nil {
-			t.run, t.lb, t.out, t.ended = run, out.lb, out, out.done
+			t.run, t.lb, t.out, t.ended = run, out.Log(), out, out.Done()
 			return t, true
 		}
 	}
@@ -78,7 +77,7 @@ func (t *Terminal) watch(seen loop.RunID, ended chan struct{}) {
 	for {
 		t.s.mu.Lock()
 		cur := t.s.recs[t.name]
-		v, _ := t.s.snap.view(t.name)
+		v, _ := t.s.snap.View(t.name)
 		t.s.mu.Unlock()
 		switch {
 		case cur != t.rec || v.ID != t.record:
@@ -122,7 +121,7 @@ func (t *Terminal) Ended() <-chan struct{} { return t.ended }
 // Why says why the stream ended, once Ended is closed.
 func (t *Terminal) Why() string {
 	if t.out != nil {
-		return t.out.why
+		return t.out.Why()
 	}
 	return t.why
 }
@@ -133,7 +132,7 @@ func (t *Terminal) conn() (*shimclient.Conn, error) {
 	if t.run == "" {
 		return nil, errSessionEnded
 	}
-	conn, err := call(t.s.h, time.Now().Add(shimclient.IODeadline), func(h *host) *shimclient.Conn { return h.terminal(t.record, t.run) })
+	conn, err := host.Call(t.s.h, time.Now().Add(shimclient.IODeadline), func(h *host.Host) *shimclient.Conn { return h.Terminal(t.record, t.run) })
 	if err != nil {
 		return nil, err
 	}

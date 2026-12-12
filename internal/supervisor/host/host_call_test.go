@@ -1,4 +1,4 @@
-package supervisor
+package host
 
 import (
 	"errors"
@@ -10,21 +10,21 @@ import (
 
 // A request the host reaches after its caller's deadline is not run.
 func TestCallSkipsARequestPastItsDeadline(t *testing.T) {
-	h := newHost(hostConfig{}, loop.Config{Epoch: "e"}, nil, nil)
-	defer func() { _ = h.close(soon()) }()
-	if !h.post(func() { time.Sleep(300 * time.Millisecond) }) {
+	h := New(Config{}, loop.Config{Epoch: "e"}, nil, nil)
+	defer func() { _ = h.Close(soon()) }()
+	if !h.Post(func() { time.Sleep(300 * time.Millisecond) }) {
 		t.Fatal("the host ended before the first request")
 	}
 	ran := false
-	_, err := call(h, time.Now().Add(50*time.Millisecond), func(*host) bool {
+	_, err := Call(h, time.Now().Add(50*time.Millisecond), func(*Host) bool {
 		ran = true
 		return true
 	})
-	if !errors.Is(err, errNoAnswer) {
+	if !errors.Is(err, ErrNoAnswer) {
 		t.Fatalf("the caller got %v, want no answer", err)
 	}
 	// Requests run in order: once this one answers, the skipped one is done.
-	if _, err := call(h, soon(), func(*host) bool { return true }); err != nil {
+	if _, err := Call(h, soon(), func(*Host) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	if ran {
@@ -35,18 +35,18 @@ func TestCallSkipsARequestPastItsDeadline(t *testing.T) {
 // A request the host reaches before its deadline runs, and one that
 // finishes after the deadline still finishes: the caller only stops waiting.
 func TestCallRunsARequestReachedBeforeItsDeadline(t *testing.T) {
-	h := newHost(hostConfig{}, loop.Config{Epoch: "e"}, nil, nil)
-	defer func() { _ = h.close(soon()) }()
+	h := New(Config{}, loop.Config{Epoch: "e"}, nil, nil)
+	defer func() { _ = h.Close(soon()) }()
 	finished := false
-	_, err := call(h, time.Now().Add(100*time.Millisecond), func(*host) bool {
+	_, err := Call(h, time.Now().Add(100*time.Millisecond), func(*Host) bool {
 		time.Sleep(200 * time.Millisecond)
 		finished = true
 		return true
 	})
-	if !errors.Is(err, errNoAnswer) {
+	if !errors.Is(err, ErrNoAnswer) {
 		t.Fatalf("the caller got %v, want no answer", err)
 	}
-	if _, err := call(h, soon(), func(*host) bool { return true }); err != nil {
+	if _, err := Call(h, soon(), func(*Host) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	if !finished {

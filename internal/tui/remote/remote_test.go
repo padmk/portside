@@ -11,9 +11,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/padmk/portside/internal/agentsetup"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/tui/theme"
 	"github.com/padmk/portside/internal/tui/ui"
 )
@@ -38,8 +38,8 @@ const (
 func fixedComputers(t *testing.T) *computers {
 	t.Helper()
 	c := &computers{seq: 1}
-	var ov server.RemoteOverview
-	var d Discovery
+	var ov api.RemoteOverview
+	var d api.Peers
 	if err := json.Unmarshal([]byte(overviewJSON), &ov); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func fixedComputers(t *testing.T) *computers {
 	env := testEnv(ui.Session{})
 	c.update(nil, env, overviewMsg{seq: 1, ov: ov})
 	c.update(nil, env, peersMsg{seq: 1, disc: d})
-	c.update(nil, env, peersMsg{seq: 0, disc: Discovery{}}) // a reply to an earlier scan
+	c.update(nil, env, peersMsg{seq: 0, disc: api.Peers{}}) // a reply to an earlier scan
 	return c
 }
 
@@ -197,7 +197,7 @@ func TestSessionFollowsForwardingChanges(t *testing.T) {
 // TestConnectionLoopRefreshesTheSession: the loop's reply replaces the
 // session's connection, and a reply of an earlier loop is dropped.
 func TestConnectionLoopRefreshesTheSession(t *testing.T) {
-	var ov server.RemoteOverview
+	var ov api.RemoteOverview
 	if err := json.Unmarshal([]byte(overviewJSON), &ov); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestExecResultCarriesItsSession(t *testing.T) {
 // servers restart, and confirming runs a command.
 func TestRestartDaemonDisclosesTheServerRestart(t *testing.T) {
 	env := testEnv(ui.Session{})
-	env.State, env.Connected = &server.State{}, true
+	env.State, env.Connected = &api.State{}, true
 	env.State.Daemon.Version = app.Version
 	h := &Host{}
 	cm, ok := h.RestartDaemon(env)().(ui.ConfirmMsg)

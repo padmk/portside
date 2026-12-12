@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 	"github.com/padmk/portside/internal/supervisor/runview"
 )
@@ -57,7 +59,7 @@ func TestDependentWaitsForTheTask(t *testing.T) {
 		t.Fatal("api started before the task was done")
 	}
 	v := viewOf(s, "migrate")
-	if !v.Oneshot || !v.Done || v.Status != Exited || v.Note != "done" || v.Wanted {
+	if !v.Oneshot || !v.Done || v.Status != api.Exited || v.Note != "done" || v.Wanted {
 		t.Errorf("migrate = %+v", v)
 	}
 	if h := v.Health(false); h.Expected || !h.Ready {
@@ -78,7 +80,7 @@ func TestTaskFailureBlocksTheDependent(t *testing.T) {
 	if _, ok := errors.AsType[*NotReadyError](err); !ok || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("Start(api) = %v, want %q", err, want)
 	}
-	if v := viewOf(s, "api"); v.Status != Crashed || v.PID != 0 {
+	if v := viewOf(s, "api"); v.Status != api.Crashed || v.PID != 0 {
 		t.Errorf("api = %+v", v)
 	}
 	if _, err := os.Stat(filepath.Join(files, "seen")); err == nil {
@@ -110,7 +112,7 @@ func TestFailedTaskFailsEachDependent(t *testing.T) {
 		if _, ok := errors.AsType[*NotReadyError](err); !ok || !strings.HasPrefix(err.Error(), name+": "+reason) {
 			t.Fatalf("start of %s = %v, want %q", name, err, reason)
 		}
-		if v := viewOf(s, name); v.Status != Crashed || v.PID != 0 {
+		if v := viewOf(s, name); v.Status != api.Crashed || v.PID != 0 {
 			t.Errorf("%s = %+v, want crashed", name, v)
 		}
 	}
@@ -209,7 +211,7 @@ func TestStoppedTaskFailsItsWaiters(t *testing.T) {
 	s, _ := taskSupervisor(t, `sleep 60`)
 	waited := make(chan error, 1)
 	go func() { waited <- s.Start("api", untilReady(10*time.Second)) }()
-	waitFor(t, "migrate starting", func() bool { return viewOf(s, "migrate").Status == Starting })
+	waitFor(t, "migrate starting", func() bool { return viewOf(s, "migrate").Status == api.Starting })
 	time.Sleep(300 * time.Millisecond)
 	if err := s.Stop("migrate"); err != nil {
 		t.Fatal(err)
@@ -235,7 +237,7 @@ func TestReloadKeepsOrdinaryExitInHooks(t *testing.T) {
 	rec := s.recs["web"]
 	run := loop.Run{Def: loopDef(cfg, cfg.Servers[0]), Record: rec.record, Exit: runview.Evidence{Known: true}}
 	s.mu.Unlock()
-	s.fireEffects(fired{E: runview.FireEffects{Server: "web"}, Run: run, View: loopViewOf(s, "web")})
+	s.fireEffects(host.Fired{E: runview.FireEffects{Server: "web"}, Run: run, View: loopViewOf(s, "web")})
 	drainOutbox(t, s)
 
 	logs, _ := s.Logs("web")

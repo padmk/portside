@@ -1,4 +1,4 @@
-package supervisor
+package host
 
 import (
 	"log"
@@ -21,10 +21,10 @@ import (
 // checked by the step that emitted the effect, and the loop applies or
 // drops each result.
 
-func runDir(shims string, run loop.RunID) string { return filepath.Join(shims, run) }
+func RunDir(shims string, run loop.RunID) string { return filepath.Join(shims, run) }
 
 // carry carries out one effect. Host goroutine.
-func (h *host) carry(e loop.Effect) {
+func (h *Host) carry(e loop.Effect) {
 	switch x := e.(type) {
 	case loop.Arm:
 		h.arm(x.ID, x.After)
@@ -98,18 +98,18 @@ func (h *host) carry(e loop.Effect) {
 }
 
 // async runs f on a goroutine and posts the event it returns.
-func (h *host) async(f func() loop.Event) {
+func (h *Host) async(f func() loop.Event) {
 	go func() {
 		ev := f()
-		h.post(func() { h.step(ev) })
+		h.Post(func() { h.Step(ev) })
 	}()
 }
 
 // runEffect carries out one of the run view's effects of a run.
-func (h *host) runEffect(id loop.EffectID, e runview.Effect) {
+func (h *Host) runEffect(id loop.EffectID, e runview.Effect) {
 	result := func(ev runview.Event) loop.Event { return loop.RunResult{ID: id, Ev: ev} }
 	run := runview.RunOf(e)
-	dir := runDir(h.cfg.Shims, run)
+	dir := RunDir(h.cfg.Shims, run)
 	switch x := e.(type) {
 	case runview.Publish:
 		st := h.staged[run]
@@ -149,7 +149,7 @@ func (h *host) runEffect(id loop.EffectID, e runview.Effect) {
 		// scan stops.
 		var (
 			display, ready *shimclient.Follower
-			out            *runOutput
+			out            *RunOutput
 		)
 		if r := h.runs[run]; r != nil {
 			display, ready, out = r.display, r.ready, r.out
@@ -167,7 +167,7 @@ func (h *host) runEffect(id loop.EffectID, e runview.Effect) {
 			return result(runview.SettledCreated{Lane: x.Lane, OK: err == nil})
 		})
 	case runview.FireEffects:
-		f := fired{E: x}
+		f := Fired{E: x}
 		f.Run, _ = h.st.Run(run)
 		f.View, _ = viewNamed(h.st.Views(), x.Server)
 		h.async(func() loop.Event {
@@ -192,9 +192,9 @@ func (h *host) runEffect(id loop.EffectID, e runview.Effect) {
 // output begins. The run's output exists from here, so a terminal stream
 // can bind to the run while it is staged; the staged directory and the
 // display come back with the result.
-func (h *host) stage(x loop.Stage) {
+func (h *Host) stage(x loop.Stage) {
 	out := newRunOutput()
-	h.runs[x.Run] = &hostRun{out: out}
+	h.runs[x.Run] = &runState{out: out}
 	var build func() (shim.Spec, *loop.StageFailure)
 	if h.cfg.Spec != nil {
 		// Bind the record before the spec probe can report a port holder.
@@ -247,7 +247,7 @@ func (h *host) stage(x loop.Stage) {
 			}
 		}
 		res := loop.RunResult{ID: x.ID, Ev: runview.Staged{Lane: runview.Lane{Run: x.Run}, OK: fail == nil}, Fail: fail}
-		posted := h.post(func() { h.answer(x.ID, res, keep, drop) })
+		posted := h.Post(func() { h.answer(x.ID, res, keep, drop) })
 		if !posted {
 			drop()
 		}
@@ -256,25 +256,25 @@ func (h *host) stage(x loop.Stage) {
 
 // launch is d3. The fork's result comes first; the shim's end, waited for
 // so it does not stay a zombie, after it as a frame.
-func (h *host) launch(id loop.EffectID, x runview.Launch, st *shimclient.Staged) {
+func (h *Host) launch(id loop.EffectID, x runview.Launch, st *shimclient.Staged) {
 	go func() {
 		var proc *os.Process
 		if st != nil {
 			proc, _ = h.cfg.Launcher.Start(h.cfg.Exe, st) // a failed fork is written to shim.log
 		}
-		h.post(func() { h.step(loop.RunResult{ID: id, Ev: runview.ShimForked{Lane: x.Lane, OK: proc != nil}}) })
+		h.Post(func() { h.Step(loop.RunResult{ID: id, Ev: runview.ShimForked{Lane: x.Lane, OK: proc != nil}}) })
 		if proc == nil {
 			return
 		}
 		_, _ = proc.Wait() // a hint only: classify reads the facts
-		h.post(func() { h.step(loop.Frame{Ev: runview.ChildExited(x)}) })
+		h.Post(func() { h.Step(loop.Frame{Ev: runview.ChildExited(x)}) })
 	}()
 }
 
 // dial connects with hello. The connection is registered with Dialed, and
 // then this goroutine reads it: every frame and its end are posted in
 // order after Dialed.
-func (h *host) dial(id loop.EffectID, t runview.Try, dir string) {
+func (h *Host) dial(id loop.EffectID, t runview.Try, dir string) {
 	conn, err := shimclient.Dial(h.ctx, dir)
 	if err == nil {
 		if err = conn.Hello(); err != nil {
@@ -282,13 +282,13 @@ func (h *host) dial(id loop.EffectID, t runview.Try, dir string) {
 		}
 	}
 	if err != nil {
-		h.post(func() { h.step(loop.RunResult{ID: id, Ev: runview.Dialed{Try: t}}) })
+		h.Post(func() { h.Step(loop.RunResult{ID: id, Ev: runview.Dialed{Try: t}}) })
 		return
 	}
 	n := h.connSeq.Add(1)
-	keep := func() { h.conns[n] = hostConn{run: t.Run, conn: conn} }
+	keep := func() { h.conns[n] = liveConn{run: t.Run, conn: conn} }
 	drop := func() { _ = conn.Close() }
-	if !h.post(func() {
+	if !h.Post(func() {
 		h.answer(id, loop.RunResult{ID: id, Ev: runview.Dialed{Try: t, Conn: n}}, keep, drop)
 	}) {
 		_ = conn.Close() // the host ended
@@ -309,7 +309,7 @@ func (h *host) dial(id loop.EffectID, t runview.Try, dir string) {
 		if err != nil {
 			ev = runview.EOF{On: on}
 		}
-		posted := h.post(func() {
+		posted := h.Post(func() {
 			if _, ok := ev.(runview.StatusFrame); ok {
 				// A status carries a new output cursor.
 				if r := h.runs[t.Run]; r != nil {
@@ -323,7 +323,7 @@ func (h *host) dial(id loop.EffectID, t runview.Try, dir string) {
 					delete(h.conns, n)
 				}
 			}
-			h.step(loop.Frame{Ev: ev})
+			h.Step(loop.Frame{Ev: ev})
 		})
 		if err != nil || !posted {
 			_ = conn.Close()

@@ -1,8 +1,10 @@
 /** A server name as the config allows it, which also makes it a valid host label. */
 export const NAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
 
+// Mirrors api.Status (internal/api).
 type Status = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed' | 'exited' | 'blocked'
 
+// Mirrors api.Display (internal/api).
 /**
  * The status a server is displayed with: its status, or `external` for a stopped server whose port
  * another process holds, `unready` for a running one that stopped answering on its port or health
@@ -23,6 +25,7 @@ export interface Listener {
   start?: string
 }
 
+// Mirrors api.KillRequest (internal/api).
 /** A kill action's request (POST /listeners/kill): the listener the client saw. */
 export interface KillRequest {
   port: number
@@ -35,6 +38,7 @@ export interface KillRequest {
 /** Where a listener can be reached from: this computer, Tailscale addresses only, or the network. */
 type Exposure = 'loopback' | 'tailnet' | 'network'
 
+// Mirrors api.View (internal/api).
 export interface ServerView {
   name: string
   group?: string
@@ -105,7 +109,7 @@ export interface ServerView {
   lan?: boolean
   /** The tool its command starts, such as vite or django, while networkWarning is set; picks the fix. */
   kind?: string
-  // The daemon's rules for the server (View in internal/supervisor/view.go); every daemon the
+  // The daemon's rules for the server (View in internal/api/view.go); every daemon the
   // dashboard reads sends them (MIN_API in state/live.ts).
   /** The status to show. */
   display: DisplayStatus
@@ -123,6 +127,7 @@ export interface ServerView {
   heldWhileRetrying: boolean
 }
 
+// Mirrors api.GroupActions (internal/api).
 /** How many members of a group each group action applies to, as the daemon picks them. */
 export interface GroupActions {
   start: number
@@ -130,6 +135,7 @@ export interface GroupActions {
   restart: number
 }
 
+// Mirrors api.Daemon (internal/api).
 interface Health {
   app: string
   name: string
@@ -145,6 +151,7 @@ interface Health {
   idleSampleIntervalMs?: number
 }
 
+// Mirrors api.ConfigInfo (internal/api).
 export interface ConfigInfo {
   path: string
   pathDisplay: string
@@ -157,6 +164,7 @@ export interface ConfigInfo {
   notify: boolean
 }
 
+// Mirrors api.State (internal/api).
 export interface State {
   warnings?: string[]
   daemon: Health
@@ -243,6 +251,7 @@ export interface DockerState {
   containers: ContainerView[]
 }
 
+// Mirrors api.ContainerDetails (internal/api).
 export interface ContainerDetails {
   name: string
   id: string
@@ -313,6 +322,7 @@ export interface Settings {
   umask: string
 }
 
+// Mirrors api.SettingsView (internal/api).
 export interface SettingsView {
   values: Settings
   /** What applies to a key that is not set ('' where that is none, or the daemon's own). */
@@ -321,6 +331,7 @@ export interface SettingsView {
   revision: string
 }
 
+// Mirrors api.ListenerView (internal/api).
 export interface ListenerView extends Listener {
   cwdDisplay?: string
   server?: string
@@ -330,6 +341,7 @@ export interface ListenerView extends Listener {
   container?: { name: string; service?: string; server?: string }
 }
 
+// Mirrors api.DiscoverResult (internal/api).
 export interface Suggestion {
   name: string
   dir: string
@@ -343,6 +355,7 @@ export interface Suggestion {
   dirConfig: string
 }
 
+// Mirrors api.Suggestions (internal/api).
 export interface DiscoverResponse {
   root: string
   suggestions: Suggestion[]
@@ -375,6 +388,7 @@ export interface AgentItem {
   detail?: string
 }
 
+// Mirrors api.Agents (internal/api).
 export interface AgentsView {
   items: AgentItem[]
   /** A request to paste into a coding agent so it does the whole setup. */
@@ -397,6 +411,7 @@ export type BulkAction = 'start' | 'stop' | 'restart'
  */
 export type BulkTarget = { all: true } | { servers: string[] } | { groups: string[] }
 
+// Mirrors api.BulkResult (internal/api).
 export interface BulkResult {
   name: string
   error?: string
@@ -419,6 +434,7 @@ export interface Peer {
   connected: boolean
 }
 
+// Mirrors api.Peers (internal/api).
 export interface PeersResponse {
   tailnet: { available: boolean; error?: string; problem?: TailnetProblem; self?: string }
   peers: Peer[]
@@ -482,6 +498,7 @@ export interface RemoteConnection {
   since: string
 }
 
+// Mirrors api.RemoteOverview (internal/api).
 export interface RemoteOverview {
   share: RemoteShare
   connection: RemoteConnection | null

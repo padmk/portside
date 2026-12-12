@@ -8,7 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/padmk/portside/internal/server"
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/tui/act"
 	"github.com/padmk/portside/internal/tui/containers"
 	"github.com/padmk/portside/internal/tui/keymap"
@@ -485,7 +485,7 @@ func (m *model) itemTitle(t ui.Selection) string {
 
 // containerToasts announce the containers that became unhealthy, were
 // killed for memory or failed since the last snapshot, as crashes are.
-func (m *model) containerToasts(st *server.State) tea.Cmd {
+func (m *model) containerToasts(st *api.State) tea.Cmd {
 	first := m.ctrProblem == nil
 	prev := m.ctrProblem
 	m.ctrProblem = map[string]string{}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/discover"
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/supervisor/loop"
@@ -67,7 +68,7 @@ func (s *Supervisor) checkExposure(ctx context.Context, table map[int]procSample
 	for _, v := range s.snap.Views {
 		r := s.recs[v.Name]
 		info, live := s.snap.Runs[v.Run]
-		if r == nil || v.Dropped || !live || info.Phase != loop.Live || info.PGID <= 1 || viewStatus(v, info, r.cfg.Oneshot) != Running {
+		if r == nil || v.Dropped || !live || info.Phase != loop.Live || info.PGID <= 1 || viewStatus(v, info, r.cfg.Oneshot) != api.Running {
 			continue
 		}
 		dir, cmd := r.cfg.Dir, r.cfg.Cmd
@@ -97,7 +98,7 @@ func (s *Supervisor) checkExposure(ctx context.Context, table map[int]procSample
 	defer s.mu.Unlock()
 	changed := false
 	for i, t := range targets {
-		v, ok := s.snap.view(t.r.name)
+		v, ok := s.snap.View(t.r.name)
 		if ok && s.recs[t.r.name] == t.r && v.Run == t.run && (t.r.exposure != found[i] || t.r.kind != kinds[i]) {
 			t.r.exposure, t.r.kind = found[i], kinds[i]
 			changed = true

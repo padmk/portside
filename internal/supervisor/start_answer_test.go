@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
@@ -17,7 +18,7 @@ func TestFailedStartCarriesExitAndOutput(t *testing.T) {
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Log("start:", err)
 	}
-	waitFor(t, "the crash", func() bool { return viewOf(s, "web").Status == Crashed })
+	waitFor(t, "the crash", func() bool { return viewOf(s, "web").Status == api.Crashed })
 	err := s.startErr("web", loop.Outcome{Kind: loop.Failed, Err: "exited with code 3"})
 	if err == nil || !strings.Contains(err.Error(), "exited with code 3") || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("the start's error %v, want the exit and the output", err)
@@ -35,7 +36,7 @@ func TestFailedStartShowsOnlyItsOwnRun(t *testing.T) {
 	s := hookServer(t, `n=$(cat count 2>/dev/null || echo 0); n=$((n+1)); echo $n > count; echo "attempt $n"; exit 3`, config.RestartNo, nil)
 	for range 2 {
 		_ = s.Start("web", StartOptions{})
-		waitFor(t, "the crash", func() bool { return viewOf(s, "web").Status == Crashed })
+		waitFor(t, "the crash", func() bool { return viewOf(s, "web").Status == api.Crashed })
 	}
 	waitFor(t, "both attempts in the scrollback", func() bool {
 		s.mu.Lock()

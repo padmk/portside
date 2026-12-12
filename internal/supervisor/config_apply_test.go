@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/shim"
 	"github.com/padmk/portside/internal/supervisor/loop"
@@ -30,9 +31,9 @@ func TestConfigEditAfterAdmissionDoesNotMixIntoTheLaunch(t *testing.T) {
 	// What each staged spec launches, as the executor builds it.
 	var mu sync.Mutex
 	var launched []runMeta
-	spec := s.h.cfg.Spec
+	spec := s.spec
 	applied := false
-	s.h.cfg.Spec = func(run loop.RunID, l loop.Launch) func() (shim.Spec, *loop.StageFailure) {
+	s.spec = func(run loop.RunID, l loop.Launch) func() (shim.Spec, *loop.StageFailure) {
 		if !applied {
 			// The edit is submitted between the admission and the spec. The
 			// loop applies it at a later step, after this spec is built, so
@@ -91,7 +92,7 @@ func TestConfigEditAfterAdmissionDoesNotMixIntoTheLaunch(t *testing.T) {
 func liveMetaOf(s *Supervisor, name string) *runMeta {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v, ok := s.snap.view(name)
+	v, ok := s.snap.View(name)
 	if !ok {
 		return nil
 	}
@@ -148,7 +149,7 @@ func TestStartWhoseIntentIsNotSavedIsNotRestored(t *testing.T) {
 
 	after := testSupervisor(t, cfg, next)
 	after.Recover()
-	if v := viewOf(after, "web"); v.Status != Stopped || v.Wanted || v.PID != 0 {
+	if v := viewOf(after, "web"); v.Status != api.Stopped || v.Wanted || v.PID != 0 {
 		t.Fatalf("the restart shows %s (wanted %v, pid %d), want the stopped state the user saw", v.Status, v.Wanted, v.PID)
 	}
 }

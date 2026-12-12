@@ -7,11 +7,10 @@ import (
 	"os"
 	"slices"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/config"
-	"github.com/padmk/portside/internal/server"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 // Exit codes of check, a contract for monitors.
@@ -119,7 +118,7 @@ func cmdCheck(e *env, args []string) error {
 
 // checkState reads the state from a daemon that already runs and proves
 // itself, and refuses when the config does not load.
-func (e *env) checkState() (*server.State, error) {
+func (e *env) checkState() (*api.State, error) {
 	if _, err := os.Stat(e.cfgPath); err == nil {
 		if _, err := config.Load(e.cfgPath); err != nil {
 			return nil, fmt.Errorf("config: %w", err)
@@ -147,12 +146,12 @@ func (e *env) checkState() (*server.State, error) {
 
 // unknownNames refuses a name that is neither a server nor a group, so a
 // typo in a monitor's command is not a silent success.
-func unknownNames(st *server.State, names []string) error {
+func unknownNames(st *api.State, names []string) error {
 	for _, n := range names {
 		if n == "" {
 			return errors.New("an empty server or group name")
 		}
-		if !slices.ContainsFunc(st.Servers, func(v supervisor.View) bool { return v.Name == n || v.Group == n }) {
+		if !slices.ContainsFunc(st.Servers, func(v api.View) bool { return v.Name == n || v.Group == n }) {
 			return fmt.Errorf("unknown server or group %q", n)
 		}
 	}

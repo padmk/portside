@@ -19,6 +19,7 @@ import (
 	"github.com/padmk/portside/internal/logbuf"
 	"github.com/padmk/portside/internal/procgroup"
 	"github.com/padmk/portside/internal/shellenv"
+	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
@@ -200,7 +201,7 @@ func (s *Supervisor) runHookLocked(key, command string, r hookReport) bool {
 // or a stop for memory_limit), on_crash whatever the notify setting and
 // connected apps, and the desktop notification of a server that went
 // down for good. A task's success ends its crash streak.
-func (s *Supervisor) fireEffects(f fired) {
+func (s *Supervisor) fireEffects(f host.Fired) {
 	ev, run := f.Run.Exit, f.Run
 	uptime := time.Duration(ev.UptimeMs) * time.Millisecond
 	s.mu.Lock()
@@ -297,7 +298,7 @@ func (s *Supervisor) startFailed(x loop.StartFailed, v loop.View) {
 func (s *Supervisor) fireRecover(run loop.Run) {
 	s.mu.Lock()
 	r := s.recs[run.Server]
-	v, ok := s.snap.view(run.Server)
+	v, ok := s.snap.View(run.Server)
 	if r == nil || !ok || v.Dropped || run.Record != "" && v.ID != run.Record {
 		s.mu.Unlock()
 		return

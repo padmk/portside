@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/docker"
@@ -449,17 +450,10 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-type apiError struct {
-	Error string `json:"error"`
-	Code  string `json:"code,omitempty"`
-	// Retryable: the same request may succeed when sent again in a moment.
-	Retryable bool `json:"retryable,omitempty"`
-}
-
 // fail answers err with status code. A busy server or daemon answers 409
 // with code "busy" and retryable, a held port 409 with code "port_busy".
 func fail(w http.ResponseWriter, code int, err error) {
-	e := apiError{Error: err.Error()}
+	e := api.Error{Error: err.Error()}
 	switch {
 	case errors.Is(err, supervisor.ErrBusy):
 		e.Code, e.Retryable = "busy", true

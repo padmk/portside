@@ -17,15 +17,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/cli"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/daemon"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/shim"
 	"github.com/padmk/portside/internal/stopmark"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/supervisor/shimclient"
 )
 
@@ -215,9 +214,9 @@ func (in *instance) ended(errc <-chan error) {
 }
 
 // views reads the servers the daemon shows.
-func views(t *testing.T, c *client.Client) []supervisor.View {
+func views(t *testing.T, c *client.Client) []api.View {
 	t.Helper()
-	var st server.State
+	var st api.State
 	if err := c.Do(context.Background(), http.MethodGet, "/api/state", nil, &st); err != nil {
 		t.Fatal(err)
 	}
@@ -225,10 +224,10 @@ func views(t *testing.T, c *client.Client) []supervisor.View {
 }
 
 // await waits until the view of name satisfies ok and returns it.
-func await(t *testing.T, c *client.Client, name, what string, ok func(supervisor.View) bool) supervisor.View {
+func await(t *testing.T, c *client.Client, name, what string, ok func(api.View) bool) api.View {
 	t.Helper()
 	deadline := time.Now().Add(bound)
-	var last supervisor.View
+	var last api.View
 	for time.Now().Before(deadline) {
 		for _, v := range views(t, c) {
 			if v.Name == name {
@@ -244,7 +243,7 @@ func await(t *testing.T, c *client.Client, name, what string, ok func(supervisor
 	return last
 }
 
-func running(v supervisor.View) bool { return v.Status == supervisor.Running && v.PID != 0 }
+func running(v api.View) bool { return v.Status == api.Running && v.PID != 0 }
 
 // runDirs lists the run directories with the server each belongs to.
 func (in *instance) runDirs() map[string]string {
@@ -339,7 +338,7 @@ func TestDaemonStopDetachesAndTheNextDaemonAdopts(t *testing.T) {
 	if adopted.PID != a.PID {
 		t.Errorf("a runs as pid %d after the restart, want the adopted %d", adopted.PID, a.PID)
 	}
-	restored := await(t, c, "b", "restored", func(v supervisor.View) bool { return running(v) && v.PID != b.PID })
+	restored := await(t, c, "b", "restored", func(v api.View) bool { return running(v) && v.PID != b.PID })
 	if got := in.signals("a"); got != "" {
 		t.Errorf("a got signals across the detach and the adoption: %q", got)
 	}
@@ -376,7 +375,7 @@ func TestDaemonStartKeepsALiveRunsPortFromAutomaticPorts(t *testing.T) {
 	if err := c.Do(context.Background(), http.MethodPost, "/api/servers/x/start", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	x := await(t, c, "x", "running", func(v supervisor.View) bool { return v.PID != 0 })
+	x := await(t, c, "x", "running", func(v api.View) bool { return v.PID != 0 })
 	in.command("daemon", "stop")
 	in.ended(first)
 
@@ -391,7 +390,7 @@ func TestDaemonStartKeepsALiveRunsPortFromAutomaticPorts(t *testing.T) {
 	if !alive(x.PID) {
 		t.Fatal("x's run ended before the check")
 	}
-	y := await(t, c, "y", "listed", func(supervisor.View) bool { return true })
+	y := await(t, c, "y", "listed", func(api.View) bool { return true })
 	if y.Port == held {
 		t.Errorf("y was given port %d, which x's live run holds", held)
 	}

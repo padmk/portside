@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 )
 
@@ -31,14 +32,14 @@ func TestForwardedPortIsNotExternal(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	cfg := &config.Config{Servers: []config.Server{{Name: "web", Dir: t.TempDir(), Cmd: "true", Port: port, Enabled: true}}}
 	s := testSupervisor(t, cfg, stateDir(t))
-	view := func() View {
+	view := func() api.View {
 		for _, v := range s.Snapshot(7878) {
 			if v.Name == "web" {
 				return v
 			}
 		}
 		t.Fatal("no view for web")
-		return View{}
+		return api.View{}
 	}
 
 	// Without the hook the listener counts as another process.
@@ -55,12 +56,12 @@ func TestForwardedPortIsNotExternal(t *testing.T) {
 	s.SetForwarded(func(p int) (string, bool) { return "devbox", p == port })
 	// Before the next sample clears the holder it found, the view and the
 	// rules it carries already follow the forward.
-	if v := view(); v.External != nil || v.ForwardedFrom != "devbox" || v.Display() != Display(Stopped) {
+	if v := view(); v.External != nil || v.ForwardedFrom != "devbox" || v.Display() != api.Display(api.Stopped) {
 		t.Errorf("forwarded before a sample: External = %v, ForwardedFrom = %q, Display = %s", v.External, v.ForwardedFrom, v.Display())
 	}
 	s.check(context.Background(), map[string]int{}, true)
 	v := view()
-	if v.External != nil || v.ForwardedFrom != "devbox" || v.Status != Stopped {
+	if v.External != nil || v.ForwardedFrom != "devbox" || v.Status != api.Stopped {
 		t.Errorf("forwarded: External = %v, ForwardedFrom = %q, Status = %s", v.External, v.ForwardedFrom, v.Status)
 	}
 	time.Sleep(100 * time.Millisecond) // time for a probe's connection to arrive

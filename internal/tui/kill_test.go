@@ -15,13 +15,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
 	procports "github.com/padmk/portside/internal/ports"
-	"github.com/padmk/portside/internal/server"
 	"github.com/padmk/portside/internal/signing"
-	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tui/keymap"
 	"github.com/padmk/portside/internal/tui/ports"
 	"github.com/padmk/portside/internal/tui/ui"
@@ -33,10 +32,10 @@ import (
 // stops nothing.
 func TestKillSendsTheConfirmedProcess(t *testing.T) {
 	var mu sync.Mutex
-	listeners := []server.ListenerView{{
+	listeners := []api.ListenerView{{
 		Listener: procports.Listener{Port: 3000, PID: 4242, Command: "python3", Start: "Thu Nov 26 10:00:00 2026"},
 	}}
-	var gotKill *server.KillRequest
+	var gotKill *api.KillRequest
 	m := testModel(t)
 	m.env.Client = fakeDaemon(t, func(r *http.Request) (int, any) {
 		switch r.URL.Path {
@@ -45,12 +44,12 @@ func TestKillSendsTheConfirmedProcess(t *testing.T) {
 			defer mu.Unlock()
 			return http.StatusOK, map[string]any{"listeners": listeners}
 		case "/api/listeners/kill":
-			var req server.KillRequest
+			var req api.KillRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			mu.Lock()
 			gotKill = &req
 			mu.Unlock()
-			return http.StatusOK, server.KillReply{Code: server.KillFree}
+			return http.StatusOK, api.KillReply{Code: api.KillFree}
 		}
 		return http.StatusNotFound, map[string]string{"error": "not found"}
 	})
@@ -73,7 +72,7 @@ func TestKillSendsTheConfirmedProcess(t *testing.T) {
 	// While dialog is open, PID 4242 on port 3000 is replaced by postgres (start 10:05:00),
 	// and the ports pane refreshes.
 	mu.Lock()
-	listeners = []server.ListenerView{{
+	listeners = []api.ListenerView{{
 		Listener: procports.Listener{Port: 3000, PID: 4242, Command: "postgres", Start: "Thu Nov 26 10:05:00 2026"},
 	}}
 	mu.Unlock()
@@ -113,7 +112,7 @@ func fakeDaemon(t *testing.T, handle func(r *http.Request) (int, any)) *client.C
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		status, reply := http.StatusOK, any(server.Health{App: app.ID, Name: app.Name, Version: app.Version, API: server.APIVersion})
+		status, reply := http.StatusOK, any(api.Daemon{App: app.ID, Name: app.Name, Version: app.Version, API: api.APIVersion})
 		if r.URL.Path != "/api/health" {
 			status, reply = handle(r)
 		}
@@ -137,7 +136,7 @@ func TestFreePortOfABlockedServerStartsNothing(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		var mu sync.Mutex
 		var calls []string
-		var kills []server.KillRequest
+		var kills []api.KillRequest
 		m := testModel(t)
 		m.env.Client = fakeDaemon(t, func(r *http.Request) (int, any) {
 			mu.Lock()
@@ -146,20 +145,20 @@ func TestFreePortOfABlockedServerStartsNothing(t *testing.T) {
 			if r.URL.Path != "/api/listeners/kill" {
 				return http.StatusOK, map[string]any{}
 			}
-			var req server.KillRequest
+			var req api.KillRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			kills = append(kills, req)
 			if busy && !req.Force {
 				holder := procports.Listener{Port: 3000, PID: 4242, Command: "python3", Start: "S"}
-				return http.StatusConflict, server.KillReply{Code: server.KillBusy, Error: "port 3000 is still busy", Holder: &holder}
+				return http.StatusConflict, api.KillReply{Code: api.KillBusy, Error: "port 3000 is still busy", Holder: &holder}
 			}
-			return http.StatusOK, server.KillReply{Code: server.KillFree}
+			return http.StatusOK, api.KillReply{Code: api.KillFree}
 		})
 		st := *m.env.State
 		st.Servers = slices.Clone(st.Servers)
 		for i := range st.Servers {
 			if st.Servers[i].Name == "blog" {
-				st.Servers[i].Status = supervisor.Blocked
+				st.Servers[i].Status = api.Blocked
 				st.Servers[i].External = &procports.Listener{Port: 3000, PID: 4242, Command: "python3", Start: "S"}
 			}
 		}
