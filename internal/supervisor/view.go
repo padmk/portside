@@ -52,7 +52,7 @@ func (s *Supervisor) Snapshot(daemonPort int) []api.View {
 	s.mu.Unlock()
 	// The icon lookup reads the file system, so it runs without the lock.
 	for i, ic := range icons {
-		out[i].HasIcon = IconPath(ic.dir, ic.explicit) != ""
+		out[i].HasIcon = iconPath(ic.dir, ic.explicit) != ""
 	}
 	return out
 }
@@ -106,7 +106,7 @@ func (s *Supervisor) ReplyView(res Result, daemonPort int) (*api.View, bool) {
 	if later {
 		v.Tail = nil // the name's output goes on with that run's
 	}
-	v.HasIcon = IconPath(r.cfg.Dir, r.cfg.Icon) != ""
+	v.HasIcon = iconPath(r.cfg.Dir, r.cfg.Icon) != ""
 	return &v, true
 }
 

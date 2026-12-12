@@ -1,5 +1,7 @@
 import { api, isCurrent, setMachine, wsUrl } from '../api/client'
 import { NAME_RE, type RemoteConnection, type ServerView, type State } from '../api/types'
+import { setCursor } from '../features/overview/overviewState'
+import { setRouteMachine } from './route'
 import { createStore, useStore } from './store'
 import { toast } from './toasts'
 
@@ -111,6 +113,8 @@ function fitsState(s: Record<string, unknown>): boolean {
         status: isString,
         url: optional(isString),
         alias: optional(isString),
+        group: optional(isString),
+        listenPorts: (ports) => listOf(ports, isNumber),
         note: optional(isString),
         port: optional(isNumber),
         display: isString,
@@ -147,8 +151,13 @@ const normalizeRemote = (r: RemoteConnection): RemoteConnection => ({ ...r, mirr
 const store = createStore<Live>({ state: null, connection: 'connecting', remote: null, older: null })
 
 function publish(next: Partial<Live>) {
-  const live = { ...store.get(), ...next }
-  setMachine(live.remote?.peer.dnsName ?? null, live.state !== null)
+  const previous = store.get()
+  const live = { ...previous, ...next }
+  // Resolve the selection before mounting the next computer's terminal.
+  const peer = live.remote?.peer.dnsName
+  if (peer !== previous.remote?.peer.dnsName) setCursor(null)
+  if (live.state || peer) setRouteMachine(peer ?? '')
+  setMachine(peer ?? null, live.state !== null)
   store.set(live)
 }
 

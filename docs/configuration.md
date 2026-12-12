@@ -122,7 +122,7 @@ Paths in `root`, `dir`, `path` and `icon` may start with `~`.
 | `umask` | This server's file mode creation mask, instead of the top-level one ([File permissions](#file-permissions)). |
 | `memory_limit` | This server's limit, instead of the top-level one; `"0"` turns the limit off for it ([Memory limit](#memory-limit)). |
 | `enabled` | `false` leaves the server out of `--all` and restore, and pauses its `schedule`; it can still be started by name or group. |
-| `icon` | Icon for the dashboard, relative to `dir` or absolute; by default a project favicon is detected. |
+| `icon` | Dashboard icon, relative to `dir` or absolute. Use a regular SVG, PNG, ICO, JPEG, WebP or GIF file up to 2 MiB. By default the daemon looks for project icons in common asset directories, then for `favicon.svg`, `favicon.png` or `favicon.ico` in `dir`. It caches the path for one minute. |
 | `open` | Path appended to the URL when opening the server, such as `/admin`. |
 | `projects` | Compose project names (or Supabase CLI project IDs) attached to this server, overriding directory matching for those projects ([Containers](containers.md)). Names must be unique within the list, start with a lowercase letter or digit, and contain only lowercase letters, digits, dashes or underscores. |
 | `lan` | `true` when the server is meant to be reachable from other devices: listening on the network is then not pointed out, for it or for the containers it owns ([Security](security.md#servers-reachable-from-the-network)). |

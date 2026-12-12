@@ -4,13 +4,12 @@ import { closeServer, onContainersPage, openContainers, selectServer } from '../
 import { closeDialog, openAddServer, openDialog, showTerminal } from '../state/ui'
 import { isPaletteKey, isSettingsKey, paletteKey, settingsMod } from '../ui/keys'
 import { restartServer, startServer, toggleServer } from '../features/servers/actions'
+import { buildSections, visibleServers } from '../features/overview/sections'
 import {
-  buildSections,
   clearFilters,
   setCursor,
   setLayout,
   useOverviewState,
-  visibleServers,
 } from '../features/overview/overviewState'
 
 /** The shortcut sheet and the key handler below describe the same set of keys. */
@@ -77,14 +76,15 @@ export const filterInputId = FILTER_ID
 
 /** Global keyboard handling: the palette, navigation, the selected server's actions and `g` chords. */
 export function useShortcuts(state: State | null, selectedName: string | null) {
-  const { filter, status, collapsed, cursor } = useOverviewState()
-  const latest = useRef({ state, selectedName, filter, status, collapsed, cursor })
-  latest.current = { state, selectedName, filter, status, collapsed, cursor }
+  const overview = useOverviewState()
+  const latest = useRef({ state, selectedName, overview })
+  latest.current = { state, selectedName, overview }
 
   useEffect(() => {
     let chord = 0
     const onKey = (e: KeyboardEvent) => {
-      const { state, selectedName, filter, status, collapsed, cursor } = latest.current
+      const { state, selectedName, overview } = latest.current
+      const { filter, status, collapsed, cursor, filtering } = overview
       if (!state) return
       if (isPaletteKey(e)) {
         e.preventDefault()
@@ -98,16 +98,27 @@ export function useShortcuts(state: State | null, selectedName: string | null) {
         return
       }
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
-      if (isTyping(e.target) || document.querySelector('dialog[open]')) return
+      const fromFilter = e.target instanceof HTMLInputElement && e.target.id === FILTER_ID &&
+        !e.isComposing && (e.key === 'Enter' || e.key === 'ArrowDown')
+      if ((!fromFilter && isTyping(e.target)) || document.querySelector('dialog[open]')) return
       if (e.target instanceof HTMLElement && e.target.closest('[role="menu"]')) return
 
       const { servers, groups } = state
       const inDetail = selectedName !== null && servers.some((s) => s.name === selectedName)
-      const filtering = filter.trim() !== '' || status !== null
-      // The overview keeps its cursor through filtering and navigation.
       // Shortcuts can only act on a server that is on screen now.
-      const sections = inDetail ? buildSections(servers, groups, '', null) : buildSections(servers, groups, filter, status)
-      const order = onContainersPage() ? [] : visibleServers(sections, inDetail || filtering ? new Set() : collapsed)
+      const sections = inDetail ? buildSections(servers, groups) : buildSections(servers, groups, filter, status, collapsed)
+      const order = onContainersPage() ? [] : visibleServers(sections)
+      if (fromFilter) {
+        e.preventDefault()
+        const first = order[0]
+        if (first) {
+          e.target.blur()
+          document.querySelector('[data-card-name]')?.scrollIntoView({ block: 'nearest' })
+          setCursor(first.name)
+          if (e.key === 'Enter') selectServer(first.name)
+        }
+        return
+      }
       const current = order.find((s) => s.name === (inDetail ? selectedName : cursor))
 
       if (chord && Date.now() - chord < 1200) {

@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useId, useMemo, useRef } from 'react'
 import { ChevronDown, ChevronRight, Play, RotateCw, Square, X } from 'lucide-react'
 import type { BulkAction, GroupActions, ServerView, State } from '../../api/types'
 import { STATUS_LABEL } from '../../ui/statusLabel'
@@ -6,8 +6,8 @@ import { useNow } from '../../ui/hooks'
 import { groupAction, groupActionsOf, groupBusyKey, useActionBusy } from '../servers/actions'
 import { ServerCard } from './ServerCard'
 import { ServerRow } from './ServerRow'
+import { buildSections, type Section } from './sections'
 import {
-  buildSections,
   clearFilters,
   densityFor,
   layoutFor,
@@ -15,7 +15,6 @@ import {
   useOverviewState,
   type Density,
   type Layout,
-  type Section,
 } from './overviewState'
 import './overview.css'
 
@@ -26,25 +25,31 @@ interface Props {
 }
 
 export function Overview({ servers, groups, groupActions }: Props) {
-  const { filter, status, collapsed, layoutChoice, cursor } = useOverviewState()
+  const { filter, status, filtering, collapsed, layoutChoice, cursor } = useOverviewState()
   const now = useNow(1000)
   const layout = layoutFor(layoutChoice, servers.length)
   const density = densityFor(servers.length)
-  const filtering = filter.trim() !== '' || status !== null
-  const sections = buildSections(servers, groups, filter, status)
-  const titled = servers.some((s) => s.group)
+  const overview = useRef<HTMLElement>(null)
+  const sections = useMemo(() => buildSections(servers, groups, filter, status, collapsed), [servers, groups, filter, status, collapsed])
   const shown = sections.reduce((n, s) => n + s.shown.length, 0)
+
+  useEffect(() => {
+    overview.current?.scrollTo(0, 0)
+  }, [filter, status])
 
   useEffect(() => {
     if (cursor) document.querySelector(`[data-card-name="${CSS.escape(cursor)}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [cursor])
 
   return (
-    <section className="overview" aria-label="Servers">
+    <section ref={overview} className="overview" aria-label="Servers">
       <div className="overview-inner">
         {filtering && (
           <div className="filter-note" role="status">
-            <span>{`Showing ${shown} of ${servers.length}`}</span>
+            <span>
+              {status && `${STATUS_LABEL[status]} · `}Showing {shown} of {servers.length}
+              {sections.some((s) => s.titled && s.shown.length < s.all.length) && '. Group actions include hidden servers.'}
+            </span>
             <button type="button" className="btn btn--sm" onClick={clearFilters}>
               <X size={14} aria-hidden="true" />
               Clear filter
@@ -57,8 +62,6 @@ export function Overview({ servers, groups, groupActions }: Props) {
             key={s.group ?? '\0'}
             section={s}
             actions={groupActionsOf(groupActions, s.group)}
-            titled={titled}
-            collapsed={!filtering && collapsed.has(s.group ?? '')}
             layout={layout}
             density={density}
             now={now}
@@ -73,15 +76,14 @@ export function Overview({ servers, groups, groupActions }: Props) {
 interface SectionProps {
   section: Section
   actions: GroupActions
-  titled: boolean
-  collapsed: boolean
   layout: Layout
   density: Density
   now: number
   cursor: string | null
 }
 
-function GroupSection({ section, actions, titled, collapsed, layout, density, now, cursor }: SectionProps) {
+function GroupSection({ section, actions, layout, density, now, cursor }: SectionProps) {
+  const { titled, collapsed } = section
   const key = section.group ?? ''
   const title = section.group ?? 'Other'
   // Tasks (oneshot) run to completion, so the count is of servers only.
@@ -89,16 +91,19 @@ function GroupSection({ section, actions, titled, collapsed, layout, density, no
   const running = servers.filter((s) => s.display === 'running').length
   const { busy, stopping } = useActionBusy(groupBusyKey(section.group))
   const act = (action: BulkAction) => groupAction(section.group, action)
-  const bodyId = `group-${key || 'other'}`
+  const bodyId = useId()
+  const count = servers.length
+    ? `${running} of ${servers.length} running`
+    : `${section.all.length} ${section.all.length === 1 ? 'task' : 'tasks'}`
 
   return (
     <div className="group">
       {titled && (
         <div className="group-head">
-          <button type="button" className="group-toggle" aria-expanded={!collapsed} aria-controls={bodyId} onClick={() => toggleGroup(key)}>
+          <button type="button" className="group-toggle" aria-expanded={!collapsed} aria-controls={collapsed ? undefined : bodyId} onClick={() => toggleGroup(key)}>
             {collapsed ? <ChevronRight size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}
-            <h2 className="group-name">{title}</h2>
-            <span className="group-count">{`${running} of ${servers.length} running`}</span>
+            <h2 className="group-name" title={title}>{title}</h2>
+            <span className="group-count">{count}</span>
           </button>
           <div className="group-actions">
             <button type="button" className="btn btn--sm" aria-label={`Start ${title}`} disabled={busy || actions.start === 0} onClick={() => act('start')}>

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -358,26 +356,14 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 	s.replyStart(w, s.sup.StartTogether([]string{name}, readyOptions(r, timeout))[0]) //nolint:contextcheck // a start and the hooks it runs outlive the request
 }
 
-// iconTypes are the image formats served as project icons, by lowercase extension.
-var iconTypes = map[string]string{
-	".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
-	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
-}
-
 func (s *Server) icon(w http.ResponseWriter, r *http.Request) {
 	sv, ok := s.sup.Lookup(r.PathValue("name"))
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	p := supervisor.IconPath(sv.Dir, sv.Icon)
-	ctype := iconTypes[strings.ToLower(filepath.Ext(p))]
-	if p == "" || ctype == "" {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := os.ReadFile(p)
-	if err != nil || len(data) > 2<<20 {
+	data, ctype, err := supervisor.ReadIcon(sv.Dir, sv.Icon)
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}

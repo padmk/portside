@@ -7,7 +7,8 @@ make dev-daemon     # isolated daemon on :7980 (config and state in .dev/)
 make dev-open       # sign the browser in; prints the Vite address on the dev daemon's dashboard host (new on each cold start)
 make dev-ui         # dashboard with hot reload on http://<dashboard host>:5173 (the session cookie covers every port of that host)
 make build          # dashboard + bin/portside
-make check          # go vet, make lint, make test, dashboard build, license notices, terminal UI palettes
+make check-ui       # dashboard regression tests and build
+make check          # go vet, make lint, make test, dashboard tests and build, license notices, terminal UI palettes
 make test           # go test -race, but the pure cores and their checkers without -race
 make e2e            # rerun the isolated daemon scenarios, including crash, upgrade and stop-all
 make lint           # the linters (see Linters and hooks)
@@ -79,7 +80,7 @@ It needs python3 and Go and runs on macOS and Linux.
 
 ## Continuous integration
 
-- **Linux** (`ci.yml`, pushes to main and pull requests): `make build`, the license notices check, `go vet`, `make lint`, `make test`, `pnpm audit --prod --audit-level high`, `govulncheck`, the theme contrast check, then the systemd user service end to end on the runner (`scripts/linux-service-e2e.sh`). The end-to-end script uses the default config and state locations, so run it yourself only on a disposable machine.
+- **Linux** (`ci.yml`, pushes to main and pull requests): `make build` (includes `make check-ui`), the license notices check, `go vet`, `make lint`, `make test`, `pnpm audit --prod --audit-level high`, `govulncheck`, the theme contrast check, then the systemd user service end to end on the runner (`scripts/linux-service-e2e.sh`). The end-to-end script uses the default config and state locations, so run it yourself only on a disposable machine.
 - **macOS** (`ci.yml`, pushes to main, pull requests and on demand from the Actions tab with "Run workflow"): builds the app, runs `make lint` and `make test`.
 - Both jobs check out the whole history: `make lint` gets `LINT_BASE` from the pull request's base or the commit before the push.
 - **CodeQL** (`codeql.yml`): scans the Go and TypeScript code on the same events and weekly. The Swift app is not scanned.

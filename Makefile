@@ -2,7 +2,7 @@ VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || echo 0.1.0-dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 PREFIX  ?= $(HOME)/.local
 
-.PHONY: build ui go install dev-daemon dev-open dev-ui check test e2e lint pure accept mutants hooks notices clean snapshot app app-install
+.PHONY: build ui check-ui go install dev-daemon dev-open dev-ui check test e2e lint pure accept mutants hooks notices clean snapshot app app-install
 
 ## build: dashboard + binary in ./bin/portside (the dashboard must exist before Go embeds it)
 build: ui
@@ -10,6 +10,11 @@ build: ui
 
 ui:
 	pnpm --dir web install --frozen-lockfile
+	$(MAKE) check-ui
+
+## check-ui: dashboard regression tests and production build
+check-ui:
+	node --test web/scripts/*.test.ts
 	pnpm --dir web build
 
 go:
@@ -43,7 +48,7 @@ dev-ui:
 check: lint
 	go vet ./...
 	$(MAKE) test
-	pnpm --dir web build
+	$(MAKE) check-ui
 	go run ./scripts/notices -check
 	go run ./scripts/tuithemes -check
 
@@ -117,7 +122,7 @@ else
 endif
 	@if scripts/changed-since.sh $(CHANGE_BASE) web macos; then \
 		echo "accept: web/ or macos/ changed since $(CHANGE_BASE): dashboard build and app"; \
-		pnpm --dir web build && $(MAKE) --no-print-directory app; \
+		$(MAKE) --no-print-directory check-ui && $(MAKE) --no-print-directory app; \
 	else echo "accept: web/ and macos/ unchanged since $(CHANGE_BASE): dashboard build and app skipped"; fi
 
 ## mutants: plant the loop's mutants in parallel and require each one found, but the allowed survivors (MUTANTS= narrows by name, LOOP_MUTANT_WORKERS= sets the workers)

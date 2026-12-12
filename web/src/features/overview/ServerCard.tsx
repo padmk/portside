@@ -52,7 +52,7 @@ export function ServerCard({ server: v, density, now, cursor }: Props) {
             <ProjectTile server={v} size={density === 'solo' ? 56 : 48} />
             <div className="card-title">
               <h3>
-                <button type="button" className="card-open" onClick={() => selectServer(v.name)} aria-label={`Show details for ${v.name}`}>
+                <button type="button" className="card-open" title={v.name} onClick={() => selectServer(v.name)} aria-label={`Show details for ${v.name}`}>
                   {v.name}
                 </button>
               </h3>
@@ -66,7 +66,7 @@ export function ServerCard({ server: v, density, now, cursor }: Props) {
             <div className="card-flags">
               <ServerBadges server={v} now={now} />
             </div>
-            <ServerMenu server={v} className="icon-btn icon-btn--lg card-menu" />
+            <ServerMenu server={v} className="icon-btn icon-btn--lg" />
           </header>
 
           <div className="card-addr">

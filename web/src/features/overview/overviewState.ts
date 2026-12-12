@@ -1,8 +1,7 @@
-import type { ServerView } from '../../api/types'
 import { storageKey } from '../../brand'
 import { write } from '../../state/prefs'
 import { createStore, useStore } from '../../state/store'
-import { groupOf, type StatusGroupId } from './status'
+import type { StatusGroupId } from './status'
 
 export type Layout = 'cards' | 'list'
 
@@ -33,24 +32,36 @@ interface OverviewState {
   filter: string
   status: StatusGroupId | null
   collapsed: Set<string>
+  filtering: boolean
   /** The user's explicit choice; null follows the server count. */
   layoutChoice: Layout | null
   /** The server the keyboard acts on in the overview. */
   cursor: string | null
 }
 
-const store = createStore<OverviewState>({ filter: '', status: null, collapsed: loadCollapsed(), layoutChoice: loadLayout(), cursor: null })
+let savedCollapsed = loadCollapsed()
+const store = createStore<OverviewState>({
+  filter: '', status: null, filtering: false, collapsed: savedCollapsed,
+  layoutChoice: loadLayout(), cursor: null,
+})
 
 function publish(next: Partial<OverviewState>) {
   store.set({ ...store.get(), ...next })
 }
 
-export const setFilter = (filter: string) => publish({ filter })
+// Each new search reveals all matches. Folding its results is temporary.
+function changeFilter(filter: string, status: StatusGroupId | null) {
+  if (filter === store.get().filter && status === store.get().status) return
+  const filtering = filter.trim() !== '' || status !== null
+  publish({ filter, status, filtering, cursor: null, collapsed: filtering ? new Set() : savedCollapsed })
+}
+
+export const setFilter = (filter: string) => changeFilter(filter, store.get().status)
 export const setCursor = (cursor: string | null) => publish({ cursor })
 
 /** Clicking the active status again clears it. */
-export const toggleStatusFilter = (status: StatusGroupId) => publish({ status: store.get().status === status ? null : status })
-export const clearFilters = () => publish({ filter: '', status: null })
+export const toggleStatusFilter = (status: StatusGroupId) => changeFilter(store.get().filter, store.get().status === status ? null : status)
+export const clearFilters = () => changeFilter('', null)
 
 export function setLayout(layout: Layout) {
   write(LAYOUT_KEY, layout)
@@ -60,7 +71,10 @@ export function setLayout(layout: Layout) {
 export function toggleGroup(key: string) {
   const next = new Set(store.get().collapsed)
   if (!next.delete(key)) next.add(key)
-  write(COLLAPSED_KEY, JSON.stringify([...next]))
+  if (!store.get().filtering) {
+    savedCollapsed = next
+    write(COLLAPSED_KEY, JSON.stringify([...next]))
+  }
   publish({ collapsed: next })
 }
 
@@ -78,35 +92,4 @@ export function densityFor(count: number): Density {
   if (count <= 4) return 'roomy'
   if (count <= CARDS_MAX) return 'cozy'
   return 'compact'
-}
-
-export interface Section {
-  /** Group name, or null for servers without a group. */
-  group: string | null
-  /** Every server of the group, for counts and group actions. */
-  all: ServerView[]
-  /** The servers that pass the current filters. */
-  shown: ServerView[]
-}
-
-const matches = (v: ServerView, q: string) =>
-  [v.name, v.group ?? '', String(v.port), v.cmd, v.dirDisplay].some((s) => s.toLowerCase().includes(q))
-
-export function buildSections(servers: ServerView[], groups: string[], filter: string, status: StatusGroupId | null): Section[] {
-  const q = filter.trim().toLowerCase()
-  const pass = (v: ServerView) => (!q || matches(v, q)) && (!status || groupOf(v) === status)
-  const order = [...groups]
-  for (const v of servers) if (v.group && !order.includes(v.group)) order.push(v.group)
-  const sections: Section[] = order.map((g) => {
-    const all = servers.filter((v) => v.group === g)
-    return { group: g, all, shown: all.filter(pass) }
-  })
-  const rest = servers.filter((v) => !v.group)
-  if (rest.length > 0) sections.push({ group: null, all: rest, shown: rest.filter(pass) })
-  return sections.filter((s) => s.shown.length > 0)
-}
-
-/** Servers in the order they appear on screen, skipping collapsed groups. */
-export function visibleServers(sections: Section[], collapsed: Set<string>): ServerView[] {
-  return sections.flatMap((s) => (collapsed.has(s.group ?? '') ? [] : s.shown))
 }

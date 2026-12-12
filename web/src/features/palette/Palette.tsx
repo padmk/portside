@@ -22,7 +22,8 @@ import {
 import type { BulkAction, State } from '../../api/types'
 import { setThemeFamily, toggleThemeMode } from '../../state/prefs'
 import { FAMILIES } from '../../theme/registry'
-import { buildSections, setLayout } from '../overview/overviewState'
+import { buildSections } from '../overview/sections'
+import { setLayout } from '../overview/overviewState'
 import { openContainers } from '../../state/route'
 import { closeDialog, openAddServer, openDialog } from '../../state/ui'
 import { Dialog } from '../../ui/Dialog'
@@ -81,7 +82,7 @@ function buildCommands(state: State): Command[] {
       cmds.push({ id: `browse:${v.name}`, label: `Open ${v.name} in the browser`, hint: v.alias ? bareUrl(v.alias) : '', icon: <ExternalLink size={14} />, run: () => window.open(v.url, '_blank', 'noreferrer') })
     }
   }
-  for (const s of buildSections(state.servers, state.groups, '', null)) {
+  for (const s of buildSections(state.servers, state.groups)) {
     if (s.group === null) continue
     const name = s.group
     const actions = groupActionsOf(state.groupActions, name)

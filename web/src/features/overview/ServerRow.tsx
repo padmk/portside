@@ -42,7 +42,7 @@ export function ServerRow({ server: v, now, cursor }: Props) {
       <ProjectTile server={v} size={36} />
       <div className="row-id">
         <h3 className="row-name">
-          <button type="button" className="card-open" onClick={open} aria-label={`Show details for ${v.name}`}>
+          <button type="button" className="card-open" title={v.name} onClick={open} aria-label={`Show details for ${v.name}`}>
             {v.name}
           </button>
           <ServerBadges server={v} now={now} />
@@ -59,7 +59,7 @@ export function ServerRow({ server: v, now, cursor }: Props) {
         {v.url ? (
           reachable ? (
             <a href={v.url} target="_blank" rel="noreferrer" title={`Open ${v.url}`}>
-              {bareUrl(v.url)}
+              <span>{bareUrl(v.url)}</span>
               <ExternalLink size={14} aria-hidden="true" />
             </a>
           ) : (

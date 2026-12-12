@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
 /** The open server is carried in the URL hash as `#/<name>`; no hash means the overview. */
-function read(): string | null {
+function serverFromHash(): string | null {
   const m = /^#\/([^/]+)(?:\/terminal)?$/.exec(location.hash)
   if (!m || !m[1]) return null
   try {
@@ -13,16 +13,45 @@ function read(): string | null {
 
 const serverHash = (name: string) => `#/${encodeURIComponent(name)}`
 
+// A server name only identifies a selection on one computer. Keep that
+// identity in each history entry, including a freshly opened deep link.
+let machine: string | undefined
+
+function read(): string | null {
+  const owner = history.state?.machine
+  if (owner !== undefined && owner !== machine) return null
+  return serverFromHash()
+}
+
+function checkServerRoute(fromNavigation: boolean) {
+  if (machine === undefined || !serverFromHash()) return
+  // In the app, an untagged navigation comes from the menu bar. Its
+  // local link can arrive before this window has heard about Disconnect.
+  if (history.state?.machine === undefined) {
+    const owner = fromNavigation && window.appBridge ? '' : machine
+    history.replaceState({ machine: owner }, '')
+  } else if (history.state.machine !== machine) closeServer()
+}
+
+export function setRouteMachine(next: string) {
+  if (machine === next) return
+  machine = next
+  checkServerRoute(false)
+}
+
+window.addEventListener('popstate', () => checkServerRoute(true))
+
 /** Whether the server's detail page is open. */
-export const isSelected = (name: string) => location.hash === serverHash(name)
+export const isSelected = (name: string) => read() === name
 
 /** Opens a server's detail page, or the overview for `null`. Going from the overview to a server adds a history entry. */
 export function selectServer(name: string | null) {
   const next = name ? serverHash(name) : ''
-  if (location.hash === next) return
+  if (location.hash === next && read() === name) return
   const url = next || location.pathname + location.search
-  if (name && !location.hash) history.pushState(null, '', url)
-  else history.replaceState(null, '', url)
+  const entry = name ? { machine } : null
+  if (name && !location.hash) history.pushState(entry, '', url)
+  else history.replaceState(entry, '', url)
   window.dispatchEvent(new HashChangeEvent('hashchange'))
 }
 
@@ -32,7 +61,7 @@ export const closeServer = () => selectServer(null)
 export function takeTerminalLink(): boolean {
   const m = /^#\/([^/]+)\/terminal$/.exec(location.hash)
   if (!m) return false
-  history.replaceState(null, '', `#/${m[1]}`)
+  history.replaceState(history.state, '', `#/${m[1]}`)
   return true
 }
 

@@ -22,15 +22,16 @@ export function RemotePill({ remote }: { remote: RemoteConnection }) {
   const busy = useBusy('remote:disconnect')
   const name = remote.peer.name
   const pending = remote.status !== 'open'
+  const label = remote.status === 'connecting' ? 'Connecting' : 'Reconnecting'
   return (
     <div className={`remote-pill${pending ? ' remote-pill--pending' : ''}`}>
-      <button type="button" className="remote-pill-main" aria-label={`Connected to ${name}. Show computers`} title={remote.peer.dnsName} onClick={openComputers}>
+      <button type="button" className="remote-pill-main" aria-label={`${pending ? label : 'Connected'} to ${name}. Show computers`} title={remote.peer.dnsName} onClick={openComputers}>
         <OsIcon os={remote.peer.os} size={16} />
         <span className="remote-pill-name">{name}</span>
         {pending ? (
           <span className="remote-pill-state" role="status">
             <span className="remote-lamp" aria-hidden="true" />
-            {remote.status === 'connecting' ? 'Connecting...' : 'Reconnecting...'}
+            {label}...
           </span>
         ) : (
           <>

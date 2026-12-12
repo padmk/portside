@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Dashboard** searches addresses and forwarded ports. Down selects the first visible match and Enter opens it. Folds made while filtering leave the saved layout intact. Narrow windows keep addresses, group actions and Disconnect in reach.
+- **Other computers** try the preferred port first and limit the wait for a WebSocket handshake to ten seconds. Changing computers clears the server selection, including when navigating browser history.
+- **Server lists** reuse unchanged log previews and count group actions in one pass. Project icons can also come from a favicon in the project's root directory.
+
 - **Dashboard actions** now require a compatible state from the selected computer. Shortcuts act only on a visible server. Restarting after an edit stays on the computer where you made it.
 - **CLI** checks the target daemon for `--on` with `--wait`. A slow server in a group cannot hide another server's readiness reply. A failed `rm` leaves the server running.
 - **Stop all** includes temporary worktree servers. Stop and removal wait for the saved state even when a server already exited.

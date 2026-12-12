@@ -108,7 +108,7 @@ export function App() {
 
   return (
     <div className={remote ? 'app app--remote' : 'app'}>
-      {state && <TopBar servers={servers} docker={state.docker} connection={connection} remote={remote} inDetail={!!selected || containersPage} />}
+      {state && <TopBar key={`top:${machine}`} servers={servers} docker={state.docker} connection={connection} remote={remote} inDetail={!!selected || containersPage} />}
       {state && <ConfigBanners config={state.config} />}
       {offline && (
         <div className="banner banner--warn" role="status">
@@ -117,7 +117,7 @@ export function App() {
         </div>
       )}
       {/* While the daemon is unreachable the last state stays on screen, dimmed and out of reach. */}
-      <main className="main" key={machine} inert={offline} data-offline={offline || undefined}>
+      <main className="main" key={`main:${machine}`} inert={offline} data-offline={offline || undefined}>
         {connection === 'retired' ? (
           <div className="boot" role="status">
             <Mark className="boot-mark" />

@@ -16,7 +16,11 @@
   margin: 0 auto;
   padding: 24px 32px 40px;
 }
+.overview .empty-note {
+  overflow-wrap: anywhere;
+}
 .filter-note {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -34,6 +38,8 @@
   margin-bottom: 12px;
 }
 .group-toggle {
+  min-width: 0;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -47,13 +53,25 @@
 .group-toggle:hover {
   background: var(--hover);
 }
+.group-toggle svg,
+.addr svg,
+.row-addr svg {
+  flex: none;
+}
+@container ov (min-width: 660px) {
+  .group-head { flex-wrap: nowrap; }
+}
 .group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text);
   font-size: var(--fs-xl);
   font-weight: 650;
   letter-spacing: -0.02em;
 }
 .group-count {
+  white-space: nowrap;
   font-size: var(--fs-base);
   color: var(--text-2);
 }
@@ -181,9 +199,10 @@
   --area-h: 100%;
   flex: 1;
   align-content: stretch;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  grid-auto-rows: 1fr;
 }
+.card-charts figcaption { flex-wrap: wrap; }
 .card-charts figure {
   display: flex;
   flex-direction: column;
@@ -286,6 +305,7 @@
   z-index: 1;
 }
 .card-state {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -294,6 +314,7 @@
   font-weight: 600;
 }
 .state-time {
+  white-space: nowrap;
   margin-left: 4px;
   color: var(--text-2);
   font-weight: 400;
@@ -303,9 +324,6 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
-}
-.card-menu {
-  margin-right: -6px;
 }
 
 /* Address: the direct link is the large item, the alias a quiet copy chip */
@@ -319,6 +337,23 @@
   color: var(--text-3);
   font-size: var(--fs-sm);
 }
+.addr-main,
+.addr-alias,
+.row-addr a,
+.addr .chip {
+  max-width: 100%;
+}
+.addr-main > span,
+.addr-alias > span,
+.row-addr a > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.addr .chip {
+  height: auto;
+  white-space: normal;
+}
 .addr-main {
   display: inline-flex;
   align-items: center;
@@ -329,6 +364,7 @@
   letter-spacing: -0.015em;
 }
 .addr-main--off {
+  overflow-wrap: anywhere;
   color: var(--text-3);
 }
 .addr-alias {
@@ -481,6 +517,7 @@
 
 /* Notes and actions */
 .note {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: flex-start;
   gap: 9px;
@@ -572,7 +609,7 @@
   font-weight: 650;
   letter-spacing: -0.02em;
 }
-.tile--img {
+.tile:has(img) {
   background: var(--well);
   box-shadow: inset 0 0 0 1px var(--border);
 }
@@ -697,24 +734,50 @@
 }
 @container ov (max-width: 900px) {
   .row {
-    grid-template-columns: 16px 36px minmax(0, 1fr) 150px;
+    grid-template-columns: 16px 36px minmax(0, 1fr) minmax(140px, 0.8fr) 150px;
+    gap: 10px;
   }
-  .row-addr,
   .row-stats {
     display: none;
   }
 }
 @container ov (max-width: 560px) {
   .row {
-    grid-template-columns: 16px 36px minmax(0, 1fr);
+    grid-template-columns: 16px 36px minmax(0, 1fr) auto;
+    gap: 6px 10px;
+    padding: 10px;
   }
-  .row-actions {
-    grid-column: 3;
-    justify-content: flex-start;
-  }
+  .row-id { grid-column: 3 / -1; }
+  .row-addr { grid-column: 1 / 4; }
+  .row-actions { grid-column: 4; }
+  .row-addr a { min-height: 34px; }
+  .group-head { gap: 4px; }
+  .group-actions { flex: 1 0 100%; }
+  .group-actions .btn { flex: 1; padding: 0 4px; gap: 4px; }
   .card-flags {
     display: none;
   }
+}
+
+@container ov (max-width: 340px) {
+  .row-addr { font-size: 12px; }
+  .row-addr svg { display: none; }
+}
+@media (max-width: 680px) {
+  .overview-inner {
+    gap: 18px;
+    padding: 12px 12px 28px;
+  }
+  .cards { gap: 12px; }
+  .filter-note { margin: 0; gap: 8px; }
+}
+@container card (max-width: 400px) {
+  .card[data-density] { --card-pad: 14px; }
+  .card-head { gap: 8px; }
+  .card-state { gap: 4px 6px; }
+  .card-vitals { column-gap: 12px; }
+  .card-vitals dd, .card-vitals dd.mono { font-size: 17px; }
+  .card-stats { gap: 6px 14px; }
 }
 
 /* Ultrawide screens: scale the whole overview instead of leaving it small in a wide field. */

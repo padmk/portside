@@ -21,7 +21,7 @@ export function Address({ server: v }: { server: ServerView }) {
     <div className="addr">
       {reachable ? (
         <a className="addr-main mono" href={v.url} target="_blank" rel="noreferrer" title={`Open ${v.url}`}>
-          {bareUrl(v.url)}
+          <span>{bareUrl(v.url)}</span>
           <ExternalLink size={16} aria-hidden="true" />
         </a>
       ) : (
@@ -30,7 +30,7 @@ export function Address({ server: v }: { server: ServerView }) {
       {/* The alias reads as a quiet monospace item; the whole item copies it. */}
       {v.alias && (
         <CopyButton text={v.alias} label={`Copy ${v.alias}`} className="addr-alias mono" size={14}>
-          <span>{bareUrl(v.alias)}</span>
+          <span title={v.alias}>{bareUrl(v.alias)}</span>
         </CopyButton>
       )}
       <ListenPorts server={v} />

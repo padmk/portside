@@ -2,7 +2,7 @@ import type { ServerView } from '../../api/types'
 import { STATUS_LABEL } from '../../ui/statusLabel'
 import { selectServer } from '../../state/route'
 import { Lamp } from '../../ui/Lamp'
-import { buildSections } from '../overview/overviewState'
+import { buildSections } from '../overview/sections'
 
 interface Props {
   servers: ServerView[]
@@ -12,13 +12,12 @@ interface Props {
 
 /** Every server, grouped, for switching without going back to the overview. */
 export function DetailRail({ servers, groups, selected }: Props) {
-  const sections = buildSections(servers, groups, '', null)
-  const titled = servers.some((s) => s.group)
+  const sections = buildSections(servers, groups)
   return (
     <nav className="rail" aria-label="Switch server">
       {sections.map((s) => (
         <div key={s.group ?? '\0'} className="rail-group">
-          {titled && <h2 className="rail-title">{s.group ?? 'Other'}</h2>}
+          {s.titled && <h2 className="rail-title">{s.group ?? 'Other'}</h2>}
           <ul>
             {s.shown.map((v) => {
               const status = v.display
