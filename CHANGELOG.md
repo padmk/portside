@@ -6,6 +6,7 @@
 
 From this version on, each server runs under its own helper and survives a normal daemon restart. Use `portside daemon stop --all` to stop the servers too.
 
+- **Go 1.27.5** brings security fixes for HTTP and JSON handling.
 - **Scoped MCP tools** hide a reused server name while the previous run is still exiting.
 - **Daemon restart** respects a stop requested while the command checks whether the daemon is back.
 
