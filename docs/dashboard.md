@@ -6,6 +6,8 @@ In a terminal, also over SSH, [`portside tui`](tui.md) shows the same servers, l
 
 The status icon shows whether everything runs, something is starting, or a server or one of its containers needs attention. Its panel lists every server with its project icon and start, stop, restart, open and logs, plus group actions; the dashboard opens in its own window.
 
+Click a running server to open its `<name>.localhost` address in your default browser, including any configured `open` path. Hover and click the info button to show its dashboard instead. For stopped servers and workers without an address, clicking the row opens the dashboard. Right-click for the direct and named addresses when available.
+
 A crash arrives as a notification with **Restart** and **Show Logs** once the restart policy gives up: one per crash, not one per attempt. A container that turns unhealthy or fails sends one too. More in [How it works](how-it-works.md#the-macos-app).
 
 ## Dashboard

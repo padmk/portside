@@ -73,7 +73,7 @@ CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull reques
 | `internal/mcpserver`, `internal/agentsetup`, `internal/agentskill` | The MCP server, coding-agent setup and the agent skill |
 | `internal/remote`, `internal/share`, `internal/signing`, `internal/tailnet` | Other computers over Tailscale |
 | `web/` | Dashboard (Vite, React, xterm.js), embedded by `web/embed.go` |
-| `macos/` | The menu bar app |
+| `macos/` | The menu bar app, including server row actions in `MenuPanel.swift` |
 | `packaging/`, `.goreleaser.yaml`, `.github/workflows` | Homebrew cask and formula templates, release builds |
 
 [docs/code-map.md](docs/code-map.md) maps every package and its important files and lists what the tests cover; read the entries for the area you change. [docs/development.md](docs/development.md) covers building next to an installed Portside, CI, releases and license notices. [docs/how-it-works.md](docs/how-it-works.md) explains processes, state and upgrades, and [docs/security.md](docs/security.md) the security model. [docs/known-limits.md](docs/known-limits.md) lists the rare cases that end visibly by design; match a new report against it before treating it as a defect.

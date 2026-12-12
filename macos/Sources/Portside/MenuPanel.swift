@@ -312,32 +312,42 @@ struct MenuPanel: View {
         let status = v.display
         let isHovered = hovered == v.name && store.connected
         let issues = store.containerIssues[v.name] ?? []
-        return HStack(spacing: 9) {
-            Lamp(status: status)
-            ProjectTile(name: v.name, image: store.icons[v.name])
-            VStack(alignment: .leading, spacing: 1) {
-                Text(v.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Text(issues.isEmpty ? detail(v) : issues.map { "\($0.shortName) \($0.problem)" }.joined(separator: ", "))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(status == .crashed || !issues.isEmpty ? Color.red : status == .unready ? Color.orange : Color.secondary)
-                    .lineLimit(1)
+        let alias = v.menuBrowserURL
+        return HStack(spacing: 0) {
+            Button {
+                if let alias { actions.openURL(alias) }
+                else { actions.openDashboard(v.name) }
+            } label: {
+                HStack(spacing: 9) {
+                    Lamp(status: status)
+                    ProjectTile(name: v.name, image: store.icons[v.name])
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(v.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                        Text(issues.isEmpty ? detail(v) : issues.map { "\($0.shortName) \($0.problem)" }.joined(separator: ", "))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(status == .crashed || !issues.isEmpty ? Color.red : status == .unready ? Color.orange : Color.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                }
+                .padding(.leading, 14)
+                .frame(height: 38)
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 6)
+            .buttonStyle(.plain)
+            .disabled(!store.connected)
+            .help((alias == nil ? "Show in dashboard" : "Open in browser") + "\n" + v.dirDisplay)
             if isHovered {
-                rowButtons(v)
+                rowButtons(v, showDetails: alias != nil)
             } else if v.port > 0 {
                 Text(verbatim: ":\(v.port)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .frame(height: 38)
+        .padding(.trailing, 14)
         .background(isHovered ? Color.primary.opacity(0.07) : Color.clear)
         .contentShape(Rectangle())
         .onHover { hovered = $0 ? v.name : (hovered == v.name ? nil : hovered) }
-        .onTapGesture { if store.connected { actions.openDashboard(v.name) } }
         .contextMenu { contextMenu(v) }
-        .help(v.dirDisplay)
     }
 
     private func detail(_ v: Server) -> String {
@@ -361,10 +371,10 @@ struct MenuPanel: View {
         }
     }
 
-    @ViewBuilder private func rowButtons(_ v: Server) -> some View {
+    @ViewBuilder private func rowButtons(_ v: Server, showDetails: Bool) -> some View {
         HStack(spacing: 2) {
-            if v.isUp, let url = v.url {
-                iconButton("arrow.up.right.square", "Open in browser") { actions.openURL(url) }
+            if showDetails {
+                iconButton("info.circle", "Show in dashboard") { actions.openDashboard(v.name) }
             }
             if v.canStop, !v.heldWhileRetrying {
                 if v.canRestart {
@@ -453,4 +463,8 @@ struct MenuPanel: View {
         let memText = mem >= 1 << 30 ? String(format: "%.1f GB", Double(mem) / 1_073_741_824) : String(format: "%.0f MB", Double(mem) / 1_048_576)
         return String(format: "CPU %.0f%% · ", cpu) + memText
     }
+}
+
+extension Server {
+    var menuBrowserURL: String? { rules.isUp ? fields.alias : nil }
 }

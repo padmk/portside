@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **macOS:** Click a running web server in the menu bar to open its site at its named address. The info button opens its dashboard.
+
 ## 0.13.0
 
 **Upgrading from v0.12 or earlier requires one interruption.** Note which servers are running with `portside status`, close any terminal UI and run `portside daemon stop` with the old version. After upgrading, run `portside daemon start` and `portside up --wait <name>...` for those servers. Your configuration stays in place. The old state is saved as `state.json.unreadable`. The running list, exit history and temporary worktree copies start empty.
