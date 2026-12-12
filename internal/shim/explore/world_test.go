@@ -251,7 +251,7 @@ type world struct {
 	AwaitAnswer bool
 	// Ghosts: what the invariants need about the past, from what the
 	// adversary did and saw.
-	AllPids   []int    // daemons in a stop-all: asked, marker all, or the CLI
+	AllPids   []int    // daemons in a stop-all: asked, or the CLI
 	Closed    []int    // daemons asked to detach or stop all
 	Applied   []string // runs whose exit a core applied (durable, by key)
 	Cancelled []string // runs a core cancelled

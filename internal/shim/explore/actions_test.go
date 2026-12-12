@@ -690,8 +690,9 @@ func (w *world) startDaemon(printer bool) int {
 // boot carries out the next step of daemon d's start, which the shell runs
 // before the run view's inventory: take daemon.lock (a daemon that cannot
 // exits, the CLI waits for it), sweep the staging and settled directories,
-// read the stop marker (a detach ends a daemon's start; `all` and the CLI
-// stop everything), then hand the inventory to the run view.
+// read the stop marker (any marker ends a daemon's start; the CLI of
+// `daemon stop --all` goes on to stop everything), then hand the inventory
+// to the run view.
 func (w *world) boot(d *daemonActor, t *topo) {
 	pid := d.Pid
 	switch d.Boot {
@@ -709,11 +710,11 @@ func (w *world) boot(d *daemonActor, t *topo) {
 		}
 		w.Dirs = slices.DeleteFunc(w.Dirs, func(dd dir) bool { return dd.Where != visible || dd.Settled })
 	case bootMarker:
-		if !d.Printer && w.Marker == markerDetach {
+		if !d.Printer && w.Marker != markerNone {
 			w.exit(pid, 0)
 			return
 		}
-		if w.Marker == markerAll || d.Printer {
+		if d.Printer {
 			w.AllPids = addInt(w.AllPids, pid)
 		}
 	case bootInventory:

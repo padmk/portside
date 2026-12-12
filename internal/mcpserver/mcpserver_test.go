@@ -668,20 +668,30 @@ func TestProgramOutputMarked(t *testing.T) {
 	}
 }
 
-// A request the daemon refuses as busy answers with an error result an
-// agent can tell by code BUSY and retryable, without the server_logs hint.
-func TestBusyReplyIsRetryable(t *testing.T) {
+// A request the daemon refuses with a code answers with an error result
+// carrying the daemon's text and the code agents read (BUSY with
+// retryable, PORT_BUSY, NOT_SAVED), without the server_logs hint.
+func TestRefusalCarriesTheCode(t *testing.T) {
 	state, _ := isolate(t)
-	busy := fakeReply{status: http.StatusConflict, body: map[string]any{"error": "busy, try again in a moment", "code": "busy", "retryable": true}}
-	f := &fakeDaemon{
-		state:   api.State{Servers: []api.View{{Name: "web", Status: api.Stopping}}},
-		replies: map[string]fakeReply{"POST /api/servers/web/ensure": busy, "POST /api/servers/web/restart": busy, "POST /api/servers/web/stop": busy},
+	refusal := func(text, code string, retryable bool) fakeReply {
+		return fakeReply{status: http.StatusConflict, body: map[string]any{"error": text, "code": code, "retryable": retryable}}
 	}
-	cs := connect(t, startFake(t, state, f), Options{Mode: Full})
-	for _, tool := range []string{"ensure_server", "restart_server", "stop_server"} {
-		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"name": "web"}})
+	cases := []struct{ tool, path, text, code, want string }{
+		{"ensure_server", "ensure", "busy, try again in a moment", "busy", "BUSY"},
+		{"restart_server", "restart", "busy, try again in a moment", "busy", "BUSY"},
+		{"stop_server", "stop", "busy, try again in a moment", "busy", "BUSY"},
+		{"ensure_server", "ensure", "port is in use by another process: node", "port_busy", "PORT_BUSY"},
+		{"stop_server", "stop", "stopped, but the daemon could not save that it should stay stopped: disk full", "not_saved", "NOT_SAVED"},
+	}
+	for _, c := range cases {
+		f := &fakeDaemon{
+			state:   api.State{Servers: []api.View{{Name: "web", Status: api.Stopping}}},
+			replies: map[string]fakeReply{"POST /api/servers/web/" + c.path: refusal(c.text, c.code, c.code == "busy")},
+		}
+		cs := connect(t, startFake(t, state, f), Options{Mode: Full})
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: map[string]any{"name": "web"}})
 		if err != nil {
-			t.Fatalf("%s: %v", tool, err)
+			t.Fatalf("%s: %v", c.tool, err)
 		}
 		var text strings.Builder
 		for _, c := range res.Content {
@@ -689,16 +699,16 @@ func TestBusyReplyIsRetryable(t *testing.T) {
 				text.WriteString(tc.Text)
 			}
 		}
-		if !res.IsError || text.String() != "busy, try again in a moment" {
-			t.Errorf("%s = %q (error %v), want the busy text as an error", tool, text.String(), res.IsError)
+		if !res.IsError || text.String() != c.text {
+			t.Errorf("%s = %q (error %v), want %q as an error", c.tool, text.String(), res.IsError, c.text)
 		}
 		var out struct {
 			Code      string `json:"code"`
 			Retryable bool   `json:"retryable"`
 		}
 		raw, _ := json.Marshal(res.StructuredContent)
-		if err := json.Unmarshal(raw, &out); err != nil || out.Code != "BUSY" || !out.Retryable {
-			t.Errorf("%s structured %s, want code BUSY and retryable", tool, raw)
+		if err := json.Unmarshal(raw, &out); err != nil || out.Code != c.want || out.Retryable != (c.want == "BUSY") {
+			t.Errorf("%s structured %s, want code %s", c.tool, raw, c.want)
 		}
 	}
 }

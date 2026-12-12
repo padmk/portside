@@ -11,9 +11,6 @@ type EnsureRequest struct {
 	// Dir is the caller's checkout; another checkout of the same repository
 	// gets a temporary copy of the server.
 	Dir string `json:"dir,omitempty"`
-	// Wait is refused: a start that waits sends its wait with it (a bulk
-	// request's wait).
-	Wait bool `json:"wait,omitempty"`
 }
 
 // BulkRequest is a bulk action's request: its targets are every server
@@ -35,7 +32,8 @@ type BulkRequest struct {
 type BulkResult struct {
 	Name  string `json:"name"`
 	Error string `json:"error,omitempty"`
-	// Code and Retryable mark a busy target as fail marks a busy reply.
+	// Code and Retryable mark a target's error as fail marks a reply's:
+	// "busy" (retryable), "port_busy" or "not_saved".
 	Code      string `json:"code,omitempty"`
 	Retryable bool   `json:"retryable,omitempty"`
 	// Server is a target's view once a request that waits answered it

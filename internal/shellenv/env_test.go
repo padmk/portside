@@ -21,3 +21,25 @@ func TestLaunchEnvDisablesComposeMenu(t *testing.T) {
 		t.Errorf("non-compose COMPOSE_MENU=%s", got)
 	}
 }
+
+func TestDaemonEnvironDropsServiceStartVariables(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "abc")
+	t.Setenv("LISTEN_FDS", "1")
+	t.Setenv("XPC_SERVICE_NAME", "application.test.1.1")
+	t.Setenv("LISTEN_ADDR", "127.0.0.1")
+	for _, k := range []string{"_", "PWD", "OLDPWD", "SHLVL"} {
+		t.Setenv(k, "/bin/"+k)
+	}
+	env := DaemonEnviron()
+	for _, k := range []string{"INVOCATION_ID", "LISTEN_FDS", "XPC_SERVICE_NAME", "_", "PWD", "OLDPWD", "SHLVL"} {
+		if v := Lookup(env, k); v != "" {
+			t.Errorf("%s=%s kept", k, v)
+		}
+	}
+	if Lookup(env, "LISTEN_ADDR") != "127.0.0.1" || Lookup(env, "PATH") == "" {
+		t.Error("a user variable was dropped")
+	}
+	if env, _ := (&Cache{}).Cached(true); Lookup(env, "INVOCATION_ID") != "" {
+		t.Error("the daemon's own environment keeps INVOCATION_ID")
+	}
+}

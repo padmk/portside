@@ -95,11 +95,12 @@ func TestGroupTargets(t *testing.T) {
 		// A disabled member stays stopped; a member with a process or a
 		// start under way is not started again.
 		{"start", []string{"api", "migrate", "queue", "cron"}},
-		// Stop and restart leave stopped, done and crashed members without
-		// a pending restart alone, and a stopping one; a stop cancels the
-		// start that follows a stopping member's restart.
+		// Stop leaves stopped, done and crashed members without a pending
+		// restart alone, and a stopping one; it cancels the start that
+		// follows a stopping member's restart. Restart takes only running
+		// members: the daemon answers the others busy.
 		{"stop", []string{"web", "queue", "cache", "search", "proxy"}},
-		{"restart", []string{"web", "queue", "cache", "search"}},
+		{"restart", []string{"web"}},
 		{"delete", nil},
 	}
 	for _, tt := range tests {
@@ -132,11 +133,11 @@ func TestViewRules(t *testing.T) {
 		{"stopped, port held", View{Status: Stopped, External: holder},
 			rules{Display: DisplayExternal, CanStart: true}},
 		{"starting, waiting for its dependencies", View{Status: Starting},
-			rules{Display: "starting", CanStop: true, CanRestart: true}},
+			rules{Display: "starting", CanStop: true}},
 		{"starting, process launched", View{Status: Starting, PID: 4242},
-			rules{Display: "starting", HasProcess: true, IsUp: true, CanStop: true, CanRestart: true}},
+			rules{Display: "starting", HasProcess: true, IsUp: true, CanStop: true}},
 		{"task running", View{Status: Starting, Oneshot: true, PID: 4242},
-			rules{Display: "starting", HasProcess: true, IsUp: true, CanStop: true, CanRestart: true}},
+			rules{Display: "starting", HasProcess: true, IsUp: true, CanStop: true}},
 		{"running", View{Status: Running, PID: 4242},
 			rules{Display: "running", HasProcess: true, IsUp: true, CanStop: true, CanRestart: true}},
 		{"running, unready", View{Status: Running, PID: 4242, Unready: true},
@@ -148,13 +149,13 @@ func TestViewRules(t *testing.T) {
 		{"crashed", View{Status: Crashed},
 			rules{Display: "crashed", CanStart: true}},
 		{"crashed, restart pending", View{Status: Crashed, RestartPending: true},
-			rules{Display: "crashed", CanStart: true, CanStop: true, CanRestart: true}},
+			rules{Display: "crashed", CanStart: true, CanStop: true}},
 		{"crashed, restart pending, port held", View{Status: Crashed, RestartPending: true, External: holder},
-			rules{Display: "crashed", CanStart: true, CanStop: true, CanRestart: true, HeldWhileRetrying: true}},
+			rules{Display: "crashed", CanStart: true, CanStop: true, HeldWhileRetrying: true}},
 		{"exited", View{Status: Exited},
 			rules{Display: "exited", CanStart: true}},
 		{"exited, restart pending", View{Status: Exited, RestartPending: true},
-			rules{Display: "exited", CanStart: true, CanStop: true, CanRestart: true}},
+			rules{Display: "exited", CanStart: true, CanStop: true}},
 		{"task done", View{Status: Exited, Oneshot: true, Done: true},
 			rules{Display: DisplayDone, CanStart: true}},
 		{"blocked", View{Status: Blocked, External: holder},

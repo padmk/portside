@@ -11,10 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
+	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/signing"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 // After a bulk action, only a lost connection to the daemon reads as the
@@ -174,15 +175,48 @@ func TestWaitPrintsFromTheBulkAnswer(t *testing.T) {
 	}
 }
 
+// `up --wait` against a daemon older than MinAPI, which would ignore the
+// wait and answer before readiness, fails before anything starts.
+func TestUpWaitRefusesAnOlderDaemon(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(app.Env("PORT"), "17999")
+	t.Setenv(app.Env("STATE_DIR"), dir)
+	token, epoch := signing.RandomHex(32), signing.NewEpoch()
+	if err := os.WriteFile(filepath.Join(dir, paths.TokenName), []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/api/health" {
+			return nil, errors.New("unexpected request " + r.URL.Path)
+		}
+		data := []byte(`{"app":"` + app.ID + `","version":"0.12.2"}`)
+		w := httptest.NewRecorder()
+		signing.ProveReply(w.Header(), r.Header, token, epoch, http.StatusOK, data)
+		_, _ = w.Write(data)
+		return w.Result(), nil
+	})
+	e, _, _ := testEnv(filepath.Join(dir, "config.toml"))
+	var older *api.OlderAPIError
+	if err := cmdUp(e, []string{"--wait", "web"}); !errors.As(err, &older) {
+		t.Fatalf("up --wait = %v, want the older-daemon error", err)
+	}
+}
+
 // A Stop whose server ended but whose intent could not be saved says the
-// server stopped, as a warning; other failures stay failures.
-func TestStopNotSavedIsAWarning(t *testing.T) {
+// server stopped, as a warning; a held port gets the hint; other failures
+// stay failures.
+func TestFailureLineReadsCodes(t *testing.T) {
 	e, _, _ := testEnv(t.TempDir() + "/c.toml")
-	got := failureLine(e, "web", supervisor.StopNotSaved+": disk full; it may start again when the daemon restarts")
-	if got != "! web stopped, but the state could not be saved: disk full; it may start again when the daemon restarts" {
+	msg := "stopped, but the daemon could not save that it should stay stopped: disk full"
+	if got := failureLine(e, api.BulkResult{Name: "web", Error: msg, Code: client.CodeNotSaved}); got != "! web "+msg {
 		t.Errorf("stop not saved: %q", got)
 	}
-	if got := failureLine(e, "web", "its helper did not answer"); got != "✗ web: its helper did not answer" {
+	if got := failureLine(e, api.BulkResult{Name: "web", Error: "port is in use by another process: node", Code: client.CodePortBusy}); got != "✗ web: port is in use by another process: node"+portHint {
+		t.Errorf("port busy: %q", got)
+	}
+	if got := failureLine(e, api.BulkResult{Name: "web", Error: msg}); got != "✗ web: "+msg {
 		t.Errorf("failure: %q", got)
 	}
 }

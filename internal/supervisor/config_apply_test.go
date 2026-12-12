@@ -39,7 +39,7 @@ func TestConfigEditAfterAdmissionDoesNotMixIntoTheLaunch(t *testing.T) {
 			// loop applies it at a later step, after this spec is built, so
 			// the spec holds the admitted definition.
 			applied = true
-			go s.Apply(&edited)
+			go s.apply(&edited)
 		}
 		build := spec(run, l)
 		if build == nil {
@@ -163,7 +163,7 @@ func TestRefusedEditLeavesTheRowOnItsDefinition(t *testing.T) {
 	}}}
 	s := testSupervisor(t, cfg, stateDir(t))
 	s.Shutdown(nil)
-	s.Apply(&config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{
+	s.apply(&config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{
 		Name: "web", Cmd: "sleep 61", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second,
 	}}})
 	if v, ok := s.Lookup("web"); !ok || v.Cmd != "sleep 60" {

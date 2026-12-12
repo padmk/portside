@@ -18,9 +18,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/padmk/portside/internal/api"
-	"github.com/padmk/portside/internal/browser"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/tui/ui"
+	"github.com/padmk/portside/internal/viewfmt"
 )
 
 // Request sends one API request bounded by the terminal UI's request
@@ -175,12 +175,12 @@ func Open(what, u string) tea.Cmd {
 	if u == "" {
 		return ui.Notice(ui.LevelError, "open "+what+": no address available")
 	}
-	args := browser.Command(runtime.GOOS, os.Getenv, u)
+	args := viewfmt.BrowserCommand(runtime.GOOS, os.Getenv, u)
 	if len(args) == 0 {
 		return Copy(u)
 	}
 	return func() tea.Msg {
-		if err := browser.Open(args); err != nil {
+		if err := viewfmt.OpenBrowser(args); err != nil {
 			return ui.NoticeMsg{Level: ui.LevelError, Text: fmt.Sprintf("open %s: %v", what, err)}
 		}
 		return ui.NoticeMsg{Level: ui.LevelSuccess, Text: "opened " + u + " in the browser"}

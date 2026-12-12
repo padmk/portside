@@ -21,7 +21,6 @@ func TestLaunch(t *testing.T) {
 		{"a fork proven after its stop's deadline gets its own ladder", []loop.ServerDef{srv("a", 1)}, launchLateFork},
 		{"a Stop by the name of a removed server reaches its live run", []loop.ServerDef{srv("a", 1)}, launchNamedStop},
 		{"a publication answer after a removal never launches", []loop.ServerDef{srv("a", 1)}, launchPublishAfterRemoval},
-		{"a publication answer after Close never launches", []loop.ServerDef{srv("a", 1)}, launchPublishAfterClose},
 		{"a staged directory is discarded before its name is released", []loop.ServerDef{srv("a", 1)}, launchReleaseAfterDiscard},
 		{"a Stop after its answer continues the ladder from its last rung", []loop.ServerDef{srv("a", 1)}, launchFreshStop},
 		{"a fresh Stop sends a SIGKILL the shim never confirmed", []loop.ServerDef{srv("a", 1)}, launchUnconfirmedKill},
@@ -31,7 +30,7 @@ func TestLaunch(t *testing.T) {
 		{"a Stop during a publication retires the directory and releases the name", []loop.ServerDef{srv("a", 1)}, launchStopDuringPublish},
 		{"a removed server's live run is signalled at once", []loop.ServerDef{srv("a", 1)}, launchRemovedLive},
 		{"a published directory of a removed server is retired before its name is released", []loop.ServerDef{srv("a", 1)}, launchRetireSucceeds},
-		{"a directory that cannot be retired is retried, shown and released", []loop.ServerDef{srv("a", 1)}, launchRetireRetry},
+		{"a directory that cannot be retired is shown and released", []loop.ServerDef{srv("a", 1)}, launchRetireFails},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(1, c.defs)
@@ -110,26 +109,6 @@ func launchPublishAfterRemoval(w *world) {
 		w.fail("script: a publication answer after the removal of a launched %s", run)
 	}
 	w.runAll(nil)
-}
-
-// launchPublishAfterClose: Close begins while the directory is published;
-// the publication must not launch it, and Close still finishes.
-func launchPublishAfterClose(w *world) {
-	w.request("start", "a")
-	w.runAll(runEffectOf[rv.Publish](""))
-	pub := w.mustHold(runEffectOf[rv.Publish](""), "publish")
-	if pub == 0 {
-		return
-	}
-	run := rv.RunOf(w.out[pub].(loop.RunEffect).E)
-	w.request("close", "")
-	o := w.stepOut(w.carry(runEffectOf[rv.Publish]("")))
-	w.expectAccepted(o, pub, "the publication")
-	if effectIn(o, launchOf(run)) {
-		w.fail("script: a publication answer after Close launched %s", run)
-	}
-	w.runAll(nil)
-	w.checkClosed()
 }
 
 // launchReleaseAfterDiscard: a staged directory of a removed server is

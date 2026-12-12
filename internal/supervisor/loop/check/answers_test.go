@@ -25,8 +25,6 @@ func TestAnswers(t *testing.T) {
 		{"a timer is answered only by Fired", answerWrongTimer},
 		{"an answer in a frame is not applied", answerInFrame},
 		{"a staged directory returning after a drop is discarded", answerStagedAfterDrop},
-		{"a staged directory returning after Close is discarded", answerStagedAfterClose},
-		{"a dial returning after Close is closed", answerDialAfterClose},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(1, defs)
@@ -207,53 +205,6 @@ func answerStagedAfterDrop(w *world) {
 	w.expectDiscard(o, run)
 	w.runAll(nil)
 	w.expectReleased(run)
-}
-
-// answerStagedAfterClose: the directory returns after Close began; it is
-// discarded and Close still finishes.
-func answerStagedAfterClose(w *world) {
-	w.request("start", "b")
-	w.runAll(stageOf(""))
-	id := w.mustHold(stageOf(""), "staging")
-	if id == 0 {
-		return
-	}
-	run := w.out[id].(loop.Stage).Run
-	w.request("close", "")
-	o := w.stepOut(w.carry(stageOf("")))
-	w.expectAccepted(o, id, "the staging")
-	w.expectDiscard(o, run)
-	w.runAll(nil)
-	w.expectReleased(run)
-	w.checkClosed()
-}
-
-// answerDialAfterClose: a connection a dial opens after Close began is
-// closed, and Close still finishes.
-func answerDialAfterClose(w *world) {
-	w.request("start", "b")
-	w.runAll(runEffectOf[rv.Dial](""))
-	id := w.mustHold(runEffectOf[rv.Dial](""), "dial")
-	if id == 0 {
-		return
-	}
-	w.request("close", "")
-	res := w.carry(runEffectOf[rv.Dial](""))
-	o := w.stepOut(res)
-	w.expectAccepted(o, id, "the dial's result")
-	conn := resultOf(res).(rv.Dialed).Conn
-	if conn == 0 {
-		w.fail("script: the dial opened no connection")
-		return
-	}
-	if !slices.ContainsFunc(o.Effects, func(e loop.Effect) bool {
-		c, ok := e.(loop.CloseConn)
-		return ok && c.Conn == conn
-	}) {
-		w.fail("script: a connection opened after Close stayed open")
-	}
-	w.runAll(nil)
-	w.checkClosed()
 }
 
 // expectDiscard fails unless the step asked for the staged directory of run

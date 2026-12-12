@@ -6,8 +6,6 @@
 package shimclient
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,13 +41,6 @@ const (
 
 // inventoryWorkers bounds the inventory's concurrent spec.json reads.
 const inventoryWorkers = 8
-
-// NewID is a new run id: 16 hex characters from crypto/rand.
-func NewID() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
-	return hex.EncodeToString(b[:])
-}
 
 // Staged is a run directory from d1 on: its lock is held through Lock
 // until the shim inherits it.

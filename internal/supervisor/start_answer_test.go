@@ -23,9 +23,6 @@ func TestFailedStartCarriesExitAndOutput(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exited with code 3") || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("the start's error %v, want the exit and the output", err)
 	}
-	if err := s.startErr("web", loop.Outcome{Kind: loop.Unresolved}); err != nil {
-		t.Fatalf("an unresolved launch counts as started, got %v", err)
-	}
 }
 
 // A plain Start or Restart that failed on the run it spawned (its outcome

@@ -255,7 +255,7 @@ func TestNewScheduleDoesNotRunAtOnce(t *testing.T) {
 	added, _ := scheduleConfig(t)
 	added.Env = cfg.Env
 	added.Servers[0].Schedule = every(t, "0 12 * * *")
-	s.Apply(added)
+	s.apply(added)
 	s.checkSchedules()
 	drainOutbox(t, s)
 	if next, _ := scheduleTimes(s, "job"); !next.Equal(time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local)) {
@@ -266,7 +266,7 @@ func TestNewScheduleDoesNotRunAtOnce(t *testing.T) {
 	changed, _ := scheduleConfig(t)
 	changed.Env = cfg.Env
 	changed.Servers[0].Schedule = every(t, "15 * * * *")
-	s.Apply(changed)
+	s.apply(changed)
 	s.checkSchedules()
 	drainOutbox(t, s)
 	if n := runCount(t, runs); n != 0 {

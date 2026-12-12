@@ -76,7 +76,7 @@ func TestMemoryLimitStops(t *testing.T) {
 	notes := make(chan string, 4)
 	cfg := *s.Config()
 	cfg.Notify = true
-	s.Apply(&cfg)
+	s.apply(&cfg)
 	s.mu.Lock()
 	s.notifier = func(title, msg string) { notes <- title + ": " + msg }
 	s.mu.Unlock()
@@ -93,7 +93,7 @@ func TestMemoryLimitStops(t *testing.T) {
 	sampleUsage(s)
 	waitFor(t, "the stop over the limit", func() bool { v := viewOf(s, "web"); return v.Note == memoryNote && !v.Wanted })
 	sampleUsage(s) // a second sample during or after the stop sends nothing more
-	waitMemoryStatus(t, s, api.Crashed)
+	waitMemoryStatus(t, s, api.Stopped)
 	if v := viewOf(s, "web"); v.Note != memoryNote || v.Wanted || v.RestartPending {
 		t.Fatalf("after the stop: %+v", v)
 	}
@@ -126,7 +126,7 @@ func TestMemoryLimitStaysStopped(t *testing.T) {
 	sampleUsage(s)
 	waitOutput(t, s, "web", "stopped: "+memoryNote)
 	time.Sleep(1500 * time.Millisecond) // longer than the first restart delay
-	if v := viewOf(s, "web"); v.Status != api.Crashed || v.PID != 0 || v.Wanted || v.RestartPending || v.Note != memoryNote {
+	if v := viewOf(s, "web"); v.Status != api.Stopped || v.PID != 0 || v.Wanted || v.RestartPending || v.Note != memoryNote {
 		t.Fatalf("after the stop: %+v", v)
 	}
 	if got := hookCalls(t, calls, 5*time.Second); len(got) != 1 {
@@ -174,7 +174,7 @@ func TestMemoryLimitStopsATask(t *testing.T) {
 	waitOutput(t, s, "web", memoryUp)
 	rss.Store(2.3e9)
 	sampleUsage(s)
-	waitMemoryStatus(t, s, api.Crashed)
+	waitMemoryStatus(t, s, api.Stopped)
 	if v := viewOf(s, "web"); v.Note != memoryNote || v.Done {
 		t.Fatalf("task over its limit: %+v", v)
 	}

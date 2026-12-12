@@ -4,7 +4,7 @@ import type { Key } from '../i18n'
 import { closeServer, onContainersPage, openContainers, selectServer } from '../state/route'
 import { closeDialog, openAddServer, openDialog, showTerminal } from '../state/ui'
 import { isPaletteKey, isSettingsKey, paletteKey, settingsMod } from '../ui/keys'
-import { restartServer, toggleServer } from '../features/servers/actions'
+import { restartServer, startServer, toggleServer } from '../features/servers/actions'
 import {
   buildSections,
   clearFilters,
@@ -184,10 +184,9 @@ export function useShortcuts(servers: ServerView[], groups: string[], selectedNa
           if (current) toggleServer(current)
           break
         case 'r':
-          // Also brings back a crashed or exited server, like its Restart button.
-          if (current && (current.status === 'running' || current.status === 'starting' || current.status === 'crashed' || current.status === 'exited')) {
-            restartServer(current.name)
-          }
+          // Restarts what the daemon takes a restart of, and brings back a crashed or exited server.
+          if (current?.canRestart) restartServer(current.name)
+          else if (current?.canStart && (current.status === 'crashed' || current.status === 'exited')) startServer(current.name)
           break
         case 'o':
           if (current?.url && current.isUp) window.open(current.url, '_blank', 'noreferrer')

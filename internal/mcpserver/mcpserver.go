@@ -70,10 +70,42 @@ func framed(text, output string) string {
 	return text + "\n" + untrustedNote + "\n" + strings.TrimRight(output, "\n")
 }
 
-// busyResult answers a request the daemon refused as busy: an error result
-// with the daemon's text, which agents tell by code BUSY and retry.
-func busyResult(err error) (*mcp.CallToolResult, Server, error) {
-	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, Server{Code: "BUSY", Retryable: true}, nil
+// agentCodes are the codes agents read for the daemon's refusal codes.
+var agentCodes = map[string]string{client.CodeBusy: "BUSY", client.CodePortBusy: "PORT_BUSY", client.CodeNotSaved: "NOT_SAVED"}
+
+// refusal is a call the daemon refused with a code, as the structured
+// result of a tool that changes something carries it.
+type refusal struct {
+	Code      string `json:"code"`
+	Retryable bool   `json:"retryable,omitempty"`
+}
+
+// refused is the daemon's refusal in err, ok false for an error that
+// carries no code.
+func refused(err error) (r refusal, ok bool) {
+	var e *client.APIError
+	if !errors.As(err, &e) {
+		return r, false
+	}
+	r.Code, ok = agentCodes[e.Code]
+	r.Retryable = e.Code == client.CodeBusy && e.Retryable
+	return r, ok
+}
+
+// errorResult is an error result with text.
+func errorResult(text string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+}
+
+// refusedServer answers a server tool's call the daemon refused with a
+// code: an error result with the daemon's text and the code in the
+// structured result. ok is false for an error that carries no code.
+func refusedServer(err error) (res *mcp.CallToolResult, s Server, ok bool) {
+	r, ok := refused(err)
+	if !ok {
+		return nil, s, false
+	}
+	return errorResult(err.Error()), Server{Code: r.Code, Retryable: r.Retryable}, true
 }
 
 // startFailure is a failed start or restart: the daemon's message on the
@@ -228,8 +260,8 @@ type Server struct {
 	Temporary  bool        `json:"temporary,omitempty" jsonschema:"a copy of the configured server origin running in another checkout; removed when stopped or when the checkout is deleted"`
 	Origin     string      `json:"origin,omitempty" jsonschema:"the configured server a temporary server copies"`
 	Worktree   string      `json:"worktree,omitempty" jsonschema:"the checkout a temporary server runs in"`
-	Code       string      `json:"code,omitempty" jsonschema:"BUSY when the request was refused because the server or the daemon is in the middle of another change"`
-	Retryable  bool        `json:"retryable,omitempty" jsonschema:"set with code: the same call may succeed when repeated in a moment"`
+	Code       string      `json:"code,omitempty" jsonschema:"set when the daemon refused the call: BUSY (the server or the daemon is in the middle of another change), PORT_BUSY (another process holds the server's port) or NOT_SAVED (the server stopped, but the daemon could not save that it should stay stopped)"`
+	Retryable  bool        `json:"retryable,omitempty" jsonschema:"set with code BUSY: the same call may succeed when repeated in a moment"`
 }
 
 // Container is the compact view of a container returned to agents.
@@ -477,9 +509,10 @@ func (t *tools) ensure(ctx context.Context, _ *mcp.CallToolRequest, in ensureSer
 	wctx, cancel := client.Waiting(ctx, timeout)
 	defer cancel()
 	s, err := t.ensureBy(wctx, in, timeout)
+	if res, r, ok := refusedServer(err); ok {
+		return res, r, nil
+	}
 	switch {
-	case client.IsBusy(err):
-		return busyResult(err)
 	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
 		err = fmt.Errorf("%s: not ready after %s: the daemon did not answer in time (%w)", in.Name, timeout, err)
 	}
@@ -513,9 +546,9 @@ func (t *tools) ensureBy(ctx context.Context, in ensureServerIn, timeout time.Du
 	}
 	var v api.View
 	if err := g.c.Do(ctx, http.MethodPost, "/api/servers/"+url.PathEscape(in.Name)+"/ensure", body, &v); err != nil {
-		// A refused dir and a busy refusal have nothing in the logs to read.
+		// A refused dir and a refusal with a code have nothing in the logs to read.
 		var apiErr *client.APIError
-		if client.IsBusy(err) || in.Dir != "" && errors.As(err, &apiErr) && apiErr.Status != http.StatusConflict {
+		if _, coded := refused(err); coded || in.Dir != "" && errors.As(err, &apiErr) && apiErr.Status != http.StatusConflict {
 			return Server{}, err
 		}
 		return Server{}, startFailure(err)
@@ -560,8 +593,8 @@ func (t *tools) restart(ctx context.Context, _ *mcp.CallToolRequest, in ensureIn
 	defer cancel()
 	var v api.View
 	if err := g.c.Do(wctx, http.MethodPost, "/api/servers/"+url.PathEscape(in.Name)+"/restart", map[string]string{"timeout": timeout}, &v); err != nil {
-		if client.IsBusy(err) {
-			return busyResult(err)
+		if res, r, ok := refusedServer(err); ok {
+			return res, r, nil
 		}
 		return nil, Server{}, startFailure(err)
 	}
@@ -572,8 +605,8 @@ func (t *tools) restart(ctx context.Context, _ *mcp.CallToolRequest, in ensureIn
 
 func (t *tools) stop(ctx context.Context, _ *mcp.CallToolRequest, in nameIn) (*mcp.CallToolResult, Server, error) {
 	s, err := t.action(ctx, in, "stop")
-	if client.IsBusy(err) {
-		return busyResult(err)
+	if res, r, ok := refusedServer(err); ok {
+		return res, r, nil
 	}
 	return nil, s, err
 }
@@ -751,6 +784,9 @@ func (t *tools) containerAction(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return nil, nil, err
 	}
 	result, err := g.c.ContainerAction(ctx, in.Name, in.Action, in.Build, in.Pull)
+	if r, ok := refused(err); ok {
+		return errorResult(err.Error()), r, nil
+	}
 	text := framed("Container "+in.Name+": "+in.Action+" completed", result.Output)
 	if err != nil {
 		text = framed(err.Error(), result.Output)

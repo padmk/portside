@@ -301,7 +301,7 @@ func TestOwnEnvironment(t *testing.T) {
 	for _, own := range []bool{false, true} {
 		cfg := *s.Config()
 		cfg.OwnEnv = own
-		s.Apply(&cfg)
+		s.apply(&cfg)
 		_ = os.Remove(file)
 		if err := s.Start("web", StartOptions{}); err != nil {
 			t.Fatal(err)

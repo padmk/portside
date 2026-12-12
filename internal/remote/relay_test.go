@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/padmk/portside/internal/csp"
 	"github.com/padmk/portside/internal/share"
 	"github.com/padmk/portside/internal/signing"
 )
@@ -29,8 +28,8 @@ func TestSanitizeRelayed(t *testing.T) {
 		h.Set(k, "x")
 	}
 	sanitizeRelayed(h)
-	if got := h.Get("Content-Security-Policy"); got != csp.Untrusted {
-		t.Errorf("Content-Security-Policy = %q, want %q", got, csp.Untrusted)
+	if got := h.Get("Content-Security-Policy"); got != UntrustedCSP {
+		t.Errorf("Content-Security-Policy = %q, want %q", got, UntrustedCSP)
 	}
 	if got := h.Values("Content-Security-Policy"); len(got) != 1 {
 		t.Errorf("Content-Security-Policy has %d values, want the sandbox alone", len(got))

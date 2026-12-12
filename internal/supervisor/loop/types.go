@@ -283,18 +283,16 @@ const (
 	// run is gone and the committed image lacks the server; a Shutdown's
 	// final image is written; a Close finished.
 	OK OutcomeKind = iota + 1
-	// Refused: the loop has closed, or a start was refused for a reason
-	// a retry does not change (Err says why).
+	// Refused: a start was refused for a reason a retry does not change,
+	// or the shell asked for a second Shutdown or Close (Err says why).
 	Refused
 	// Unknown: no server has that name.
 	Unknown
-	// Withdrawn: a Stop ended the start before a run was spawned.
+	// Withdrawn: a Stop ended the start before its run was ready
+	// (ErrStoppedNotReady).
 	Withdrawn
 	// Failed: the start failed; Err says why.
 	Failed
-	// Unresolved: the run was spawned but no session proved it before
-	// the answer was due; it continues under the ordinary probe.
-	Unresolved
 	// Superseded: a Start wanted the server again before the Stop ended.
 	Superseded
 	// SaveFailed: the run is gone but the image that keeps it stopped
@@ -306,8 +304,8 @@ const (
 	// PortBusy: the start failed because another server's run holds the
 	// port.
 	PortBusy
-	// Removed: a reload or a dismiss removed the server before its start
-	// ran. Callers return no error for it.
+	// Removed: a reload or a dismiss removed the server before its run
+	// was ready (ErrRemovedNotReady).
 	Removed
 	// RunChanged: Stop.Run is no longer the server's live run.
 	RunChanged

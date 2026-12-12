@@ -11,9 +11,11 @@ import (
 // the answers of a step right after it publishes that step's snapshot.
 const AnswerGrace = time.Second
 
-// Errors of a request to the host.
+// Errors of a request to the host. A host that has ended answers ErrBusy,
+// as the loop answers a request while the daemon stops: the caller may
+// send it again, and it reaches the next daemon.
 var (
-	ErrClosed   = errors.New(loop.ErrClosed)
+	ErrBusy     = errors.New(loop.ErrBusy)
 	ErrNoAnswer = errors.New("the daemon did not answer in time")
 )
 
@@ -26,6 +28,14 @@ func (h *Host) Post(f func()) bool {
 		return false
 	}
 }
+
+// Fence refuses every Start and Restart admitted from now on (Fenced),
+// before the loop has seen the shutdown that follows.
+func (h *Host) Fence() { h.fenced.Store(true) }
+
+// Fenced reports whether Fence was called: an admission on the host
+// goroutine that sees false ran before the shutdown was accepted.
+func (h *Host) Fenced() bool { return h.fenced.Load() }
 
 // waiter registers a new waiter on the host goroutine.
 func (h *Host) Waiter() (loop.WaiterID, <-chan loop.Outcome) {
@@ -68,7 +78,7 @@ func Call[T any](h *Host, deadline time.Time, f func(*Host) T) (T, error) {
 		ch <- v
 	}:
 	case <-h.done:
-		return zero, ErrClosed
+		return zero, ErrBusy
 	case <-timer.C:
 		return zero, ErrNoAnswer
 	}
@@ -80,7 +90,7 @@ func Call[T any](h *Host, deadline time.Time, f func(*Host) T) (T, error) {
 		case v := <-ch: // f ran before the host ended
 			return v, nil
 		default:
-			return zero, ErrClosed
+			return zero, ErrBusy
 		}
 	case <-timer.C:
 		return zero, ErrNoAnswer
@@ -108,7 +118,7 @@ func (h *Host) Ask(deadline time.Time, mk func(loop.WaiterID) loop.Event) (loop.
 		case o := <-ch: // the loop answers every waiter before it closes
 			return o, nil
 		default:
-			return loop.Outcome{}, ErrClosed
+			return loop.Outcome{}, ErrBusy
 		}
 	case <-timer.C:
 		return loop.Outcome{}, ErrNoAnswer
@@ -119,7 +129,7 @@ func (h *Host) Ask(deadline time.Time, mk func(loop.WaiterID) loop.Event) (loop.
 // deadline passed.
 func (h *Host) Close(deadline time.Time) error {
 	o, err := h.Ask(deadline, func(w loop.WaiterID) loop.Event { return loop.Close{Waiter: w} })
-	if errors.Is(err, ErrClosed) {
+	if errors.Is(err, ErrBusy) { // the host has ended: it is closed
 		return nil
 	}
 	if err != nil {

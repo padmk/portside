@@ -234,17 +234,6 @@ unready_after = "30s"
 		cfg.Servers[0].Restart != RestartOnFailure || cfg.Servers[1].Restart != RestartNo {
 		t.Errorf("default restart policies: %+v, %v", cfg, err)
 	}
-	// retry_after is no longer read: a config that sets it (any value) still
-	// loads, with a warning that names each key and what to use instead.
-	cfg, err = Parse("/tmp/portside.toml", []byte("retry_after = \"-1m\"\n[servers.web]\ncmd = \"x\"\nretry_after = \"1m\"\n"))
-	if err != nil || len(cfg.Warnings) != 2 {
-		t.Fatalf("retry_after: %q, %v", cfg.Warnings, err)
-	}
-	for i, key := range []string{"retry_after", "servers.web.retry_after"} {
-		if w := cfg.Warnings[i]; !strings.HasPrefix(w, key+" has no effect") || !strings.Contains(w, `restart = "on-failure" or "always"`) {
-			t.Errorf("warning %d = %q", i, w)
-		}
-	}
 	for _, bad := range []string{`umask = "7"`, `umask = "0008"`, `umask = "u=rwx"`, `unready_after = "0s"`} {
 		if _, err := Parse("/tmp/portside.toml", []byte(bad+"\n[servers.web]\ncmd = \"x\"\n")); err == nil {
 			t.Errorf("%s loaded", bad)

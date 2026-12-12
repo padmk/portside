@@ -64,7 +64,7 @@ const envMarker = "__ENV_BEGIN__"
 // environments it returns nil while the volatile keys are being found.
 func (s *Cache) Cached(own bool) ([]string, map[string]bool) {
 	if own {
-		return os.Environ(), nil
+		return DaemonEnviron(), nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -86,7 +86,7 @@ func (s *Cache) Get(ctx context.Context, own bool, changed <-chan struct{}) []st
 		default:
 		}
 		if own {
-			return os.Environ()
+			return DaemonEnviron()
 		}
 		s.mu.Lock()
 		if s.env != nil && time.Since(s.fetched) < shellEnvTTL {
@@ -162,7 +162,7 @@ func (s *Cache) refresh(ctx context.Context, changed <-chan struct{}, done chan 
 	if env != nil {
 		s.env = env
 	} else if s.env == nil {
-		s.env = os.Environ()
+		s.env = DaemonEnviron()
 	}
 	s.fetched = time.Now()
 }
@@ -271,7 +271,7 @@ func readShell(sh string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, sh, args...)
 	cmd.Stdin = nil
 	cmd.WaitDelay = time.Second
-	cmd.Env = os.Environ()
+	cmd.Env = DaemonEnviron()
 	out, err := cmd.Output()
 	if err != nil && len(out) == 0 {
 		if ctx.Err() != nil {
@@ -392,6 +392,44 @@ func sessionValue(k, v string) bool {
 	}
 	// The socket of an agent that a shell started, in a temporary directory.
 	return k == "SSH_AUTH_SOCK" && strings.Contains(v, "/ssh-") && strings.HasPrefix(filepath.Base(v), "agent.")
+}
+
+// serviceStartVars are the variables a service manager sets for one start of
+// the daemon or that address the daemon's own job: systemd's per-start and
+// notification variables (systemd.exec(5), "Environment Variables in Spawned
+// Processes") and launchd's job name, which for a daemon an app started
+// names that app's launch, and the variables the shell that started the
+// daemon sets for its own process (`_`, `PWD`, `OLDPWD`, `SHLVL`). They
+// describe the daemon's start, not the user's setup, so servers never get
+// them.
+var serviceStartVars = map[string]bool{
+	"INVOCATION_ID": true, "JOURNAL_STREAM": true, "SYSTEMD_EXEC_PID": true,
+	"MAINPID": true, "MANAGERPID": true, "NOTIFY_SOCKET": true, "PIDFILE": true, "FDSTORE": true,
+	"LISTEN_FDS": true, "LISTEN_PID": true, "LISTEN_PIDFDID": true, "LISTEN_FDNAMES": true,
+	"WATCHDOG_PID": true, "WATCHDOG_USEC": true,
+	"SERVICE_RESULT": true, "EXIT_CODE": true, "EXIT_STATUS": true,
+	"MONITOR_SERVICE_RESULT": true, "MONITOR_EXIT_CODE": true, "MONITOR_EXIT_STATUS": true, "MONITOR_INVOCATION_ID": true, "MONITOR_UNIT": true,
+	"TRIGGER_UNIT": true, "TRIGGER_PATH": true, "TRIGGER_TIMER_REALTIME_USEC": true, "TRIGGER_TIMER_MONOTONIC_USEC": true,
+	"REMOTE_ADDR": true, "REMOTE_PORT": true,
+	"MEMORY_PRESSURE_WATCH": true, "MEMORY_PRESSURE_WRITE": true,
+	"XPC_SERVICE_NAME": true, "_": true, "PWD": true, "OLDPWD": true, "SHLVL": true,
+}
+
+// DaemonEnviron is the daemon's own environment without serviceStartVars:
+// the environment every server, hook and helper command builds on, and the
+// one a login shell is read with.
+func DaemonEnviron() []string {
+	return withoutServiceStart(os.Environ())
+}
+
+func withoutServiceStart(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); !serviceStartVars[k] {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // stablePath drops PATH entries made for one shell session, such as fnm's

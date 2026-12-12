@@ -250,19 +250,20 @@ func (v View) CanStop() bool {
 	return v.RestartPending
 }
 
-// CanRestart reports whether a restart has something to do: as CanStop,
-// except for a stopping server, which a restart under way already starts
-// again or a Stop has ended.
+// CanRestart reports whether the daemon takes a restart of a running
+// server: one that is not starting, stopping, outliving its stop's deadline
+// or waiting for its automatic restart, which the daemon answers busy.
 func (v View) CanRestart() bool {
 	if v.sent != nil {
 		return v.sent.CanRestart
 	}
-	return v.CanStop() && v.Status != Stopping
+	return v.Status == Running && !v.StopExpired && !v.RestartPending
 }
 
 // HeldWhileRetrying reports whether another process holds the port of a
-// server waiting for its automatic restart: taking the port over
-// is what starts it, since a plain start fails while the port is in use.
+// server waiting for its automatic restart: ending that process (the
+// port's kill action) lets it start, since a start fails while the port is
+// in use.
 func (v View) HeldWhileRetrying() bool {
 	if v.sent != nil {
 		return v.sent.HeldWhileRetrying

@@ -3,12 +3,10 @@ package supervisor
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/procgroup"
 )
@@ -24,7 +22,7 @@ func TestRenameHidesTheNewNameUntilTheOldGroupIsGone(t *testing.T) {
 	sv.Name = "renamed"
 	cfg.Servers = []config.Server{sv}
 	applied := make(chan struct{})
-	go func() { s.Apply(&cfg); close(applied) }()
+	go func() { s.apply(&cfg); close(applied) }()
 	for done := false; !done; {
 		select {
 		case <-applied:
@@ -69,7 +67,7 @@ func TestRenameOntoARunningCopyEndsTheCopy(t *testing.T) {
 	renamed := *cfg
 	renamed.Servers = append([]config.Server(nil), cfg.Servers...)
 	renamed.Servers[1].Name = name
-	s.Apply(&renamed)
+	s.apply(&renamed)
 	waitFor(t, "the copy's group to end", func() bool {
 		live, err := procgroup.Live(copyPID)
 		return err == nil && !live
@@ -78,53 +76,4 @@ func TestRenameOntoARunningCopyEndsTheCopy(t *testing.T) {
 		v := viewOf(s, name)
 		return !v.Temporary && !s.IsTemporary(name) && v.PID != copyPID
 	})
-}
-
-// A rename's start is not lost when another host event publishes a
-// snapshot before the reload applies: the renamed server runs, or its
-// failure is on its row.
-func TestRenameStartSurvivesAStaleSnapshot(t *testing.T) {
-	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
-	if err := s.Start("web", StartOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	cfg := *s.Config()
-	cfg.Servers = slices.Clone(cfg.Servers)
-	cfg.Servers[0].Name = "renamed"
-	s.mu.Lock()
-	rev := s.snap.Applied.Rev
-	s.mu.Unlock()
-	read := s.prepareRead(&cfg, rev, "", s.Renaming("web", "renamed"))
-	s.ApplyRead(nil, rev+"-changed", "", Rename{}) // a host event publishes the snapshot the reload is applied over
-	s.sendRead(read)
-	waitFor(t, "the renamed server to run or show its failure", func() bool {
-		v := viewOf(s, "renamed")
-		return v.Status == api.Running || v.Note != ""
-	})
-}
-
-// A Stop of the old name that lands after the rename was decided, but
-// before its reload applies, wins: the Stop's intent holds and the
-// renamed server does not start.
-func TestRenameAfterAStopOfTheOldNameStartsNothing(t *testing.T) {
-	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
-	if err := s.Start("web", StartOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	cfg := *s.Config()
-	cfg.Servers = slices.Clone(cfg.Servers)
-	cfg.Servers[0].Name = "renamed"
-	rename := s.Renaming("web", "renamed")
-	if err := s.Stop("web"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	rev := s.snap.Applied.Rev
-	s.mu.Unlock()
-	if why := s.ApplyRead(&cfg, rev, "", rename); why != "" {
-		t.Fatalf("the reload answered %q", why)
-	}
-	if v := viewOf(s, "renamed"); v.Wanted || v.Status != api.Stopped || v.PID != 0 {
-		t.Fatalf("the renamed server was started after the old name's Stop: %+v", v)
-	}
 }

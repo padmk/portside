@@ -4,7 +4,9 @@ import (
 	"os"
 	"testing"
 
+	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/shim"
+	"github.com/padmk/portside/internal/supervisor"
 )
 
 // The test binary is also the shim and its gate, as the daemon's binary is,
@@ -32,4 +34,17 @@ func shortStateDir(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
+}
+
+// openSupervisor is a supervisor for cfg in state with the inventory read
+// there, as a daemon's start opens it.
+func openSupervisor(cfg *config.Config, state string) *supervisor.Supervisor {
+	return supervisor.Open(cfg, state, supervisor.ReadInventory(state))
+}
+
+// applyConfig applies cfg to sup as a reload of the file revision already
+// applied does.
+func applyConfig(sup *supervisor.Supervisor, cfg *config.Config) {
+	rev, _ := sup.ConfigRead()
+	sup.ApplyRead(cfg, rev, "", supervisor.Rename{})
 }

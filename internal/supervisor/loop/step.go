@@ -11,13 +11,12 @@ func (s *State) Step(in Envelope) Out {
 	s.now = in.At
 	ev := in.Ev
 	if s.closed {
-		closed := Outcome{Kind: Refused, Err: ErrClosed}
 		if e, ok := ev.(StartTogether); ok {
 			for _, t := range e.Targets {
-				s.reply(t.Waiter, closed)
+				s.busy(t.Waiter)
 			}
 		} else {
-			s.reply(waiterOf(ev), closed)
+			s.busy(waiterOf(ev))
 		}
 		return s.take()
 	}
@@ -79,11 +78,8 @@ func (s *State) Step(in Envelope) Out {
 	return s.take()
 }
 
-// Errors of outcomes.
-const (
-	ErrShuttingDown = "the daemon is shutting down"
-	ErrClosed       = "the daemon has stopped"
-)
+// ErrShuttingDown is the error of a second Shutdown or Close.
+const ErrShuttingDown = "the daemon is shutting down"
 
 func waiterOf(ev Event) WaiterID {
 	switch e := ev.(type) {
@@ -122,7 +118,6 @@ func (s *State) settle() {
 			break
 		}
 	}
-	s.answerUnresolved()
 	s.forget()
 	s.sealCheck()
 	s.answer()
@@ -349,10 +344,6 @@ func (s *State) fired(e Fired) {
 	case tSaveRetry:
 		if s.save.retry == e.ID {
 			s.save.retry = 0
-		}
-	case tRetire:
-		if r := s.runs[t.run]; r != nil {
-			s.transitionLaunch(r, lBackoff{timer: e.ID})
 		}
 	}
 }

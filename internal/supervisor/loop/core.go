@@ -29,7 +29,7 @@ func (s *State) start(e Start, req Seq) {
 		return
 	}
 	// The guard comes before any intent or waiter changes.
-	if k := s.transition(sv); !s.serving() || k == inStop || k == inRestart || k == inRename {
+	if k := s.transition(sv); !s.serving() || k == inStop || k == inRestart {
 		s.busy(e.Waiter)
 		return
 	}
@@ -114,14 +114,21 @@ func (s *State) stop(e Stop) {
 		sv.Status, sv.Note, sv.Settled, sv.SettledAt = Stopped, "", sv.Stopped, s.now
 	}
 	sv.Start = nil
-	s.answerAll(sv, Outcome{Kind: Withdrawn})
+	s.answerAll(sv, Outcome{Kind: Withdrawn, Err: ErrStoppedNotReady})
 	if e.Waiter != 0 {
 		sv.StopWaiters = append(sv.StopWaiters, e.Waiter)
 	}
 	if r != nil {
-		// A restart's stop becomes this Stop: no start follows it.
+		// A restart's stop becomes this Stop: no start follows it. Another
+		// run of the record (one the inventory found next to it) stops too.
 		r.Restart = false
 		s.stopRun(r)
+		for _, x := range s.blockers(sv) {
+			if x != r && x.sv == sv && (x.Stop == nil || x.Stop.Expired) {
+				x.Restart = false
+				s.stopRun(x)
+			}
+		}
 	} else {
 		// A dropped namesake's run is waited for under this Stop's
 		// deadline.
@@ -188,10 +195,10 @@ func (s *State) report(rep runview.Report) {
 	case runview.SpawnFailed:
 		s.spawnFailed(x)
 	case runview.SpawnUnresolved:
-		// The start is answered once the step's ends are known (answerUnresolved).
+		// Its starts are answered by its proof (answer), its end
+		// (answerFirstFailure) or their caller's deadline.
 		if r := s.runs[x.Run]; r != nil && r.Phase == Spawning {
 			r.Phase = Live
-			r.unresolved = true
 		}
 	case runview.Signalled:
 		s.signalled(x)
@@ -234,6 +241,13 @@ func (s *State) held(x runview.Held) {
 			sv.Run = r.ID
 		}
 	}
+	if a := sv.Start; a != nil && a.Barrier == nil && sv.Run == r.ID && s.serves(sv) {
+		// A start asked while the record's run was another one that did
+		// not serve it (one that ended, found next to this one by the
+		// inventory) is served by this run instead of stopping it.
+		sv.Start = nil
+		bindReady(sv, r.ID)
+	}
 	if sv.Run == r.ID && r.Stop == nil && x.Status.Phase == core.Running {
 		sv.Status = Running
 	}
@@ -258,13 +272,19 @@ func (s *State) attach(x runview.Recorded) *Server {
 }
 
 // recorded applies an inventory run's verdict. A run that cannot be
-// attached is a dropped record of its own.
+// attached is a dropped record of its own. A verdict that is not pending
+// (a helper that did not answer within the reply wait, of another level,
+// or with an unreadable spec) answers the starts waiting for the run busy:
+// the run view probes it again, and they may retry.
 func (s *State) recorded(x runview.Recorded) {
 	r := s.runs[x.Run]
 	if r == nil {
 		r = s.introduce(x)
 	}
 	r.Held = false
+	if x.Why != runview.WhyPending {
+		s.answerStarts(r, Outcome{Kind: Busy, Err: ErrBusy})
+	}
 }
 
 // introduce makes the inventory run x the run of its record: the record it
@@ -308,9 +328,9 @@ func (s *State) spawnFailed(x runview.SpawnFailed) {
 		// A Restart asked for a fresh run after the Stop that cancelled
 		// the run: it spawns once the run is released.
 	case x.Why == runview.SpawnCancelled && !s.serving():
-		s.answerStarts(r, Outcome{Kind: Refused, Err: ErrShuttingDown})
+		s.answerStarts(r, Outcome{Kind: Busy, Err: ErrBusy})
 	case x.Why == runview.SpawnCancelled:
-		s.answerStarts(r, Outcome{Kind: Withdrawn})
+		s.answerStarts(r, Outcome{Kind: Withdrawn, Err: ErrStoppedNotReady})
 	default:
 		text, status, kind := spawnText(x.Why), Crashed, Failed
 		if f := r.Fail; f != nil && x.Why == runview.SpawnFailedStage {

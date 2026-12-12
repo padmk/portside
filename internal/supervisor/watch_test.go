@@ -92,7 +92,7 @@ func logText(s *Supervisor) string {
 }
 
 func triggerOf(s *Supervisor) string {
-	return triggerName(loopViewOf(s, "web").Trigger)
+	return triggerName(loopViewOf(s, "web").Round)
 }
 
 // watchedFiles returns web's status and the files its last scan found.
@@ -214,7 +214,7 @@ func TestWatchBaselineAfterPatternChange(t *testing.T) {
 	cfg := *s.Config()
 	cfg.Servers = []config.Server{cfg.Servers[0]}
 	cfg.Servers[0].Watch, _ = config.ParseWatch([]string{"src/**/*.py", "pyproject.toml"})
-	s.Apply(&cfg)
+	s.apply(&cfg)
 	for i := 1; i < 4; i++ {
 		s.checkWatches(t0.Add(time.Duration(i) * time.Second))
 	}

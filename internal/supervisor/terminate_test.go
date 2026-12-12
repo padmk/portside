@@ -186,7 +186,7 @@ func TestRecoverCrashStateAndLogs(t *testing.T) {
 	}
 	waitFor(t, "web crashed", func() bool { return viewOf(s, "web").Status == api.Crashed })
 	s.Shutdown(nil)
-	recovered := New(s.Config(), filepath.Dir(s.state))
+	recovered := openAt(s.Config(), filepath.Dir(s.state))
 	recovered.env.Store(os.Environ())
 	t.Cleanup(func() { recovered.Shutdown(nil) })
 	recovered.Recover()
@@ -215,7 +215,7 @@ func TestRenameStopsTheOldAndAddsTheNew(t *testing.T) {
 	cfg := *s.Config()
 	cfg.Servers = append([]config.Server(nil), cfg.Servers...)
 	cfg.Servers[0].Name = "renamed"
-	s.Apply(&cfg)
+	s.apply(&cfg)
 	waitFor(t, "the old server's group to end", func() bool { live, err := procgroup.Live(pgid); return err == nil && !live })
 	if v := viewOf(s, "renamed"); v.Status != api.Stopped || v.Wanted || v.PID != 0 {
 		t.Fatalf("renamed = %+v", v)
@@ -266,7 +266,7 @@ func TestEffectiveLaunchSettingsStale(t *testing.T) {
 	first := viewOf(s, "web").PID
 	cfg := *s.Config()
 	cfg.Env = map[string]string{"GLOBAL_TEST_VALUE": "changed"}
-	s.Apply(&cfg)
+	s.apply(&cfg)
 	waitFor(t, "web restarted", func() bool { v := viewOf(s, "web"); return v.PID != 0 && v.PID != first })
 	if viewOf(s, "web").Stale {
 		t.Fatal("stale after the restart the reload asked for")

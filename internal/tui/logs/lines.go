@@ -120,15 +120,6 @@ func (b *Buffer) Append(lines ...Line) {
 	}
 }
 
-// Extend replaces the last line.
-func (b *Buffer) Extend(l Line) {
-	if b.n == 0 {
-		b.Append(l)
-	} else {
-		b.lines[b.index(b.n-1)] = l
-	}
-}
-
 // Set replaces the line at index i.
 func (b *Buffer) Set(i int, l Line) { b.lines[b.index(i)] = l }
 

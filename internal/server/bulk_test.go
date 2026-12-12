@@ -48,7 +48,7 @@ func apiServer(t *testing.T, cfg *config.Config) (sup *supervisor.Supervisor, ca
 func newAPIServer(t *testing.T, cfg *config.Config, opt func(*Options)) (s *Server, sup *supervisor.Supervisor, call func(method, path, body string) (int, []byte)) {
 	t.Helper()
 	state := shortStateDir(t)
-	sup = supervisor.New(cfg, state)
+	sup = openSupervisor(cfg, state)
 	t.Cleanup(func() { sup.Shutdown(nil) })
 	token := signing.RandomHex(32)
 	// A container monitor that never runs and no connection to another
@@ -201,8 +201,8 @@ func TestBulkTargetsByKind(t *testing.T) {
 
 // A group in a bulk request takes the members its action applies to
 // (api.GroupTargets), which the daemon picks from its own state: a
-// start leaves a disabled member out, a stop and a restart take the members
-// with something to stop or restart, a server named like the group is not a
+// start leaves a disabled member out, a stop takes the members with
+// something to stop and a restart the running ones, a server named like the group is not a
 // member, and "" is the servers without a group. A request naming a group
 // that matches nothing fails before anything happens.
 func TestBulkGroupsTakeGroupTargets(t *testing.T) {
@@ -260,7 +260,11 @@ func TestBulkGroupsTakeGroupTargets(t *testing.T) {
 	}
 	want("after the requests naming an unknown group", "db", "blog")
 
-	// The state tells how many members each group action applies to.
+	// The state tells how many members each group action applies to; a
+	// restart takes only running members.
+	for _, n := range []string{"db", "blog"} {
+		waitView(t, sup, n, n+" running", func(v api.View) bool { return v.Status == api.Running })
+	}
 	code, out := call(http.MethodGet, "/api/state", "")
 	var st api.State
 	if err := json.Unmarshal(out, &st); code != http.StatusOK || err != nil {

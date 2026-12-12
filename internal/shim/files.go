@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -77,7 +76,6 @@ type End struct {
 	At       time.Time  `json:"at"`
 	UptimeMs int64      `json:"uptimeMs"`
 	LogEnd   seglog.Pos `json:"logEnd"`
-	Lost     int64      `json:"lost"`
 	Stopped  bool       `json:"stopped"`
 }
 
@@ -102,20 +100,6 @@ func writeOnce(dir, name string, v any) error {
 		return err
 	}
 	return os.Link(tmp, filepath.Join(dir, name))
-}
-
-// repeated is the first name env sets twice. The gate's environment keeps
-// only the first, which s2 could not predict otherwise.
-func repeated(env []string) string {
-	seen := make(map[string]bool, len(env))
-	for _, kv := range env {
-		name, _, _ := strings.Cut(kv, "=")
-		if seen[name] {
-			return name
-		}
-		seen[name] = true
-	}
-	return ""
 }
 
 // checkLock is step s1: lock is the inode of <dir>/lock, a second open of
@@ -174,8 +158,6 @@ func readSpec(dir string) (Spec, core.SpecErr, error) {
 		err = errors.New("the spec has no command")
 	case spec.LogLimit <= 0 || spec.Server == "":
 		err = errors.New("the spec has no log name or limit")
-	case repeated(spec.Env) != "":
-		err = fmt.Errorf("the spec's env sets %s twice", repeated(spec.Env))
 	}
 	if err != nil {
 		return spec, core.SpecOther, err

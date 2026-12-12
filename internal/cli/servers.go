@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/api"
-	"github.com/padmk/portside/internal/browser"
 
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
@@ -219,7 +218,7 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 	for _, r := range res.Results {
 		if r.Error != "" {
 			failed = true
-			fmt.Fprintln(e.errOut, failureLine(e, r.Name, r.Error))
+			fmt.Fprintln(e.errOut, failureLine(e, r))
 		}
 	}
 	if waits {
@@ -283,40 +282,33 @@ func reportReady(e *env, res api.BulkReply, failed bool) error {
 	return nil
 }
 
-// failureLine is the line about target name whose action failed with msg.
-// A Stop that ended its server but could not save that it should stay
-// stopped is a warning, not a failure to stop: the server is down.
-func failureLine(e *env, name, msg string) string {
-	if strings.HasPrefix(msg, supervisor.StopNotSaved) {
-		return fmt.Sprintf("%s %s %s", e.paint(yellow, "!"), name, msg)
+// failureLine is the line about target r whose action failed. A Stop that
+// ended its server but could not save that it should stay stopped is a
+// warning, not a failure to stop: the server is down.
+func failureLine(e *env, r api.BulkResult) string {
+	if r.Code == client.CodeNotSaved {
+		return fmt.Sprintf("%s %s %s", e.paint(yellow, "!"), r.Name, r.Error)
 	}
-	return fmt.Sprintf("%s %s: %s", e.paint(red, "✗"), name, withPortHint(msg))
+	return fmt.Sprintf("%s %s: %s", e.paint(red, "✗"), r.Name, withPortHint(r.Error, r.Code))
 }
 
 // portHint is how to free a port another process holds, which a start
 // never does itself.
 var portHint = "; free the port with Free port in the dashboard or `" + app.ID + " tui`, or end that process yourself"
 
-// withPortHint adds portHint to a start's error about a busy port.
-func withPortHint(msg string) string {
-	if strings.Contains(msg, supervisor.ErrPortBusy.Error()) {
+// withPortHint adds portHint to the error msg of a start the daemon refused
+// with code because another process holds the port.
+func withPortHint(msg, code string) string {
+	if code == client.CodePortBusy {
 		return msg + portHint
 	}
 	return msg
 }
 
 // waitError is err from an ensure, with portHint when its start found the
-// port busy or the server is blocked on a port another process holds.
+// port held by another process.
 func waitError(err error) error {
-	if strings.Contains(err.Error(), supervisor.ErrPortBusy.Error()) {
-		return fmt.Errorf("%w%s", err, portHint)
-	}
-	var apiErr *client.APIError
-	if !errors.As(err, &apiErr) {
-		return err
-	}
-	var body api.StartRefusal
-	if json.Unmarshal(apiErr.Body, &body) == nil && body.Server != nil && body.Server.Status == api.Blocked && body.Server.External != nil {
+	if client.Code(err) == client.CodePortBusy {
 		return fmt.Errorf("%w%s", err, portHint)
 	}
 	return err
@@ -494,8 +486,8 @@ func cmdOpen(e *env, args []string) error {
 				if *printOnly {
 					return nil
 				}
-				if argv := browser.Command(runtime.GOOS, os.Getenv, target); argv != nil {
-					return browser.Open(argv)
+				if argv := viewfmt.BrowserCommand(runtime.GOOS, os.Getenv, target); argv != nil {
+					return viewfmt.OpenBrowser(argv)
 				}
 				return nil
 			}
@@ -523,10 +515,10 @@ func cmdOpen(e *env, args []string) error {
 	fmt.Fprintln(e.out, d.Scheme+"://"+d.Host+next)
 	var argv []string
 	if !*printOnly {
-		argv = browser.Command(runtime.GOOS, os.Getenv, link.URL)
+		argv = viewfmt.BrowserCommand(runtime.GOOS, os.Getenv, link.URL)
 	}
 	if argv != nil {
-		return browser.Open(argv)
+		return viewfmt.OpenBrowser(argv)
 	}
 	fmt.Fprintf(e.out, "\nOpen this link to sign in; it works once, within two minutes, from your account:\n%s\n", link.URL)
 	if os.Getenv("SSH_CONNECTION") != "" {

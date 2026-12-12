@@ -24,10 +24,6 @@ func PeerUID(c *net.UnixConn) (int, error) { return peerUID(c) }
 // ScopeUnit is the systemd scope a run's shim runs in on Linux.
 func ScopeUnit(id string) string { return scopeUnit(id) }
 
-// CgroupPath is the unified (v2) hierarchy's path in a /proc/<pid>/cgroup
-// text.
-func CgroupPath(text string) (string, error) { return cgroupPath(text) }
-
 // InService reports whether a /proc/<pid>/cgroup text places the process
 // inside a systemd service.
 func InService(text string) bool { return inService(text) }

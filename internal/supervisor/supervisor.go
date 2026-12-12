@@ -60,8 +60,8 @@ type Supervisor struct {
 	adoptedGen uint64
 	// started is set once the host exists; before, snapshots only stamp.
 	started bool
-	// ending is set once the shutdown began: starts are refused and
-	// nothing more is written but the loop's final save. shutdown is its
+	// ending is set once the shutdown began: no hook, schedule or watch
+	// acts, and nothing more is written but the loop's final save. shutdown is its
 	// answer.
 	ending   bool
 	shutdown <-chan struct{}
@@ -136,23 +136,17 @@ func (s *Supervisor) AddDesktopClient() func() {
 	}
 }
 
-// New creates a supervisor for cfg that serves at once. Its state goes
+// Open creates a supervisor for cfg that serves at once, from inv, the
+// inventory the daemon read before it chose its ports. Its state goes
 // below stateDir: the state file, the shims directory with a run
-// directory per run, and the servers' logs. It sweeps the shims directory,
-// reads every run directory and the state file, and starts the loop,
-// which shows the runs it finds and, when the config restores, starts the
-// servers the state file wants.
-func New(cfg *config.Config, stateDir string) *Supervisor {
-	return newWithClock(cfg, stateDir, time.Now, ReadInventory(stateDir))
-}
-
-// Open is New for a daemon's start: it takes the inventory the daemon read
-// before it chose its ports.
+// directory per run, and the servers' logs. It starts the loop, which
+// shows the runs the inventory names and, when the config restores,
+// starts the servers the state file wants.
 func Open(cfg *config.Config, stateDir string, inv Inventory) *Supervisor {
 	return newWithClock(cfg, stateDir, time.Now, inv)
 }
 
-// newWithClock is New with now as the wall clock schedules follow and inv
+// newWithClock is Open with now as the wall clock schedules follow and inv
 // the inventory.
 func newWithClock(cfg *config.Config, stateDir string, now func() time.Time, inv Inventory) *Supervisor {
 	s := &Supervisor{

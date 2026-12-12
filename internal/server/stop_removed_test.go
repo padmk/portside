@@ -30,7 +30,7 @@ func TestStopByNameReachesARemovedServerRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitView(t, sup, "a", "running", func(v api.View) bool { return v.PID != 0 })
-	sup.Apply(&config.Config{Shell: "sh", Port: 7999})
+	applyConfig(sup, &config.Config{Shell: "sh", Port: 7999})
 	if code, body := call(http.MethodPost, "/api/servers/a/stop", "{}"); code != http.StatusOK {
 		t.Fatalf("stop of a removed server by name: %d %s", code, body)
 	}
@@ -45,7 +45,7 @@ func TestBulkStopByNameReachesARemovedServerRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitView(t, sup, "a", "running", func(v api.View) bool { return v.PID != 0 })
-	sup.Apply(&config.Config{Shell: "sh", Port: 7999})
+	applyConfig(sup, &config.Config{Shell: "sh", Port: 7999})
 	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"stop","names":["a"]}`); code != http.StatusOK {
 		t.Fatalf("bulk stop of a removed server by name: %d %s", code, body)
 	}
@@ -61,7 +61,7 @@ func TestBulkStopByExactServerReachesARemovedServerRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitView(t, sup, "a", "running", func(v api.View) bool { return v.PID != 0 })
-	sup.Apply(&config.Config{Shell: "sh", Port: 7999})
+	applyConfig(sup, &config.Config{Shell: "sh", Port: 7999})
 	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"stop","servers":["a"]}`); code != http.StatusOK {
 		t.Fatalf("bulk stop of exact server names of a removed server: %d %s", code, body)
 	}
@@ -79,7 +79,7 @@ func TestBulkStopOfANameSharedWithAGroupKeepsItsMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitView(t, sup, "g", "running", func(v api.View) bool { return v.PID != 0 })
-	sup.Apply(&config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{member}})
+	applyConfig(sup, &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{member}})
 	code, body := call(http.MethodPost, "/api/bulk", `{"action":"stop","names":["g"]}`)
 	if code != http.StatusOK || !strings.Contains(string(body), `"name":"m1"`) {
 		t.Fatalf("bulk stop of a name shared with a group: %d %s, want the group's member m1", code, body)

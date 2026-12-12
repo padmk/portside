@@ -74,8 +74,9 @@ portside daemon stop --all               stop the daemon and every server any da
 portside daemon restart                  stop and start it with this binary; servers
                                          keep running and the new daemon takes them
                                          over; ends a `daemon stop`; a newer daemon is
-                                         refused (no downgrades), and so is one of 0.12
-                                         or earlier, which stops its servers when stopped
+                                         refused (no downgrades); a daemon of 0.12 or
+                                         earlier stops its servers when stopped, so run
+                                         `daemon stop` with 0.12 before upgrading
 portside daemon info [--no-start]        JSON for the macOS app; with --no-start exit 3
                                          when no daemon runs; exit 4 when none runs and
                                          the config does not load (a running daemon keeps

@@ -182,8 +182,8 @@ func witnessH1(w *world) {
 }
 
 // witnessH2: at the shutdown's deadline a Stop whose run still runs, a
-// Start whose spawn job never answered and the Shutdown, whose final save
-// was not written by then, get truthful answers at once.
+// Start whose spawn job never answered (busy) and the Shutdown, whose final
+// save was not written by then, get truthful answers at once.
 func witnessH2(w *world) {
 	w.request("start", "a")
 	w.runAll(nil)
@@ -196,7 +196,7 @@ func witnessH2(w *world) {
 	w.fire(loop.DefaultGrace + loop.TermWait + loop.KillWait + loop.StopMargin + loop.ShutdownMargin)
 	w.runAll(stageOf(""))
 	w.expect(stop, loop.NotStopped)
-	w.expect(start, loop.Unresolved)
+	w.expect(start, loop.Busy)
 	w.expect(shut, loop.SaveFailed)
 }
 

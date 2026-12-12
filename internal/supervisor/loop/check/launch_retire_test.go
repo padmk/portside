@@ -16,12 +16,10 @@ func retireOf(run string) hold {
 // failRetire is the variant of a Retire whose rename fails.
 const failRetire = 1
 
-// launchRetireRetry: a Stop during the start leaves the directory the
-// publication answers to unwanted, and its retirement fails each time. The
-// failure is shown on the record while it is tried again after a backoff;
-// after RetireRetries more tries the run is released, and the error stays
-// on the record.
-func launchRetireRetry(w *world) {
+// launchRetireFails: a Stop during the start leaves the directory the
+// publication answers to unwanted, and its retirement fails. The failure is
+// shown on the record and the run is released at once.
+func launchRetireFails(w *world) {
 	w.request("start", "a")
 	w.runAll(runEffectOf[rv.Publish](""))
 	pub := w.mustHold(runEffectOf[rv.Publish](""), "publish")
@@ -31,22 +29,13 @@ func launchRetireRetry(w *world) {
 	run := rv.RunOf(w.out[pub].(loop.RunEffect).E)
 	w.request("stop", "a")
 	w.stepOut(w.carry(runEffectOf[rv.Publish](""))) // the publication answers OK
-	for attempt := 0; attempt <= loop.RetireRetries; attempt++ {
-		w.take(retireOf(run), failRetire)
-		if w.bad != "" {
-			return
-		}
-		if _, live := w.st.Run(run); live && !viewShows(w.st.Views(), "a", "could not retire") {
-			w.fail("script: the failed retirement of %s is not shown on its server", run)
-			return
-		}
-		if attempt < loop.RetireRetries {
-			w.at(w.now + loop.Second<<attempt)
-		}
+	w.take(retireOf(run), failRetire)
+	if w.bad != "" {
+		return
 	}
 	w.runAll(nil)
 	if _, ok := w.st.Run(run); ok {
-		w.fail("script: the run %s was not released after %d failed retirements", run, loop.RetireRetries+1)
+		w.fail("script: the run %s was not released after its failed retirement", run)
 	}
 	if !viewShows(w.st.Views(), "a", "could not retire") {
 		w.fail("script: the failed retirement of %s is not shown after its release", run)

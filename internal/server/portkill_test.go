@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -173,31 +172,6 @@ func TestKillFreesThePortAndStartsNothing(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if v := viewNamed(t, sup, "web"); v.Status != api.Stopped || v.Wanted || v.PID != 0 {
 		t.Fatalf("web after the kill: %s, wanted %v, pid %d", v.Status, v.Wanted, v.PID)
-	}
-}
-
-// A request that still asks for a start once the port is free (thenStart,
-// from a client of API 2) is refused before any signal, naming the
-// separate Start; one with an empty thenStart is an ordinary kill.
-func TestKillRefusesThenStartBeforeAnySignal(t *testing.T) {
-	port := freePort(t)
-	s, sup, call := newAPIServer(t, killConfig(t, port), nil)
-	h := &fakeHolder{pid: fakePID, start: "S", gone: true}
-	s.killSys = h.system(port)
-	body := fmt.Sprintf(`{"port":%d,"pid":%d,"start":"S","thenStart":"web"}`, port, fakePID)
-	code, out := call(http.MethodPost, "/api/listeners/kill", body)
-	if r := decodeKill(t, out); code != http.StatusBadRequest || r.Code != api.KillRefused || !strings.Contains(r.Error, "separate Start") {
-		t.Fatalf("kill with thenStart: %d %s", code, out)
-	}
-	if got := h.sent(); len(got) != 0 {
-		t.Fatalf("signals for a refused request: %v", got)
-	}
-	if v := viewNamed(t, sup, "web"); v.Wanted || v.PID != 0 {
-		t.Fatalf("web after the refused request: %s, wanted %v", v.Status, v.Wanted)
-	}
-	body = fmt.Sprintf(`{"port":%d,"pid":%d,"start":"S","thenStart":""}`, port, fakePID)
-	if code, out := call(http.MethodPost, "/api/listeners/kill", body); code != http.StatusOK {
-		t.Fatalf("kill with an empty thenStart: %d %s", code, out)
 	}
 }
 

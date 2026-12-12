@@ -33,7 +33,6 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/padmk/portside/internal/app"
-	"github.com/padmk/portside/internal/csp"
 	"github.com/padmk/portside/internal/notify"
 	"github.com/padmk/portside/internal/share"
 	"github.com/padmk/portside/internal/tailnet"
@@ -862,6 +861,12 @@ func (m *Manager) wrapped(c *conn) []byte {
 	return data
 }
 
+// UntrustedCSP is the Content-Security-Policy for content the dashboard's
+// origin serves but did not write: project icons and every reply relayed
+// from another computer. Such content renders as an image or a page but
+// never runs script, loads anything or acts on the dashboard's origin.
+const UntrustedCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+
 // sanitizeRelayed makes a reply from another computer safe to serve on the
 // dashboard's origin. That computer is trusted to run servers, not to run
 // script here: whatever it sends (an icon that is really HTML, a page it
@@ -871,6 +876,6 @@ func sanitizeRelayed(h http.Header) {
 	for _, k := range []string{share.HeaderProof, share.HeaderEpoch, "Set-Cookie", "Clear-Site-Data", "Refresh", "Location", "Link", "Content-Security-Policy-Report-Only"} {
 		h.Del(k)
 	}
-	h.Set("Content-Security-Policy", csp.Untrusted)
+	h.Set("Content-Security-Policy", UntrustedCSP)
 	h.Set("X-Content-Type-Options", "nosniff")
 }

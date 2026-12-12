@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,17 +34,6 @@ import (
 
 // killGrace is how long a kill action waits for the port to be free.
 const killGrace = 5 * time.Second
-
-// killBody is a kill action's request as it is read: ThenStart is the
-// field clients of API 2 sent to start a server once the port was free,
-// refused before anything is signalled.
-type killBody struct {
-	api.KillRequest
-	ThenStart json.RawMessage `json:"thenStart"`
-}
-
-// errThenStart refuses a kill request that still asks for a start.
-var errThenStart = errors.New("thenStart is no longer supported: free the port, then start the server with a separate Start (POST /api/servers/{name}/start); nothing was stopped")
 
 // killSystem is what a kill action asks of the system; tests replace it.
 type killSystem struct {
@@ -81,28 +69,17 @@ func hostKillSystem() killSystem {
 	}
 }
 
-// asksStart reports whether a kill request's thenStart names a server to
-// start ("" and null name none).
-func (b killBody) asksStart() bool {
-	t := string(b.ThenStart)
-	return t != "" && t != "null" && t != `""`
-}
-
 func (s *Server) killListener(w http.ResponseWriter, r *http.Request) {
-	var body killBody
+	var body api.KillRequest
 	if err := readJSON(r, &body); err != nil {
 		fail(w, http.StatusBadRequest, err)
-		return
-	}
-	if body.asksStart() {
-		writeJSON(w, http.StatusBadRequest, api.KillReply{Code: api.KillRefused, Error: errThenStart.Error()})
 		return
 	}
 	if body.Port <= 0 || body.PID <= 0 || body.Start == "" {
 		fail(w, http.StatusBadRequest, errors.New("port, pid and start name the listener to stop"))
 		return
 	}
-	reply := s.runKill(r.Context(), body.KillRequest)
+	reply := s.runKill(r.Context(), body)
 	code := http.StatusOK
 	switch reply.Code {
 	case api.KillFree:
@@ -138,6 +115,9 @@ func (s *Server) runKill(ctx context.Context, body api.KillRequest) api.KillRepl
 		switch {
 		case errors.Is(err, supervisor.ErrRunChanged):
 			return changed
+		case errors.Is(err, supervisor.ErrBusy):
+			_, _, retryable := errorKind(err)
+			return api.KillReply{Code: api.KillRetry, Error: err.Error(), Retryable: retryable}
 		case err != nil:
 			return api.KillReply{Code: api.KillRefused, Error: err.Error()}
 		}
@@ -183,8 +163,8 @@ func (s *Server) awaitFree(req context.Context, port int) api.KillReply {
 	deadline := time.Now().Add(sys.grace)
 	ctx, cancel := context.WithDeadline(req, deadline)
 	defer cancel()
-	busy := func(h *ports.Listener, why string) api.KillReply {
-		reply := api.KillReply{Code: api.KillBusy, Error: fmt.Sprintf("port %d is still busy%s", port, why)}
+	busy := func(h *ports.Listener) api.KillReply {
+		reply := api.KillReply{Code: api.KillBusy, Error: fmt.Sprintf("port %d is still busy", port)}
 		if h != nil {
 			// The command and directory shown belong to the token a force
 			// kill names, or the holder has neither and no token. The
@@ -196,7 +176,7 @@ func (s *Server) awaitFree(req context.Context, port int) api.KillReply {
 			if h.Command != "" {
 				who = fmt.Sprintf("%s (pid %d)", h.Command, h.PID)
 			}
-			reply.Error = fmt.Sprintf("port %d is still busy%s: %s", port, why, who)
+			reply.Error = fmt.Sprintf("port %d is still busy: %s", port, who)
 		}
 		return reply
 	}
@@ -211,11 +191,8 @@ func (s *Server) awaitFree(req context.Context, port int) api.KillReply {
 		case !sys.listening(port):
 			return api.KillReply{Code: api.KillFree}
 		}
-		if req.Err() != nil {
-			return busy(cur, " (the request ended before it was free)")
-		}
-		if !time.Now().Before(deadline) {
-			return busy(cur, "")
+		if req.Err() != nil || !time.Now().Before(deadline) {
+			return busy(cur)
 		}
 		select {
 		case <-ctx.Done():

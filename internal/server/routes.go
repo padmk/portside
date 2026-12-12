@@ -18,10 +18,10 @@ import (
 	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
-	"github.com/padmk/portside/internal/csp"
 	"github.com/padmk/portside/internal/discover"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/share"
 	"github.com/padmk/portside/internal/supervisor"
 )
@@ -63,7 +63,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/open", s.open)
 	m.HandleFunc("GET /api/apps", s.getApps)
 	m.HandleFunc("PUT /api/apps", s.setApp)
-	m.HandleFunc("POST /api/shutdown", s.shutdown)
+	m.HandleFunc("POST "+shutdownPath, s.shutdown)
 	m.HandleFunc("GET /api/agents", s.agents)
 	m.HandleFunc("POST /api/agents/apply", s.applyAgents)
 	s.containerRoutes(m)
@@ -319,9 +319,6 @@ func (s *Server) failStart(w http.ResponseWriter, name string, err error) bool {
 	return true
 }
 
-// errEnsureWait refuses an ensure that only waits.
-var errEnsureWait = errors.New("ensure no longer takes wait: start and wait in one request (`up --wait`, or a bulk request with wait)")
-
 // ensure starts a server if needed and waits until it is ready. Agents use
 // it to get a working URL without ever launching a duplicate.
 func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
@@ -331,17 +328,14 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	if body.Wait {
-		fail(w, http.StatusBadRequest, errEnsureWait)
-		return
-	}
 	timeout, err := requestTimeout(body.Timeout, supervisor.ReadyTimeout)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
+	deadline := time.Now().Add(timeout)
 	if body.Dir != "" {
-		target, err := s.sup.ForCheckout(name, body.Dir, time.Now().Add(timeout)) //nolint:contextcheck // bounded by deadline; a copy it adds outlives the request
+		target, err := s.sup.ForCheckout(name, body.Dir, deadline) //nolint:contextcheck // bounded by deadline; a copy it adds outlives the request
 		if err != nil {
 			status := http.StatusBadRequest
 			if _, ok := s.sup.Config().Server(name); !ok {
@@ -354,6 +348,10 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 	}
 	// A task runs again, or the run in progress answers; a ready server
 	// answers at once.
+	if timeout > 0 {
+		// The copy's preparation and the wait for readiness share one deadline.
+		timeout = max(time.Until(deadline), time.Millisecond)
+	}
 	err = s.sup.Start(name, readyOptions(r, timeout)) //nolint:contextcheck // a start and the hooks it runs outlive the request
 	if s.failStart(w, name, err) {
 		return
@@ -459,9 +457,7 @@ func failResult(r *api.BulkResult, err error) {
 	if notReady, ok := errors.AsType[*supervisor.NotReadyError](err); ok {
 		r.Error = notReady.Reason
 	}
-	if errors.Is(err, supervisor.ErrBusy) {
-		r.Code, r.Retryable = "busy", true
-	}
+	_, r.Code, r.Retryable = errorKind(err)
 }
 
 // resolve expands t like Config.Resolve, and also accepts temporary
@@ -524,7 +520,7 @@ func (s *Server) icon(w http.ResponseWriter, r *http.Request) {
 	}
 	// Project files are untrusted: an SVG opened directly must not run script
 	// on the dashboard's origin.
-	w.Header().Set("Content-Security-Policy", csp.Untrusted)
+	w.Header().Set("Content-Security-Policy", remote.UntrustedCSP)
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Cache-Control", "max-age=300")
 	_, _ = w.Write(data)
@@ -603,6 +599,10 @@ func (s *Server) freePort(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.FreePort{Port: p})
 }
 
+// shutdownPath is the shutdown route, which dispatch lets through after
+// CloseCommands: a second stop joins the one under way.
+const shutdownPath = "/api/shutdown"
+
 // shutdown ends the daemon, which leaves its servers running (detach).
 // The optional body {"restart": true} says a new daemon follows; without
 // it the stop is deliberate and stays in effect: its marker is written
@@ -615,7 +615,10 @@ func (s *Server) shutdown(w http.ResponseWriter, r *http.Request) {
 		Restart bool `json:"restart"`
 		All     bool `json:"all"`
 	}
-	_ = readJSON(r, &body)
+	if err := readJSON(r, &body); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
 	if !body.Restart && !body.All && s.opt.MarkStop != nil {
 		if err := s.opt.MarkStop(); err != nil {
 			fail(w, http.StatusInternalServerError, fmt.Errorf("the stop could not be recorded, so the daemon keeps running: %w", err))

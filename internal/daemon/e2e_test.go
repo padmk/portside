@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -559,7 +560,7 @@ func TestDaemonKilledInAStartAtD1ToD4(t *testing.T) {
 	stage := func() *shimclient.Staged {
 		t.Helper()
 		s := spec
-		s.ID = shimclient.NewID()
+		s.ID = fmt.Sprintf("%016x", rand.Uint64())
 		st, err := shimclient.Stage(shims, s)
 		if err != nil {
 			t.Fatal(err)

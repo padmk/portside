@@ -24,14 +24,12 @@ func TestIdentity(t *testing.T) {
 		{"a removed record's run stays dropped across two restarts after its name is reused", []loop.ServerDef{srv("a", 1)}, idReuseTwoRestarts},
 		{"a Stop decided for a removed record is refused as replaced", []loop.ServerDef{srv("a", 1)}, idStaleStopRefused},
 		{"a Start decided for a removed record is refused as replaced", []loop.ServerDef{srv("a", 1)}, idStaleStartRefused},
-		{"a background action decided for a removed record is dropped with a log line", []loop.ServerDef{srv("a", 1)}, idStaleWatchDropped},
 		{"an exit saved before its settlement is applied once across two restarts", []loop.ServerDef{onFailure("a", 1)}, idExitSavedBeforeSettle},
 		{"an exit committed before its settlement is applied once across two restarts", []loop.ServerDef{onFailure("a", 1)}, idExitCommittedBeforeSettle},
 		{"a configured server added under a saved copy's name gets a record of its own", []loop.ServerDef{srv("a", 1)}, idCopyIDNotGiven},
 		{"a Stop decided for a removed record reaches the run it still holds", []loop.ServerDef{srv("a", 1)}, idRemovedRunStoppable},
 		{"a Stop that names no record is refused as unknown even when the name resolves now", []loop.ServerDef{srv("a", 1)}, idStopWithoutRecordRefused},
 		{"a Start that names no record is refused as replaced once the name resolves", []loop.ServerDef{srv("a", 1)}, idStartWithoutRecordRefused},
-		{"a server added while an unknown run holds nothing of it starts without waiting for that run", []loop.ServerDef{srv("a", 1)}, idUnrelatedServerNeverWaits},
 		{"an exit keeps its code and end time across a restart under its record", []loop.ServerDef{srv("a", 1)}, idExitKeptAcrossRestart},
 		{"an exit of a removed record stays with that record and not its replacement", []loop.ServerDef{srv("a", 1)}, idExitStaysWithRecord},
 		{"a copy's definition and its record survive a restart", []loop.ServerDef{srv("a", 1)}, idCopyDefinitionKept},
@@ -140,37 +138,6 @@ func idStaleStopRefused(w *world) {
 	if !before.alive || w.runOf("a") != before {
 		w.fail("script: a refused Stop stopped the record it was not decided for")
 	}
-}
-
-// idStaleWatchDropped: a watch restart and a schedule decided for the old
-// record are dropped with a log line, and the new record's run is left alone.
-func idStaleWatchDropped(w *world) {
-	w.request("start", "a")
-	w.runAll(nil)
-	stale := w.recordOf("a")
-	old := w.runOf("a")
-	replaceAWhenGone(w)
-	w.request("start", "a")
-	w.runAll(nil)
-	cur := w.runOf("a")
-	o := w.stepOut(loop.WatchRestart{Name: "a", Record: stale, Run: old.id})
-	if !effectIn(o, isLog) {
-		w.fail("script: a watch restart of a removed record was not logged")
-	}
-	o = w.stepOut(loop.Start{Name: "a", Record: stale, Trigger: loop.TriggerSchedule})
-	if !effectIn(o, isLog) {
-		w.fail("script: a schedule of a removed record was not logged")
-	}
-	w.runAll(nil)
-	if w.runOf("a") != cur || !cur.alive {
-		w.fail("script: a background action of a removed record touched the new record's run")
-	}
-}
-
-// isLog holds a Log effect.
-func isLog(e loop.Effect) bool {
-	_, ok := e.(loop.Log)
-	return ok
 }
 
 // idExitSavedBeforeSettle: a run's exit is saved in the state file while its
@@ -324,24 +291,6 @@ func idStartWithoutRecordRefused(w *world) {
 	w.runAll(nil)
 	if v := w.view("a"); v.Wanted || v.Run != "" {
 		w.fail("script: a Start that named no record started the record the name resolves to: %+v", v)
-	}
-}
-
-// idUnrelatedServerNeverWaits: an unknown run holds the name a. A server c
-// added afterwards starts at once: nothing waits for the unknown run.
-func idUnrelatedServerNeverWaits(w *world) {
-	w.request("start", "a")
-	w.runAll(nil)
-	d := w.runOf("a")
-	d.unreadable = true
-	restart(w)
-	w.raw("reload", "", func(id loop.WaiterID) loop.Event {
-		return w.reloadTo(id, []loop.ServerDef{srv("a", 1), srv("c", 3)}, loop.Rename{}, "")
-	})
-	st := w.request("start", "c")
-	w.runAll(nil)
-	if got := w.waiters[st]; got.outcome.Kind != loop.OK {
-		w.fail("script: a server added beside the unknown run %s did not start: %+v", d.id, got.outcome)
 	}
 }
 

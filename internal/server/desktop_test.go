@@ -14,7 +14,6 @@ import (
 	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 // The log opener gets a server's log, never a path a name leads to. The
@@ -30,7 +29,7 @@ func TestOpenLogsRefusesPaths(t *testing.T) {
 	t.Cleanup(func() { launch = old })
 
 	state := shortStateDir(t)
-	sup := supervisor.New(&config.Config{Servers: []config.Server{{Name: "web"}}}, state)
+	sup := openSupervisor(&config.Config{Servers: []config.Server{{Name: "web"}}}, state)
 	defer sup.Shutdown(nil)
 	srv := &Server{sup: sup, opt: Options{StateDir: state}}
 	open := func(name string) int {

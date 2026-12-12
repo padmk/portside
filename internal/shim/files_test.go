@@ -3,7 +3,6 @@ package shim
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -23,16 +22,5 @@ func TestLockMustBeHeldThroughDescriptor0(t *testing.T) {
 	defer other.Close()
 	if err := checkLock(other, r.dir); err == nil {
 		t.Fatal("a descriptor that does not hold the lock passed s1")
-	}
-}
-
-// TestSpecWithRepeatedNameIsRefused: s2 cannot tell which PATH the gate
-// would use, so it refuses an env that sets one twice.
-func TestSpecWithRepeatedNameIsRefused(t *testing.T) {
-	r := newRun(t, "sleep", "0")
-	r.spec.Env = []string{"PATH=/nowhere", "HOME=/", "PATH=/usr/bin:/bin"}
-	r.lock(t).Close()
-	if _, _, err := readSpec(r.dir); err == nil || !strings.Contains(err.Error(), "PATH") {
-		t.Fatalf("readSpec = %v, want PATH refused", err)
 	}
 }

@@ -42,7 +42,6 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/app"
-	"github.com/padmk/portside/internal/hostport"
 	"github.com/padmk/portside/internal/notify"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/signing"
@@ -494,7 +493,7 @@ func (m *Manager) guard() http.Handler {
 		if fwd == "" {
 			fwd = r.Host
 		}
-		host := hostport.Host(strings.TrimSpace(fwd[strings.LastIndex(fwd, ",")+1:]))
+		host := HostOf(strings.TrimSpace(fwd[strings.LastIndex(fwd, ",")+1:]))
 		hostOK := host == strings.ToLower(st.Self.DNSName) || host == st.Self.Label
 		for _, ip := range st.Self.IPs {
 			hostOK = hostOK || host == ip
@@ -591,4 +590,15 @@ func (m *Manager) guard() http.Handler {
 		}
 		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), peerKey{}, peer)))
 	})
+}
+
+// HostOf returns the host of hostport (a Host header or a host:port pair)
+// in lower case and without the brackets of an IPv6 literal, the one form
+// every host check compares; a value without a port is taken as the host.
+func HostOf(hostport string) string {
+	h := hostport
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		h = host
+	}
+	return strings.ToLower(strings.Trim(h, "[]"))
 }

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ func TestUnreadableStateIsNotReplacedWhenItsCopyCannotBeKept(t *testing.T) {
 	go func() { _ = s.Start("web", StartOptions{}) }()
 	waitFor(t, "the refused save", func() bool { return s.SaveError() != "" })
 	err := s.Stop("web")
-	if err == nil || !strings.HasPrefix(err.Error(), StopNotSaved+": ") || !strings.Contains(err.Error(), "not replaced") || !strings.Contains(err.Error(), "may start again") {
+	if !errors.Is(err, ErrNotSaved) || !strings.HasPrefix(err.Error(), StopNotSaved) || !strings.Contains(err.Error(), "not replaced") {
 		t.Fatalf("Stop = %v, want a report that it stopped but its intent could not be saved", err)
 	}
 	if got, _ := os.ReadFile(statePath(state)); !bytes.Equal(got, old) {

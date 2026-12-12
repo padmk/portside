@@ -81,30 +81,13 @@ func (s *State) Left() []Leftover {
 
 // leftWhy says why r is still held: what a stop-all lists for it.
 func (s *State) leftWhy(r *Run) string {
-	switch {
-	case r.Phase == Spawning:
-		return "its start was not settled"
-	case r.Phase != Live:
-		return "it ended, and its helper did not finish"
-	case r.Held && r.Stop != nil && r.Stop.Expired:
-		return "it was still running after its stop's last signal"
+	switch v := s.rv.Run(r.ID); {
 	case r.Held:
-		return "it was still running"
+		return "still running"
+	case v != nil && v.Why == runview.WhyUnreadable:
+		return "its spec.json cannot be read"
 	}
-	if v := s.rv.Run(r.ID); v != nil {
-		switch v.Why {
-		case runview.WhySilent:
-			return "its helper does not respond"
-		case runview.WhyVersion:
-			return "it was started by another version"
-		case runview.WhySurvivors:
-			return "its helper is gone, but processes of its group remain"
-		case runview.WhyUnreadable:
-			return "its spec.json cannot be read"
-		case runview.WhyPending:
-		}
-	}
-	return "it was not classified yet"
+	return "not known to have ended"
 }
 
 // grace is the wait after r's SIGINT.
@@ -156,7 +139,7 @@ func (s *State) resolve(written bool, err string) {
 	}
 	s.shut.Resolved = true
 	for _, sv := range s.servers {
-		s.answerLeft(sv, startLeft(s.runs[sv.Run]))
+		s.answerLeft(sv, Outcome{Kind: Busy, Err: ErrBusy})
 		for _, w := range sv.StopWaiters {
 			s.reply(w, s.stopLeft(sv, written || s.durable(sv, false), err))
 		}
@@ -168,14 +151,6 @@ func (s *State) resolve(written bool, err string) {
 		s.reply(s.shut.Waiter, Outcome{Kind: SaveFailed, Err: err})
 	}
 	s.shut.Waiter = 0
-}
-
-// startLeft answers a start the daemon ends before it is decided.
-func startLeft(r *Run) Outcome {
-	if r != nil && r.Phase == Spawning {
-		return Outcome{Kind: Unresolved, Err: "the daemon stopped while the server was starting"}
-	}
-	return Outcome{Kind: Refused, Err: ErrShuttingDown}
 }
 
 // stopLeft is the answer to a Stop of sv the daemon ends before it is
@@ -201,7 +176,7 @@ func (s *State) stopLeft(sv *Server, written bool, err string) Outcome {
 // is it closed.
 func (s *State) close(e Close) {
 	if s.closing != nil {
-		s.reply(e.Waiter, Outcome{Kind: Refused, Err: ErrClosed})
+		s.reply(e.Waiter, Outcome{Kind: Refused, Err: ErrShuttingDown})
 		return
 	}
 	s.closing = &closing{Waiter: e.Waiter}
@@ -233,7 +208,7 @@ func (s *State) answerClose(timedOut bool) {
 	s.closing.Answered = true
 	n := s.Outstanding()
 	for _, sv := range s.servers {
-		s.answerLeft(sv, startLeft(s.runs[sv.Run]))
+		s.answerLeft(sv, Outcome{Kind: Busy, Err: ErrBusy})
 		for _, w := range sv.StopWaiters {
 			s.reply(w, s.stopLeft(sv, s.durable(sv, false), ErrClosedBeforeSave))
 		}

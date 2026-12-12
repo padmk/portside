@@ -13,9 +13,9 @@ import (
 	"syscall"
 
 	"github.com/padmk/portside/internal/app"
-	"github.com/padmk/portside/internal/editor"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/tui/ui"
+	"github.com/padmk/portside/internal/viewfmt"
 )
 
 // copyPrefix starts the name of the private directory that holds the
@@ -26,7 +26,7 @@ var copyPrefix = app.ID + "-config-"
 // runEditor runs the user's editor on file in this terminal. Tests
 // replace it.
 var runEditor = func(ctx context.Context, file string, in io.Reader, out, errOut io.Writer) error {
-	cmd := editor.Command(file)
+	cmd := viewfmt.EditorCommand(file)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, errOut
 	// The editor ends with the program (ui.Process): the UI then quits.
 	return (&ui.Process{Ctx: ctx, Cmd: cmd}).Run()
@@ -74,7 +74,7 @@ func (c *editCopy) run() (string, error) {
 		if _, ok := errors.AsType[ui.PanicMsg](err); ok {
 			return "", err
 		}
-		return "", fmt.Errorf("the editor (%s) failed: %w", editor.Name(), err)
+		return "", fmt.Errorf("the editor (%s) failed: %w", viewfmt.EditorName(), err)
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {

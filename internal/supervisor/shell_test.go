@@ -43,7 +43,7 @@ func TestReadinessChecksEndWithTheirRun(t *testing.T) {
 // the read is kept for when the setting is back.
 func TestApplyDoesNotWaitForTheLoginShell(t *testing.T) {
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{Name: "web", Cmd: "sleep 60", Dir: t.TempDir(), Enabled: true}}}
-	s := New(cfg, stateDir(t))
+	s := openAt(cfg, stateDir(t))
 	t.Cleanup(func() { s.Shutdown(nil) })
 	reading, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -66,7 +66,7 @@ func TestApplyDoesNotWaitForTheLoginShell(t *testing.T) {
 	own.OwnEnv = true
 	applied := make(chan struct{})
 	go func() {
-		s.Apply(&own)
+		s.apply(&own)
 		s.Snapshot(19000)
 		close(applied)
 	}()
@@ -85,7 +85,7 @@ func TestApplyDoesNotWaitForTheLoginShell(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the environment was not returned after the read")
 	}
-	s.Apply(cfg)
+	s.apply(cfg)
 	if shellenv.Lookup(s.Environ(), "FROM_LOGIN") != "1" {
 		t.Error("the read was not kept for login_env = true")
 	}

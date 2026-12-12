@@ -111,23 +111,6 @@ func TestEnsureReusesAReadyServerAtOnce(t *testing.T) {
 	}
 }
 
-// An ensure that only waits, which older clients sent after their own
-// start, is refused before anything starts.
-func TestEnsureRefusesWait(t *testing.T) {
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
-		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
-		Cmd: `exec sleep 60`,
-	}}}
-	sup, call := apiServer(t, cfg)
-	code, body := call(http.MethodPost, "/api/servers/web/ensure", `{"timeout":"5s","wait":true}`)
-	if code != http.StatusBadRequest || !strings.Contains(string(body), "no longer takes wait") {
-		t.Fatalf("ensure with wait answered %d %s, want a refusal", code, body)
-	}
-	if pid := webPID(sup); pid != 0 {
-		t.Fatalf("the refused ensure started process %d", pid)
-	}
-}
-
 // webPID is the process of the server web, 0 for none.
 func webPID(sup *supervisor.Supervisor) int {
 	for _, v := range sup.Snapshot(7999) {

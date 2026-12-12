@@ -214,7 +214,7 @@ func (sh *shell) wait() {
 // mark is w's output cursor.
 func mark(w *seglog.Writer) proto.LogMark {
 	pos := w.Pos()
-	return proto.LogMark{Gen: pos.Gen, Off: pos.Off, Lost: w.Lost()}
+	return proto.LogMark{Gen: pos.Gen, Off: pos.Off}
 }
 
 var results = map[core.Result]string{core.Delivered: proto.Delivered, core.Empty: proto.Empty, core.Refused: proto.Refused, core.Failed: proto.Failed}
@@ -499,7 +499,7 @@ func (sh *shell) kill(e core.Kill) core.Errno {
 
 // writeEnd writes end.json once (s12).
 func (sh *shell) writeEnd(e core.WriteEnd) {
-	end := End{At: sh.exitAt, UptimeMs: sh.exitAt.Sub(sh.released).Milliseconds(), LogEnd: sh.log.Pos(), Lost: sh.log.Lost(), Stopped: e.Stopped}
+	end := End{At: sh.exitAt, UptimeMs: sh.exitAt.Sub(sh.released).Milliseconds(), LogEnd: sh.log.Pos(), Stopped: e.Stopped}
 	end.Code, end.Signal = exitRecord(e.Exit)
 	sh.feed(core.EndWritten{OK: sh.reason(writeOnce(sh.cfg.Dir, EndFile, end))})
 }

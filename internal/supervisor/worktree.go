@@ -268,7 +268,7 @@ func (s *Supervisor) addTemporary(origin config.Server, top, rel string, deadlin
 		if claimed {
 			// L39: the config gave a stopped copy's port away; the copy
 			// keeps it and refuses to start on it.
-			return "", portBusyError{msg: fmt.Sprintf("%s: port %d is now configured for another server; dismiss %s and ensure again", ErrPortBusy.Error(), port, name)}
+			return "", kindError{msg: fmt.Sprintf("%s: port %d is now configured for another server; dismiss %s and ensure again", ErrPortBusy.Error(), port, name), kind: ErrPortBusy}
 		}
 		return name, nil
 	}

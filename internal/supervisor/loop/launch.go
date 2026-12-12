@@ -8,7 +8,7 @@ import "github.com/padmk/portside/internal/supervisor/runview"
 // directory's lock, or the proof the run waits for:
 //
 //	staging ─┬─► publishing ─┬─► forking ─► proving ─► proven ─► reaping
-//	         │               └─► retiring ⇄ backoff
+//	         │               └─► retiring
 //	         └─► cancelling
 //
 // A staged directory the loop does not publish is discarded (cancelling).
@@ -41,15 +41,8 @@ type (
 	// cancelling: a staged directory is being discarded; the run view
 	// gets outcome once the discard answers.
 	cancelling struct{ outcome runview.PublishOutcome }
-	// retiring: a published directory is being retired. attempts counts
-	// the failed tries before this one.
-	retiring struct{ attempts int }
-	// backoff: a retirement failed and the next try is due when timer
-	// fires.
-	backoff struct {
-		attempts int
-		timer    EffectID
-	}
+	// retiring: a published directory is being retired.
+	retiring struct{}
 )
 
 func (staging) launchPhase()    {}
@@ -60,7 +53,6 @@ func (proven) launchPhase()     {}
 func (reaping) launchPhase()    {}
 func (cancelling) launchPhase() {}
 func (retiring) launchPhase()   {}
-func (backoff) launchPhase()    {}
 
 // Events of a launch reservation: the loop's decisions and the answers of
 // its effects. transitionLaunch applies each one that fits the phase and
@@ -86,13 +78,7 @@ type (
 	lDiscarded struct{}
 	// lRetired: a retirement answered; err is "" when it succeeded.
 	lRetired struct{ err string }
-	// lBackoff: a retirement's backoff fired.
-	lBackoff struct{ timer EffectID }
 )
-
-// RetireRetries is how many times a failed retirement is tried again. The
-// wait before each try doubles from Second.
-const RetireRetries = 3
 
 // transitionLaunch is the one place a run's launch reservation changes.
 func (s *State) transitionLaunch(r *Run, ev any) {
@@ -138,11 +124,6 @@ func (s *State) transitionLaunch(r *Run, ev any) {
 		}
 	case lRetired:
 		s.retired(r, e.err)
-	case lBackoff:
-		if b, ok := r.launch.(backoff); ok && b.timer == e.timer && s.closing == nil {
-			r.launch = retiring{attempts: b.attempts}
-			s.emitRetire(r.ID)
-		}
 	}
 }
 
@@ -172,28 +153,17 @@ func (s *State) discard(r *Run, outcome runview.PublishOutcome) {
 	s.emit(func(id EffectID) Effect { return Discard{ID: id, Run: r.ID} })
 }
 
-// retired applies a retirement's answer. A failure is shown on the record
-// and tried again after a backoff, up to RetireRetries times; then the run
-// is released anyway, and the next daemon settles what is left as a run
-// that never ran.
+// retired applies a retirement's answer and releases the run. A failure
+// is shown on the record; the next daemon settles the directory left as a
+// run that never ran.
 func (s *State) retired(r *Run, err string) {
-	c, ok := r.launch.(retiring)
-	if !ok {
+	if _, ok := r.launch.(retiring); !ok {
 		return
 	}
-	if err == "" {
-		s.release(r)
-		return
-	}
-	if sv := r.sv; sv.Run == r.ID {
+	if sv := r.sv; err != "" && sv.Run == r.ID {
 		sv.Note = "could not retire the directory of a cut start: " + err
 	}
-	if c.attempts >= RetireRetries {
-		s.release(r)
-		return
-	}
-	t := s.arm(Second<<c.attempts, timer{kind: tRetire, run: r.ID})
-	r.launch = backoff{attempts: c.attempts + 1, timer: t}
+	s.release(r)
 }
 
 // release ends r's reservation: the run view may release the run.

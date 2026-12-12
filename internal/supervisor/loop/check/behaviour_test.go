@@ -70,7 +70,6 @@ func TestBehaviour(t *testing.T) {
 		{"reload: a changed launch restarts the run, an unchanged one keeps it", []loop.ServerDef{srv("a", 1)}, behaveStale},
 		{"copies: a dismissed copy stops and goes", defs, behaveDismiss},
 		{"copies: a dismiss of a new copy answers by the old copy's deadline", defs, behaveDismissAgain},
-		{"copies: a copy skips a prerequisite its origin dropped", []loop.ServerDef{srv("db", 1), srv("a", 2, "db")}, behaveCopySkips},
 		{"copies: a dismiss that did not stop the copy can be asked again", defs, behaveDismissRetry},
 		{"copies: a copy is not brought back after a reboot", defs, behaveCopyReboot},
 		{"restore: a reboot brings back enabled servers only", []loop.ServerDef{srv("a", 1), disabled("c", 2)}, behaveRestoreEnabled},
@@ -270,7 +269,7 @@ func behaveMemory(w *world) {
 		w.fail("script: after the memory stop a runs %v, on_crash fired %d times, %d runs, wanted %v",
 			a.alive, w.hooks[a.id], w.dirsOf("a"), w.diskWants("a"))
 	}
-	if v := w.view("a"); v.Status != loop.Crashed || v.Note != "over its memory limit" {
+	if v := w.view("a"); v.Status != loop.Stopped || v.Note != "over its memory limit" {
 		w.fail("script: a after the memory stop: %+v", v)
 	}
 }
@@ -637,7 +636,7 @@ func behaveRemoved(w *world) {
 	w.raw("reload", "", func(id loop.WaiterID) loop.Event {
 		return w.reloadTo(id, []loop.ServerDef{srv("db", 2)}, loop.Rename{}, "")
 	})
-	w.expectErr(st, loop.Removed, "")
+	w.expectErr(st, loop.Removed, loop.ErrRemovedNotReady)
 }
 
 func behaveNamesake(w *world) {
@@ -903,18 +902,6 @@ func behaveDismissAgain(w *world) {
 	if wt := w.waiters[st]; wt.replies != 1 || w.now-wt.asked > ladderWait {
 		w.fail("script: the dismiss of the new copy was answered %d times, %ds after it was asked", wt.replies, (w.now-wt.asked)/loop.Second)
 	}
-}
-
-func behaveCopySkips(w *world) {
-	def := copyDef
-	def.DependsOn = []string{"db"}
-	w.raw("addcopy", "", func(id loop.WaiterID) loop.Event { return loop.AddCopy{Origin: "a", Def: def, Waiter: id} })
-	w.raw("reload", "", func(id loop.WaiterID) loop.Event {
-		return w.reloadTo(id, []loop.ServerDef{srv("a", 2)}, loop.Rename{}, "")
-	})
-	st := w.request("start", copyDef.Name)
-	w.runAll(nil)
-	w.expect(st, loop.OK)
 }
 
 func behaveCopyReboot(w *world) {

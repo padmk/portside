@@ -2,6 +2,8 @@ package shimclient
 
 import (
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,7 +52,7 @@ func newShims(t *testing.T) (root, shims string) {
 // newSpec is a plain launch's spec of argv in root.
 func newSpec(root, boot string, argv ...string) shim.Spec {
 	return shim.Spec{
-		Proto: core.Proto, ID: NewID(), Server: "web", Port: 3000, Boot: boot, Launcher: shim.LaunchPlain,
+		Proto: core.Proto, ID: fmt.Sprintf("%016x", rand.Uint64()), Server: "web", Port: 3000, Boot: boot, Launcher: shim.LaunchPlain,
 		Argv: argv, Env: []string{"PATH=/usr/bin:/bin", "HOME=" + root}, Dir: root,
 		Cols: 80, Rows: 24, LogDir: filepath.Join(root, "logs"), LogLimit: 1 << 20, Banner: "banner\n",
 	}

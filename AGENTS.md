@@ -21,7 +21,7 @@ make dev-ui       # Vite on :5173 proxying /api and /auth; open it at http://<da
 pnpm --dir web check:contrast   # WCAG AA for every theme
 ```
 
-- Check a change with `make accept` while it is written (`RUN=` for the tests it touches, `MUTANTS=` for the mutants of the rules it touches; changes are judged against the merge base with `CHANGE_BASE`, default `step3-cut`). Before it is committed, run the full suite: `make check` (which runs `make lint`), `make mutants` and `make app`.
+- Check a change with `make accept` while it is written (`RUN=` for the tests it touches, `MUTANTS=` for the mutants of the rules it touches; changes are judged against the merge base with `CHANGE_BASE`, default `origin/main`). Before it is committed, run the full suite: `make check` (which runs `make lint`), `make mutants` and `make app`.
 - `PORTSIDE_DEV_ORIGIN=5173` lets the dashboard host at that port write to the dev daemon. The dashboard host is new on each cold start of a daemon (`<state>/dashboard-host`).
 - Clients sign every request with the token in `<state>/auth-token` (never sent); for a manual call, `curl -H "Authorization: Bearer $(cat <state>/auth-token)"` works.
 - `scripts/linux-service-e2e.sh <binary>` runs the systemd user service end to end with the default config and state locations: run it only on a disposable machine such as an OrbStack one, never on the owner's.
@@ -38,11 +38,10 @@ CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull reques
 - macOS builds target Apple Silicon only (arm64) and macOS 26 or later; keep `macos/Package.swift`, `macos/Resources/Info.plist`, the cask template, the CI runners, `scripts/build-macos-app.sh` and `.goreleaser.yaml` in line with the README requirements.
 - Config edits must go through `internal/config` so comments survive and invalid text never reaches disk.
 - Files written into the config or state directories use `paths.FileMode` and directories `paths.DirMode`: configs can hold secrets in `env` and logs can hold credentials. State files are replaced through `paths.WriteFile` (a fresh private temporary file, then rename); the config through `internal/config`.
-- Process termination always targets the process group (`-pgid`): SIGINT, then SIGTERM, then SIGKILL.
+- Process termination always targets the process group: SIGINT, then SIGTERM, then SIGKILL. Every group signal goes through `procgroup.Signal` (lint `groupsignal`), and a server's group is signalled only by its shim; the shim imports only what `tools/lintcheck/shimimports.go` allows (lint `shimimports`).
 - Tests need no Docker, Tailscale, external network or real config; readiness checks use isolated loopback listeners.
-- pnpm is pinned to 12.6.0 with `minimumReleaseAge: 1440`; ask before adding `trustPolicy` exceptions.
+- pnpm is pinned to 12.26.0 with `minimumReleaseAge: 1440`; ask before adding `trustPolicy` exceptions.
 - Lint exclusions are narrow and give their reason (a rule in `.golangci.yml` or `//nolint:<linter> // <reason>`); golangci-lint is pinned in `tools/go.mod` (see [docs/development.md](docs/development.md#linters-and-hooks)).
-- Every lifecycle decision is made in the pure core `internal/supervisor/lifecycle` (`State.Step`); the supervisor around it only carries out its commands and reports results with their job id. Lifecycle changes go into the core with a test in `lifecycle` (`step_test.go`, `parity_test.go`), and keep `TestModelLifecycle`, `TestModelDependencies` and `TestModelChain` passing; process, signal and timer calls go through `Supervisor.sys` (`system.go`) so the model tests' fake sees them.
 - The loop `internal/supervisor/loop` (`State.Step`) is the single owner of the shim-era lifecycle: servers' intent and history, the run view, the exit ledger, waiters, saves, the shutdown and Close. It is pure; it emits effects that a stateless executor answers once each, checks every precondition in the step that emits an effect, and keeps at most one frame write per connection and one save outstanding. Changes to it keep `internal/supervisor/loop/check` passing (`TestSearch`, `TestWitness`, `TestRules`) and its planted mutants found (`make mutants`; a mutant no check finds is listed in `allowedSurvivors` in `mutants_test.go` with its reason); deeper searches (`LOOP_CHECK=deep`) run one at a time.
 - The shim's core `internal/shim/core` (`Step`) and the daemon's run view `internal/supervisor/runview` (`Daemon.Step`, `Classify`) are pure in the same way; changes to either keep `internal/shim/explore` passing and its planted mutants found (`SHIM_MUTANTS=1 go test -run TestMutants ./internal/shim/explore/`). Run its deep levels (`SHIM_EXPLORE=deep`) with `SHIM_EXPLORE_MEM` at most 1500, one at a time.
 - Third-party actions in `.github/workflows` are pinned to commit SHAs with the tag in a comment, GoReleaser and govulncheck to exact versions; update a pin together with its comment. CI and releases use `go.mod`'s `toolchain` line; raise it for Go security releases that govulncheck reports.
@@ -54,9 +53,12 @@ CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull reques
 | `cmd/portside`, `internal/cli` | Entry point and commands |
 | `internal/tui` | The terminal UI (`portside tui`), a client of the daemon's API like the dashboard |
 | `internal/daemon`, `internal/server` | The daemon process and port choice; the HTTP API, WebSockets, auth and the `*.localhost` proxy |
-| `internal/logbuf`, `internal/procgroup` | Terminal scrollback and rendering, bounded command waits and process-group checks |
+| `internal/logbuf`, `internal/procgroup` | Terminal scrollback and rendering; the one process-group signal, bounded command waits and group checks |
 | `internal/shellenv` | Login-shell environment, executable lookup and per-project launch environments |
-| `internal/supervisor` | Process lifecycle in PTYs, restarts, tasks, schedules, file watching, memory limits |
+| `internal/supervisor` | The lifecycle composed for the API: requests, the state file, tasks, schedules, file watching, memory limits |
+| `internal/supervisor/loop`, `internal/supervisor/runview`, `internal/supervisor/host`, `internal/supervisor/shimclient` | The pure lifecycle loop and run view, the goroutine that executes their effects, and the daemon's side of the run files and shim protocol |
+| `internal/shim` | The per-server shim process that owns the process group, its pure core and its explorer |
+| `internal/api`, `internal/holder` | The HTTP API's wire types; the identity and signalling of a port's holder |
 | `internal/config`, `internal/discover` | TOML loading, validation and comment-preserving edits; project detection for `scan` |
 | `internal/docker` | Docker Engine client and the container monitor |
 | `internal/mcpserver`, `internal/agentsetup`, `internal/agentskill` | The MCP server, coding-agent setup and the agent skill |
@@ -65,6 +67,6 @@ CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull reques
 | `macos/` | The menu bar app |
 | `packaging/`, `.goreleaser.yaml`, `.github/workflows` | Homebrew cask and formula templates, release builds |
 
-[docs/code-map.md](docs/code-map.md) maps every package and its important files and lists what the tests cover; read the entries for the area you change. [docs/development.md](docs/development.md) covers building next to an installed Portside, CI, releases and license notices. [docs/how-it-works.md](docs/how-it-works.md) explains processes, state and upgrades in place, and [docs/security.md](docs/security.md) the security model. [docs/known-limits.md](docs/known-limits.md) lists the rare cases that end visibly by design; match a new report against it before treating it as a defect.
+[docs/code-map.md](docs/code-map.md) maps every package and its important files and lists what the tests cover; read the entries for the area you change. [docs/development.md](docs/development.md) covers building next to an installed Portside, CI, releases and license notices. [docs/how-it-works.md](docs/how-it-works.md) explains processes, state and upgrades, and [docs/security.md](docs/security.md) the security model. [docs/known-limits.md](docs/known-limits.md) lists the rare cases that end visibly by design; match a new report against it before treating it as a defect.
 
 `README.md` is the landing page for people and for agents that install or use Portside; the user documentation lives in `docs/` by topic, and each fact stays in one place. Keep `SECURITY.md`'s scope in line with `docs/security.md`. Update the README, the docs, `docs/code-map.md` and this file with any change to what users or agents get or to where code lives.

@@ -230,7 +230,7 @@ func TestReloadKeepsOrdinaryExitInHooks(t *testing.T) {
 	next := *cfg
 	next.Servers = append([]config.Server(nil), cfg.Servers...)
 	next.Servers[0].Oneshot = true
-	s.Apply(&next)
+	s.apply(&next)
 
 	reportCrash(t, s, "web")
 	s.mu.Lock()

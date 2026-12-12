@@ -120,10 +120,9 @@ func (s *Supervisor) viewLocked(r *rec, lv loop.View, daemonPort int, base []str
 		v.Note = info.Lost
 	}
 	if v.RestartPending && !r.restartAt.IsZero() {
+		// Whole seconds, rounded up: a restart under a second away says 1s.
 		left := max(time.Until(r.restartAt), 0)
-		if left > time.Second {
-			left = left.Round(time.Second)
-		}
+		left = (left + time.Second - 1).Truncate(time.Second)
 		v.Note += fmt.Sprintf("%s %d of %d in %s", restartingNote, max(lv.Retries, 1), loop.MaxRetries, left)
 	}
 	if live && info.Running {

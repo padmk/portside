@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -80,89 +79,6 @@ func TestStopDuringShutdownIsNotRestored(t *testing.T) {
 	// Once the shutdown has written the state, a Stop is answered busy.
 	if code, body := call(http.MethodPost, "/api/servers/a/stop", "{}"); !busyReply(code, body) {
 		t.Fatalf("stop after the shutdown: %d %s", code, body)
-	}
-}
-
-// A Start or Restart during the shutdown is answered busy and launches
-// nothing.
-func TestStartDuringShutdownIsRefused(t *testing.T) {
-	c := config.Server{Name: "c", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Cmd: `echo up; sleep 30`}
-	sup, call, state, done := shuttingDown(t, c)
-	for _, action := range []string{"start", "restart"} {
-		if code, body := call(http.MethodPost, "/api/servers/c/"+action, "{}"); !busyReply(code, body) {
-			t.Fatalf("%s: %d %s", action, code, body)
-		}
-	}
-	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"start","names":["c"]}`); code != http.StatusOK || !busyBulk(body) {
-		t.Fatalf("bulk start: %d %s", code, body)
-	}
-	<-done
-	if v := viewNamed(t, sup, "c"); v.Status != api.Stopped || v.PID != 0 || v.Wanted {
-		t.Fatalf("c after the refused starts: %s, pid %d, wanted %v", v.Status, v.PID, v.Wanted)
-	}
-	if got := restoreSet(t, state); !slices.Equal(got, []string{"a", "b"}) {
-		t.Fatalf("restored after the shutdown: %v, want [a b]", got)
-	}
-}
-
-// Once the shutdown route has answered, nothing starts: a start already in
-// its preflight launches no process, also while the daemon has not begun
-// its shutdown yet.
-func TestShutdownRouteKeepsAStartInPreflightFromLaunching(t *testing.T) {
-	cfg := killConfig(t, freePort(t))
-	shutdown := make(chan struct{})
-	_, sup, call := newAPIServer(t, cfg, func(o *Options) {
-		o.Shutdown = func() { <-shutdown } // the daemon's shutdown has not begun
-	})
-	defer close(shutdown)
-	preflight, release := make(chan struct{}), make(chan struct{})
-	sup.SetPortRelease(func(context.Context, int) { close(preflight); <-release })
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		call(http.MethodPost, "/api/servers/web/start", "{}")
-	}()
-	<-preflight
-	if code, out := call(http.MethodPost, "/api/shutdown", "{}"); code != http.StatusOK {
-		t.Fatalf("shutdown: %d %s", code, out)
-	}
-	close(release)
-	<-done
-	time.Sleep(100 * time.Millisecond)
-	if v := viewNamed(t, sup, "web"); v.PID != 0 {
-		t.Fatalf("web launched as pid %d after the shutdown was accepted", v.PID)
-	}
-	if code, body := call(http.MethodPost, "/api/servers/web/start", "{}"); !busyReply(code, body) {
-		t.Fatalf("start after the shutdown was accepted: %d %s", code, body)
-	}
-}
-
-// Once the shutdown route has answered, and before the daemon's shutdown
-// begins, a Restart (also a bulk one) is answered busy like a Start: it leaves
-// the stopped server stopped and unwanted, so the final state does not
-// restore it.
-func TestShutdownRouteRefusesRestarts(t *testing.T) {
-	cfg := killConfig(t, freePort(t))
-	shutdown := make(chan struct{})
-	s, sup, call := newAPIServer(t, cfg, func(o *Options) {
-		o.Shutdown = func() { <-shutdown } // the daemon's shutdown has not begun
-	})
-	if code, out := call(http.MethodPost, "/api/shutdown", "{}"); code != http.StatusOK {
-		t.Fatalf("shutdown: %d %s", code, out)
-	}
-	if code, body := call(http.MethodPost, "/api/servers/web/restart", "{}"); !busyReply(code, body) {
-		t.Fatalf("restart after the shutdown was accepted: %d %s", code, body)
-	}
-	if code, body := call(http.MethodPost, "/api/bulk", `{"action":"restart","names":["web"]}`); code != http.StatusOK || !busyBulk(body) {
-		t.Fatalf("bulk restart after the shutdown was accepted: %d %s", code, body)
-	}
-	if v := viewNamed(t, sup, "web"); v.Status != api.Stopped || v.Wanted {
-		t.Fatalf("web after the refused restarts: %s, wanted %v", v.Status, v.Wanted)
-	}
-	close(shutdown)
-	sup.Shutdown(s.CloseCommands)
-	if got := restoreSet(t, s.opt.StateDir); len(got) != 0 {
-		t.Fatalf("restored after the shutdown: %v, want none", got)
 	}
 }
 

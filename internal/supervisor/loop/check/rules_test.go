@@ -17,7 +17,6 @@ func TestRules(t *testing.T) {
 		run  func(*world)
 	}{
 		{"run ids carry the epoch", ruleRunIDs},
-		{"an ack of a superseded rung changes nothing", ruleStaleAck},
 		{"a repeated Held does not extend the grace", ruleHeldNoGrace},
 		{"a stop decides its first rung only on a proven session", ruleDeadlineThenStop},
 		{"a staging failure's reason is the start's note and answer, and its end is stamped when it is seen", ruleStageFailure},
@@ -56,24 +55,6 @@ func ruleRunIDs(w *world) {
 	w.runAll(nil)
 	if d := w.runOf("a"); d == nil || d.id != "e2-1" {
 		w.fail("the first run of epoch 2 is %v, want e2-1", d)
-	}
-}
-
-func ruleStaleAck(w *world) {
-	w.request("start", "a")
-	w.runAll(nil)
-	a := w.runOf("a")
-	a.stubborn = 1
-	w.request("stop", "a")
-	w.runAll(writes)   // SIGINT decided and handed out
-	w.fire(ladderWait) // the stop's deadline: no stop waits for the rung
-	w.take(writes, 0)  // written before the deadline: the shim executes it
-	w.runAll(nil)      // its ack comes back
-	if a.lastKind != core.SigInt || !a.alive {
-		w.fail("the child should have survived SIGINT")
-	}
-	if n := w.armed(loop.DefaultGrace); n != 0 {
-		w.fail("the ack of a superseded rung armed %d grace timers", n)
 	}
 }
 

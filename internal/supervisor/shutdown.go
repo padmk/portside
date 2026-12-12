@@ -27,9 +27,10 @@ func (s *Supervisor) beginShutdownLocked(all bool) {
 		return
 	}
 	s.ending = true
+	h := s.h
+	h.Fence()
 	done := make(chan struct{})
 	s.shutdown = done
-	h := s.h
 	go func() {
 		defer close(done)
 		o, err := h.Ask(time.Now().Add(s.shutdownWait()), func(w loop.WaiterID) loop.Event {

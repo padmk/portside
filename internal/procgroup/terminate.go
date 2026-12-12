@@ -56,6 +56,8 @@ func endGroup(g Child, ended <-chan struct{}, grace time.Duration) bool {
 		sig  syscall.Signal
 		wait time.Duration
 	}{{syscall.SIGINT, grace}, {syscall.SIGTERM, 3 * time.Second}, {syscall.SIGKILL, 5 * time.Second}} {
+		// A failed signal is not reported: it finds a group that ended
+		// meanwhile, and either way the census below decides.
 		_ = Signal(g, step.sig)
 		if groupEnded(g.pgid, ended, time.Now().Add(step.wait)) {
 			return true

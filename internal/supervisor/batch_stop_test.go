@@ -24,8 +24,8 @@ func TestBatchStopRefusesARecordReplacedAfterTheDecision(t *testing.T) {
 
 	// The worker that stops web is late: meanwhile web is removed, added
 	// again and started, so its name resolves to a new record.
-	s.Apply(&config.Config{Shell: "sh", Port: 19000})
-	s.Apply(cfg)
+	s.apply(&config.Config{Shell: "sh", Port: 19000})
+	s.apply(cfg)
 	startOnceNotBusy(t, s, "web")
 	waitFor(t, "the replacement of web to run", func() bool {
 		v := viewOf(s, "web")

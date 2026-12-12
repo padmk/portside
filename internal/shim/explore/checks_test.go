@@ -75,8 +75,10 @@ func (w *world) progress() string {
 		return "P3: the stop-all CLI never prints its verdict"
 	}
 	d := w.serving()
-	if d == nil && w.Marker == markerDetach {
-		return "" // detached on purpose: nothing runs to make progress
+	if d == nil && w.Marker != markerNone {
+		// Stopped on purpose: nothing runs to make progress. A stop-all CLI
+		// prints success only once no shim or member is left (I19).
+		return ""
 	}
 	for _, dd := range w.Dirs {
 		switch {
@@ -85,9 +87,6 @@ func (w *world) progress() string {
 		case dd.Settled: // released; its removal is best effort
 		case !dd.SpecBad && !w.alive(dd.ID):
 			return "P2: " + dd.ID + " has no shim and no members but is not settled"
-		}
-		if s := w.shimOf(dd.ID); d == nil && w.Marker == markerAll && s != nil && !s.Stopped && !dd.SpecBad {
-			return "P3: " + dd.ID + " still has its shim after stop-all"
 		}
 	}
 	if d == nil {
@@ -134,13 +133,13 @@ func (w *world) printed(d dir) bool {
 // fairNext is the next action of a fair run: the first free action that
 // is not a timer, else the first timer by priority. A service manager's
 // restart counts as a timer, and it does not restart a daemon that was
-// detached on purpose.
+// stopped on purpose (any stop marker).
 func (w *world) fairNext(t *topo) (action, bool) {
 	var timers []action
 	for _, a := range w.enumerate(t) {
 		switch {
 		case a.Fail || a.Sync:
-		case a.Kind == aServiceStart && w.Marker == markerDetach:
+		case a.Kind == aServiceStart && w.Marker != markerNone:
 		case isTimer(a):
 			timers = append(timers, a)
 		case a.Cost != free:

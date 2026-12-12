@@ -321,15 +321,14 @@ func (r *rec) stale(m *runMeta, cfg *config.Config, base []string, volatile map[
 	if m == nil {
 		return false
 	}
-	a, b := m.Def, r.cfg
-	if a.Cmd != b.Cmd || a.Dir != b.Dir || a.Port != b.Port || a.Health != b.Health || a.Wrap != b.Wrap || a.Umask != b.Umask || a.Oneshot != b.Oneshot || m.Shell != cfg.Shell {
+	if launchSettingsOf(m.Def, m.Shell) != launchSettingsOf(r.cfg, cfg.Shell) {
 		return true
 	}
 	l := m.Inputs
 	if l == nil {
 		return false
 	}
-	if !slices.Equal(l.Path, cfg.PathPrepend) || !maps.Equal(l.Env, cfg.Env) || !maps.Equal(a.Env, b.Env) {
+	if !slices.Equal(l.Path, cfg.PathPrepend) || !maps.Equal(l.Env, cfg.Env) || !maps.Equal(m.Def.Env, r.cfg.Env) {
 		return true
 	}
 	if r.detected != nil && *r.detected != l.Detect {

@@ -1,6 +1,4 @@
-// Package browser picks the command that opens an address in a browser of
-// this session, shared by the CLI and the terminal UI.
-package browser
+package viewfmt
 
 import (
 	"os"
@@ -8,11 +6,11 @@ import (
 	"strings"
 )
 
-// Command is the command that opens u in a browser of this session,
+// BrowserCommand is the command that opens u in a browser of this session,
 // or nil when there is none and the address should be printed instead: over
 // SSH, where a browser would open on the remote machine, or without a
 // desktop.
-func Command(goos string, getenv func(string) string, u string) []string {
+func BrowserCommand(goos string, getenv func(string) string, u string) []string {
 	if getenv("SSH_CONNECTION") != "" {
 		return nil
 	}
@@ -65,10 +63,10 @@ func isWSL() bool {
 	return err == nil && strings.Contains(strings.ToLower(string(data)), "microsoft")
 }
 
-// Open runs argv, a Command, without waiting for the browser: the opener
+// OpenBrowser runs argv, a BrowserCommand, without waiting for the browser: the opener
 // hands the address over and exits, and a goroutine reaps it so a
 // long-running caller keeps no exited child.
-func Open(argv []string) error {
+func OpenBrowser(argv []string) error {
 	// The opener is not bounded: xdg-open may run the browser itself, and
 	// ending it would close the browser.
 	c := exec.Command(argv[0], argv[1:]...) //nolint:noctx // see above

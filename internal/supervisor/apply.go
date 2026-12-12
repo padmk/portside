@@ -39,15 +39,31 @@ func loopDef(cfg *config.Config, sv config.Server) loop.ServerDef {
 	}
 }
 
-// launchDigest stands for what a start's spec and readiness read of sv
-// and of cfg's top-level settings (shell, login_env, path_prepend, and env
+// launchSettings is what a start's spec and its run's readiness checks
+// read of a server's own settings and of the configured shell. A run
+// started from other settings shows as stale (rec.stale), and a reload
+// that changes them restarts it (launchDigest).
+type launchSettings struct {
+	Dir, Cmd, Wrap, Umask, Health, ReadyLog, Shell string
+	Port                                           int
+	ReadyAfter                                     time.Duration
+	Oneshot                                        bool
+}
+
+func launchSettingsOf(sv config.Server, shell string) launchSettings {
+	return launchSettings{Dir: sv.Dir, Cmd: sv.Cmd, Wrap: sv.Wrap, Umask: sv.Umask, Health: sv.Health, ReadyLog: sv.ReadyLog, Shell: shell,
+		Port: sv.Port, ReadyAfter: sv.ReadyAfter, Oneshot: sv.Oneshot}
+}
+
+// launchDigest stands for sv's launchSettings and what the launch reads
+// of cfg's other top-level settings (login_env, path_prepend, and env
 // merged with sv's as the launch merges them), so a reload that changes
 // any of them restarts a run started from the old ones (the loop only
 // compares it).
 func launchDigest(cfg *config.Config, sv config.Server) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %d %q %q %q %d %q\n", sv.Dir, sv.Cmd, sv.Port, sv.Wrap, sv.Umask, sv.Health, sv.ReadyAfter, sv.ReadyLog)
-	fmt.Fprintf(h, "%q %t %q\n", cfg.Shell, cfg.OwnEnv, cfg.PathPrepend)
+	fmt.Fprintf(h, "%#v\n", launchSettingsOf(sv, cfg.Shell))
+	fmt.Fprintf(h, "%t %q\n", cfg.OwnEnv, cfg.PathPrepend)
 	env := map[string]string{}
 	maps.Copy(env, cfg.Env)
 	maps.Copy(env, sv.Env)
@@ -81,19 +97,6 @@ func (s *Supervisor) appliedLocked() *config.Config { return globalOf(s.snap.App
 func globalOf(h any) *config.Config {
 	cfg, _ := h.(*config.Config)
 	return cfg
-}
-
-// Apply swaps in a new configuration. Running servers keep running unless
-// what their launch reads changed, which restarts them. Servers that
-// disappeared from the file are stopped, and a name the configuration adds
-// starts only once the runs it drops are gone, so a rename never runs two
-// commands of one server. It returns once the configuration applies,
-// before what it stops has ended.
-func (s *Supervisor) Apply(cfg *config.Config) {
-	s.mu.Lock()
-	rev := s.snap.Applied.Rev
-	s.mu.Unlock()
-	s.ApplyRead(cfg, rev, "", Rename{})
 }
 
 // Rename is a rename a reload carries over (loop.Rename).

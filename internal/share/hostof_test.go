@@ -1,8 +1,8 @@
-package hostport
+package share
 
 import "testing"
 
-func TestHost(t *testing.T) {
+func TestHostOf(t *testing.T) {
 	for in, want := range map[string]string{
 		"localhost:7878": "localhost",
 		"127.0.0.1:7878": "127.0.0.1",
@@ -14,8 +14,8 @@ func TestHost(t *testing.T) {
 		"::1":           "::1",
 		"[FE80::1]:80":  "fe80::1",
 	} {
-		if got := Host(in); got != want {
-			t.Errorf("Host(%q) = %q, want %q", in, got, want)
+		if got := HostOf(in); got != want {
+			t.Errorf("HostOf(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

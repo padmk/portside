@@ -13,7 +13,6 @@ import (
 
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/logbuf"
-	"github.com/padmk/portside/internal/supervisor"
 )
 
 func query(t *testing.T, rawQuery string) logQuery {
@@ -521,7 +520,7 @@ func TestStampedLinesFeedWriteLines(t *testing.T) {
 
 func TestClearLogsUnknownServer(t *testing.T) {
 	cfg := &config.Config{Servers: []config.Server{{Name: "web"}}}
-	sup := supervisor.New(cfg, shortStateDir(t))
+	sup := openSupervisor(cfg, shortStateDir(t))
 	defer sup.Shutdown(nil)
 	srv := &Server{sup: sup}
 	for _, name := range []string{"missing", "web"} {

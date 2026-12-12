@@ -97,6 +97,9 @@ type Host struct {
 	ctx   context.Context
 	stop  context.CancelFunc
 	snap  atomic.Pointer[Snapshot]
+	// fenced is set once the daemon accepted its shutdown (Fence): the
+	// host admits no Start or Restart from then on.
+	fenced atomic.Bool
 	// connSeq numbers the connections; the dial goroutines take numbers.
 	connSeq atomic.Uint64
 

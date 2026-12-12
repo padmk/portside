@@ -46,10 +46,11 @@ type KillRequest struct {
 type KillOutcome string
 
 const (
-	KillFree    KillOutcome = "free"    // the port is free
-	KillBusy    KillOutcome = "busy"    // still held after the wait; holder says by whom
-	KillChanged KillOutcome = "changed" // the port is no longer held by the process the client saw
-	KillRefused KillOutcome = "refused" // a protected process, or a request the action does not take
+	KillFree    KillOutcome = "free"      // the port is free
+	KillBusy    KillOutcome = "port_busy" // still held after the wait; holder says by whom
+	KillRetry   KillOutcome = "busy"      // the server holding it is in a transition; try again in a moment
+	KillChanged KillOutcome = "changed"   // the port is no longer held by the process the client saw
+	KillRefused KillOutcome = "refused"   // a protected process, or a request the action does not take
 )
 
 // KillReply is a kill action's reply: code KillFree with 200, otherwise an
@@ -57,6 +58,8 @@ const (
 type KillReply struct {
 	Code  KillOutcome `json:"code"`
 	Error string      `json:"error,omitempty"`
+	// Retryable marks a KillRetry as every busy reply is marked.
+	Retryable bool `json:"retryable,omitempty"`
 	// Holder is the process on the port after a busy outcome.
 	Holder *ports.Listener `json:"holder,omitempty"`
 }

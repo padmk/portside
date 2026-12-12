@@ -351,12 +351,24 @@ type APIError struct {
 
 func (e *APIError) Error() string { return e.Msg }
 
-// IsBusy reports whether err is the daemon's busy refusal: the server or
-// the daemon is in the middle of another change, and the request may be
-// sent again in a moment.
-func IsBusy(err error) bool {
+// The codes the daemon puts on a refusal, in an error reply and on a bulk
+// result: CodeBusy with retryable (the server or the daemon is in the middle
+// of another change), CodePortBusy (another process holds the server's
+// port) and CodeNotSaved (the server stopped, but the daemon could not save
+// that it should stay stopped).
+const (
+	CodeBusy     = "busy"
+	CodePortBusy = "port_busy"
+	CodeNotSaved = "not_saved"
+)
+
+// Code is the daemon's code on err, "" for an error that carries none.
+func Code(err error) string {
 	var e *APIError
-	return errors.As(err, &e) && e.Code == "busy" && e.Retryable
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return ""
 }
 
 // AnswerGrace is how long past a waiting request's own timeout its caller

@@ -108,7 +108,7 @@ func executable(path string) error {
 }
 
 // pathOf is the value of PATH in env, the first one as the gate's
-// environment keeps it; s2 refuses an env that sets a name twice.
+// environment keeps it.
 func pathOf(env []string) string {
 	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, "PATH="); ok {

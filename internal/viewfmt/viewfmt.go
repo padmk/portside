@@ -1,5 +1,6 @@
-// Package viewfmt holds the text and order the CLI and the terminal UI
-// show servers with, so both describe a server the same way.
+// Package viewfmt holds what the CLI and the terminal UI share: the text
+// and order they show servers with, so both describe a server the same
+// way, and the commands that open the user's editor and browser.
 package viewfmt
 
 import (

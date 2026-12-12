@@ -65,7 +65,7 @@ export async function freePort(holder: Listener, force: boolean): Promise<Listen
     await api.killListener({ port: holder.port, pid: holder.pid, start: holder.start ?? '', force })
     return null
   } catch (e) {
-    const busy = e instanceof ApiError && e.code === 'busy' ? (e.detail as { holder?: Listener } | undefined)?.holder : undefined
+    const busy = e instanceof ApiError && e.code === 'port_busy' ? (e.detail as { holder?: Listener } | undefined)?.holder : undefined
     if (busy?.start) return busy
     throw e
   }

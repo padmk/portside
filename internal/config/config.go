@@ -353,15 +353,6 @@ type rawConfig struct {
 	Servers     map[string]rawServer `toml:"servers"`
 }
 
-// retiredKey returns the warning for k when it is a key that older versions
-// read and this one ignores, "" for any other key.
-func retiredKey(k toml.Key) string {
-	if k.String() != "retry_after" && (len(k) != 3 || k[0] != "servers" || k[2] != "retry_after") {
-		return ""
-	}
-	return k.String() + ` has no effect and is ignored: automatic restarts follow restart = "on-failure" or "always"`
-}
-
 // ErrNotFound is returned when the configuration file does not exist.
 var ErrNotFound = errors.New("config file not found")
 
@@ -472,10 +463,6 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 		for _, k := range undecoded {
 			if len(k) >= 3 && k[0] == "servers" && k[2] == "env" {
 				continue // env maps are free-form
-			}
-			if retired := retiredKey(k); retired != "" {
-				cfg.Warnings = append(cfg.Warnings, retired)
-				continue
 			}
 			keys = append(keys, k.String())
 		}
@@ -730,32 +717,6 @@ func checkDeps(cfg *Config) error {
 		}
 	}
 	return nil
-}
-
-// WithDeps returns names plus all their transitive dependencies, ordered so
-// that every dependency comes before its dependents.
-func (c *Config) WithDeps(names []string) []string {
-	byName := map[string]Server{}
-	for _, s := range c.Servers {
-		byName[s.Name] = s
-	}
-	var out []string
-	done := map[string]bool{}
-	var visit func(string)
-	visit = func(n string) {
-		if done[n] {
-			return
-		}
-		done[n] = true
-		for _, d := range byName[n].DependsOn {
-			visit(d)
-		}
-		out = append(out, n)
-	}
-	for _, n := range names {
-		visit(n)
-	}
-	return out
 }
 
 // FreePort returns the lowest unused, unreserved port at or above AutoPortBase.

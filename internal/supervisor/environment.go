@@ -2,7 +2,6 @@ package supervisor
 
 import (
 	"context"
-	"os"
 	"slices"
 	"time"
 
@@ -37,7 +36,7 @@ func (s *Supervisor) Environ() []string {
 			base, _ = s.env.Cached(cfg.OwnEnv)
 			s.mu.Unlock()
 			if base == nil {
-				base = os.Environ()
+				base = shellenv.DaemonEnviron()
 			}
 			return shellenv.WithPath(slices.Clone(base), cfg.PathPrepend)
 		}

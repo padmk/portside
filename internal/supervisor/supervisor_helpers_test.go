@@ -49,11 +49,24 @@ func stateDir(t *testing.T) string {
 	return dir
 }
 
+// openAt is a supervisor for cfg in state with the inventory read there,
+// as a daemon's start opens it.
+func openAt(cfg *config.Config, state string) *Supervisor {
+	return Open(cfg, state, ReadInventory(state))
+}
+
+// apply applies cfg as a reload of the file revision already applied
+// does: running servers whose launch changed restart, dropped ones stop.
+func (s *Supervisor) apply(cfg *config.Config) {
+	rev, _ := s.ConfigRead()
+	s.ApplyRead(cfg, rev, "", Rename{})
+}
+
 // testSupervisor is a daemon for cfg in state, with the login environment
 // already read; it shuts down when the test ends.
 func testSupervisor(t *testing.T, cfg *config.Config, state string) *Supervisor {
 	t.Helper()
-	s := New(cfg, state)
+	s := openAt(cfg, state)
 	s.env.Store(os.Environ())
 	t.Cleanup(func() { s.Shutdown(nil) })
 	return s
@@ -165,7 +178,7 @@ func freePort(t *testing.T) int {
 // environment when asked; it shuts down when the test ends.
 func bareSupervisor(t *testing.T, cfg *config.Config, state string) *Supervisor {
 	t.Helper()
-	s := New(cfg, state)
+	s := openAt(cfg, state)
 	t.Cleanup(func() { s.Shutdown(nil) })
 	return s
 }
@@ -195,7 +208,7 @@ func editWeb(s *Supervisor, edit func(*config.Server)) {
 			edit(&cfg.Servers[i])
 		}
 	}
-	s.Apply(&cfg)
+	s.apply(&cfg)
 }
 
 // serverNamed is the history the state file keeps for the record of name.

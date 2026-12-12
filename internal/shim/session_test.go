@@ -222,7 +222,7 @@ func TestGoldenTranscript(t *testing.T) {
 		t.Fatalf("the socket's mode is %v (%v), want 0600", st.Mode().Perm(), err)
 	}
 	const id = `"id":"0123456789abcdef"`
-	const logMark = `"log":{"gen":1,"lost":0,"off":14}` // the banner, then "ready\r\n"
+	const logMark = `"log":{"gen":1,"off":14}` // the banner, then "ready\r\n"
 	steps := []struct {
 		send    proto.Type
 		payload any

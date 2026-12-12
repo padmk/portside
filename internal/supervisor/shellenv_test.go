@@ -29,7 +29,7 @@ func TestLoginEnvWaiterWakesWhenDisabled(t *testing.T) {
 		go func() { got <- s.Environ() }()
 		synctest.Wait()
 
-		s.Apply(&config.Config{Shell: "sh", OwnEnv: true})
+		s.apply(&config.Config{Shell: "sh", OwnEnv: true})
 		synctest.Wait()
 		select {
 		case <-got:
@@ -57,8 +57,8 @@ func TestEnvironUsesOneConfig(t *testing.T) {
 	receiveWithin(t, reading)
 
 	middle, next := t.TempDir(), t.TempDir()
-	s.Apply(&config.Config{Shell: "sh", PathPrepend: []string{middle}})
-	s.Apply(&config.Config{Shell: "sh", OwnEnv: true, PathPrepend: []string{next}})
+	s.apply(&config.Config{Shell: "sh", PathPrepend: []string{middle}})
+	s.apply(&config.Config{Shell: "sh", OwnEnv: true, PathPrepend: []string{next}})
 	released.Do(func() { close(release) })
 	out := receiveWithin(t, got)
 	prefix := filepath.SplitList(shellenv.Lookup(out, "PATH"))[0]
@@ -114,4 +114,36 @@ func TestSnapshotDoesNotWaitForLoginShellLog(t *testing.T) {
 	release.Do(func() { close(w.release) })
 	receiveWithin(t, snapshotDone)
 	receiveWithin(t, getDone)
+}
+
+// A daemon restarted by its service manager gets new per-start variables;
+// servers never get them, so the adopted run does not read as changed.
+func TestServiceStartVariablesNeitherReachServersNorMarkThemChanged(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "first")
+	t.Setenv("JOURNAL_STREAM", "10:1")
+	t.Setenv("XPC_SERVICE_NAME", "application.test.1.1")
+	cfg := &config.Config{Shell: "sh", Port: 19000, OwnEnv: true, Servers: []config.Server{{Name: "web", Cmd: "sleep 60", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second}}}
+	s := testSupervisor(t, cfg, stateDir(t))
+	if err := s.Start("web", StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "web running", func() bool { return viewOf(s, "web").PID != 0 })
+	run := loopViewOf(s, "web").Run
+	s.mu.Lock()
+	m := s.metaLocked(run)
+	s.mu.Unlock()
+	if m == nil || m.Inputs == nil {
+		t.Fatal("no launch inputs for the run")
+	}
+	for _, k := range []string{"INVOCATION_ID", "JOURNAL_STREAM", "XPC_SERVICE_NAME"} {
+		if v := shellenv.Lookup(m.Inputs.Base, k); v != "" {
+			t.Errorf("server environment has %s=%s", k, v)
+		}
+	}
+	t.Setenv("INVOCATION_ID", "second")
+	t.Setenv("JOURNAL_STREAM", "10:2")
+	t.Setenv("XPC_SERVICE_NAME", "application.test.2.2")
+	if viewOf(s, "web").Stale {
+		t.Fatal("a new daemon start reads as a config change")
+	}
 }

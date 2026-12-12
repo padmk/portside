@@ -539,7 +539,7 @@ struct APIClient: Equatable {
         }
         let reply = try? JSONDecoder().decode(Reply.self, from: data)
         if http.statusCode == 200, reply?.error == nil { return .free }
-        if reply?.code == "busy", let h = reply?.holder, h.known { return .busy(h) }
+        if reply?.code == "port_busy", let h = reply?.holder, h.known { return .busy(h) }
         throw DaemonError.failed(reply?.error ?? "Request failed (\(http.statusCode))")
     }
 }

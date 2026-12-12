@@ -158,9 +158,6 @@ type Run struct {
 	// Launch is what the run's staging launches from, frozen at admission.
 	Launch Launch
 	// Stale: a reload changed the definition it was started from.
-	// unresolved: the spawn job did not answer and the step has not yet
-	// settled what the run did.
-	unresolved bool
 	// Restart: it is stopped for a start that follows (a Restart, a watch
 	// restart, a stale definition); its server keeps its intent.
 	Stale, Restart bool
@@ -221,7 +218,6 @@ const (
 	tClose
 	tSaveRetry
 	tDependency
-	tRetire
 )
 
 type timer struct {
@@ -302,14 +298,14 @@ func New(cfg Config, img *Image, found []runview.Found) (*State, Out) {
 
 // load takes what the previous daemon saved. A temporary copy comes back
 // only under the same boot and not dismissed, or when the inventory found
-// a run of it (R6), and then without its intent until that run is
+// a run of its record (R6), and then without its intent until that run is
 // released.
 func (s *State) load(img Image, found []runview.Found) {
 	for _, c := range img.Copies {
 		o := s.current(c.Origin)
 		same := img.Boot != "" && img.Boot == s.cfg.Boot && !c.Dismissed
 		if o == nil || o.Origin != "" || s.current(c.Def.Name) != nil ||
-			!same && !slices.ContainsFunc(found, func(f runview.Found) bool { return f.Server == c.Def.Name }) {
+			!same && !slices.ContainsFunc(found, func(f runview.Found) bool { return f.Record == string(c.ID) }) {
 			continue
 		}
 		s.servers = append(s.servers, &Server{ID: c.ID, Def: c.Def.clone(), Origin: c.Origin, Status: Stopped, Wanted: same && c.Wanted, dismiss: !same, opaque: c.Opaque})
@@ -429,9 +425,8 @@ type View struct {
 	// the logical times of the latest end and of the latest success.
 	Done              bool
 	SettledAt, DoneAt int64
-	// Trigger is what asked for the start under way or the latest one;
 	// Round is the trigger of the round of runs the record is in.
-	Trigger, Round Trigger
+	Round Trigger
 	// Definition is a copy's opaque definition, nil for a configured server.
 	Definition string
 	// LastExit is the record's latest exit.
@@ -453,9 +448,9 @@ func (s *State) Views() []View {
 			Note: sv.Note, Retries: sv.Retries, Crashes: sv.Crashes, RestartPending: sv.Restart != nil, Run: sv.Run,
 			LastExit: sv.LastExit, Hooks: sv.Hooks, Schedule: sv.Schedule}
 		v.Done = taskSucceeded(sv)
-		v.SettledAt, v.DoneAt, v.Trigger, v.Round, v.Definition = sv.SettledAt, sv.DoneAt, sv.trigger, sv.trigger, sv.opaque
+		v.SettledAt, v.DoneAt, v.Round, v.Definition = sv.SettledAt, sv.DoneAt, sv.trigger, sv.opaque
 		if sv.Start != nil {
-			v.Starting, v.WaitsFor, v.Trigger = true, sv.Start.WaitsFor, sv.Start.Trigger
+			v.Starting, v.WaitsFor = true, sv.Start.WaitsFor
 		}
 		if r := s.runs[sv.Run]; r != nil {
 			v.Ready = r.Stop == nil && serves(r) && running(r)
@@ -493,9 +488,6 @@ func (s *State) Outstanding() int {
 
 // Closed says Close has finished.
 func (s *State) Closed() bool { return s.closed }
-
-// Seq is the logical clock's current time.
-func (s *State) Seq() Seq { return Seq(s.seq) }
 
 // reserveRecords is the record number the next minted id follows: past the
 // image's counter and past every id the image and the inventory name.

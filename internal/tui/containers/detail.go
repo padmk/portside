@@ -225,36 +225,6 @@ func (d *Detail) Update(env *ui.Env, msg tea.Msg) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// ActionLabel is how a menu names action id on the open tab, "" for the
-// registry's own label: on the log tabs attach opens the container's
-// shell, so it reads Shell (Attach is for a server's terminal).
-func (d *Detail) ActionLabel(id string) string {
-	if (d.tab == tabLogs || d.tab == tabJob) && id == "attach" {
-		return "Shell"
-	}
-	return ""
-}
-
-// ActionOff is why action id does nothing on the open tab of the shown
-// container, "" when it acts: on the log tabs attach opens the shell
-// (containers.Off's rule for shell) and the engine keeps the logs.
-func (d *Detail) ActionOff(env *ui.Env, id string) string {
-	c, ok := d.container(env)
-	if !ok {
-		return "the container is gone"
-	}
-	if d.tab != tabLogs && d.tab != tabJob {
-		return ""
-	}
-	switch id {
-	case "attach":
-		return Off(env, "shell", Item(c))
-	case "clear-logs":
-		return "the container engine keeps its logs"
-	}
-	return ""
-}
-
 // logsPane is the log pane of the open tab: the job's on the Job tab.
 // Logs is the log pane of the tab shown: the container's logs or its job.
 func (d *Detail) Logs() *logs.Pane { return d.logsPane() }

@@ -92,7 +92,7 @@ func TestAdoptedReadyRunServesDependentsWhenItsLineIsOld(t *testing.T) {
 		{Name: "web", Cmd: "echo 'Worker ready'; exec sleep 60", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, ReadyLog: `Worker ready$`},
 		{Name: "api", Cmd: "exec sleep 60", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, DependsOn: []string{"web"}},
 	}}
-	first := New(cfg, state)
+	first := openAt(cfg, state)
 	first.env.Store(os.Environ())
 	if err := first.Start("web", untilReady(10*time.Second)); err != nil {
 		t.Fatalf("web in the first daemon: %v", err)
@@ -106,7 +106,7 @@ func TestAdoptedReadyRunServesDependentsWhenItsLineIsOld(t *testing.T) {
 	}
 	ageRunStart(t, state, 3*time.Minute)
 
-	second := New(cfg, state)
+	second := openAt(cfg, state)
 	second.env.Store(os.Environ())
 	t.Cleanup(func() { second.Shutdown(nil) })
 	if err := second.Start("web", untilReady(10*time.Second)); err != nil {

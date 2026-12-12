@@ -198,7 +198,7 @@ func TestTemporaryServersPersistAndGo(t *testing.T) {
 	// A config reload keeps it and its definition.
 	edited := worktreeConfig(main)
 	edited.Servers[1].Cmd = "python3 -m http.server {PORT} --bind 127.0.0.1"
-	s.Apply(edited)
+	s.apply(edited)
 	if sv, ok := s.Lookup(name); !ok || sv.Cmd != frozen.Cmd || sv.Port != frozen.Port || sv.Dir != frozen.Dir {
 		t.Fatalf("after reload: %+v %v, want %+v", sv, ok, frozen)
 	}
@@ -225,13 +225,13 @@ func TestTemporaryServersPersistAndGo(t *testing.T) {
 
 	// It goes when its origin leaves the config.
 	name, _ = s2.ForCheckout("web", wt, time.Now().Add(time.Minute))
-	s2.Apply(&config.Config{Port: 7878, Servers: cfg.Servers[:1]})
+	s2.apply(&config.Config{Port: 7878, Servers: cfg.Servers[:1]})
 	if _, ok := s2.Lookup(name); ok {
 		t.Error("kept without its origin")
 	}
 
 	// And when its checkout is deleted.
-	s2.Apply(cfg)
+	s2.apply(cfg)
 	name, _ = s2.ForCheckout("web", wt, time.Now().Add(time.Minute))
 	if err := os.RemoveAll(wt); err != nil {
 		t.Fatal(err)
@@ -289,7 +289,7 @@ func TestPruneKeepsReplacementServer(t *testing.T) {
 	newDef := cfg.Servers[0]
 	newDef.Name = next
 	newDef.Cmd = "sleep 60"
-	s.Apply(&config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{cfg.Servers[0], newDef}})
+	s.apply(&config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{cfg.Servers[0], newDef}})
 	startOnceNotBusy(t, s, next)
 	waitFor(t, "the replacement running", func() bool {
 		return !s.IsTemporary(next) && viewOf(s, next).Status == api.Running
@@ -331,7 +331,7 @@ func TestReloadDuringACopysSpecRebuildsItForTheGlobalSettings(t *testing.T) {
 	next := *cfg
 	next.Shell = "bash"
 	applied := make(chan struct{})
-	go func() { s.Apply(&next); close(applied) }()
+	go func() { s.apply(&next); close(applied) }()
 	waitFor(t, "the reload to take the config", func() bool { return s.Config().Shell == "bash" })
 	close(release)
 	receiveWithin(t, applied)

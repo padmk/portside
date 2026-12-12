@@ -27,7 +27,6 @@ import (
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/docker"
-	"github.com/padmk/portside/internal/hostport"
 	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/share"
 	"github.com/padmk/portside/internal/signing"
@@ -124,7 +123,7 @@ func New(opt Options) *Server {
 // serve the API to signed clients and a page on how to open the dashboard.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := hostport.Host(r.Host)
+		host := share.HostOf(r.Host)
 		dashboard := s.opt.DashboardHost != "" && host == s.opt.DashboardHost
 		if sub, ok := strings.CutSuffix(host, ".localhost"); ok && !dashboard && sub != app.ID && sub != "" {
 			if config.IsDashboardLabel(sub) {
@@ -194,9 +193,10 @@ func (s *Server) proved(w http.ResponseWriter, r *http.Request) {
 
 // dispatch serves r through the routes, answering a command busy once
 // CloseCommands has been called, so a client retries into the next daemon.
-// Reads and streams go on to the end.
+// Reads, streams and the shutdown route, which joins the shutdown under
+// way, go on to the end.
 func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
-	if s.commandsClosed.Load() && r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if s.commandsClosed.Load() && r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != shutdownPath {
 		fail(w, http.StatusConflict, supervisor.ErrBusy)
 		return
 	}
@@ -253,7 +253,7 @@ func (s *Server) originAllowed(r *http.Request) bool {
 	// value with a user, path, query or fragment is no origin at all.
 	u, err := url.Parse(origin)
 	if err != nil || len(r.Header.Values("Origin")) != 1 || u.Scheme != "http" || u.User != nil ||
-		u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || !s.allowedHost(hostport.Host(u.Host)) {
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || !s.allowedHost(share.HostOf(u.Host)) {
 		return false
 	}
 	// The page's own origin, also on another port than the daemon's, as
@@ -431,14 +431,18 @@ func (s *Server) reloadRenaming(rename supervisor.Rename) (string, error) {
 	return s.sup.ApplyRead(cfg, rev, "", rename), nil
 }
 
-// warnings returns the config's warnings and, when the server state could not
-// be saved, a warning about that.
+// warnings returns the config's warnings and, when the previous daemon's
+// state could not be read or the server state could not be saved, a
+// warning about that.
 func (s *Server) warnings(cfg []string) []string {
-	err := s.sup.SaveError()
-	if err == "" {
-		return cfg
+	out := cfg
+	if why := s.sup.UnreadableState(); why != "" {
+		out = append(slices.Clone(out), "servers were not restored, the previous state could not be read: "+why)
 	}
-	return append(slices.Clone(cfg), "the server state could not be saved ("+err+"); servers you stopped may start again after the daemon restarts")
+	if err := s.sup.SaveError(); err != "" {
+		out = append(slices.Clone(out), supervisor.StopNotSaved+err)
+	}
+	return out
 }
 
 // ── JSON helpers ─────────────────────────────────────────────────────────
@@ -450,19 +454,37 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// fail answers err with status code. A busy server or daemon answers 409
-// with code "busy" and retryable, a held port 409 with code "port_busy".
+// fail answers err with the status errorKind gives it, or code.
 func fail(w http.ResponseWriter, code int, err error) {
 	e := api.Error{Error: err.Error()}
+	status, c, retryable := errorKind(err)
+	if status != 0 {
+		code = status
+	}
+	e.Code, e.Retryable = c, retryable
+	writeJSON(w, code, e)
+}
+
+// errorKind is the HTTP status, wire code and retryable flag of a request's
+// error, the one place every route and bulk result reads them: a busy
+// server or daemon is 409 "busy" and retryable, a held port 409
+// "port_busy", a stop whose intent was not saved 500 "not_saved", a server
+// the daemon does not have 404, and a request a later one undid 409.
+// Status 0 leaves the route's own.
+func errorKind(err error) (status int, code string, retryable bool) {
 	switch {
 	case errors.Is(err, supervisor.ErrBusy):
-		e.Code, e.Retryable = "busy", true
-		code = http.StatusConflict
+		return http.StatusConflict, "busy", true
 	case errors.Is(err, supervisor.ErrPortBusy):
-		e.Code = "port_busy"
-		code = http.StatusConflict
+		return http.StatusConflict, "port_busy", false
+	case errors.Is(err, supervisor.ErrNotSaved):
+		return http.StatusInternalServerError, "not_saved", false
+	case errors.Is(err, supervisor.ErrNotFound):
+		return http.StatusNotFound, "", false
+	case errors.Is(err, supervisor.ErrOverridden):
+		return http.StatusConflict, "", false
 	}
-	writeJSON(w, code, e)
+	return 0, "", false
 }
 
 func readJSON(r *http.Request, v any) error {

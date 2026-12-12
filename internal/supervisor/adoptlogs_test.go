@@ -39,7 +39,7 @@ func TestAdoptedScrollbackKeepsUnknownTimes(t *testing.T) {
 	}
 
 	cutoff := time.Now()
-	s := New(&config.Config{Servers: []config.Server{{Name: "web"}}}, state)
+	s := openAt(&config.Config{Servers: []config.Server{{Name: "web"}}}, state)
 	t.Cleanup(func() { _ = s.h.Close(soon()) })
 	logs, ok := s.Logs("web")
 	if !ok {

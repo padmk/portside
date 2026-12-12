@@ -12,10 +12,10 @@ import (
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/discover"
-	"github.com/padmk/portside/internal/editor"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
 	"github.com/padmk/portside/internal/shellenv"
+	"github.com/padmk/portside/internal/viewfmt"
 )
 
 // ensureConfig creates the starter config when it does not exist yet.
@@ -93,6 +93,8 @@ func cmdRemove(e *env, args []string) error {
 		return usageError{"rm takes exactly one server name"}
 	}
 	if c, ok := e.clientIfRunning(); ok {
+		// A failed stop is not reported: the reload that removes the server
+		// from the config stops its run.
 		_ = c.Do(e.ctx, http.MethodPost, "/api/servers/"+args[0]+"/stop", nil, nil)
 	}
 	if err := config.RemoveServer(e.cfgPath, args[0]); err != nil {
@@ -212,7 +214,7 @@ func cmdConfig(e *env, args []string) error {
 		if err := e.ensureConfig(); err != nil {
 			return err
 		}
-		c := editor.Command(e.cfgPath)
+		c := viewfmt.EditorCommand(e.cfgPath)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return c.Run()
 	case "check":

@@ -358,7 +358,7 @@ func fairRun(w0 *world, t *topo, ok *keySet) (string, string, int) {
 func (w *world) newTimer(t *topo, seen map[stateKey]bool) (action, bool) {
 	var timers []action
 	for _, a := range w.enumerate(t) {
-		if isTimer(a) && !(a.Kind == aServiceStart && w.Marker == markerDetach) {
+		if isTimer(a) && !(a.Kind == aServiceStart && w.Marker != markerNone) {
 			a.Cost = free // a quiet state: time passes
 			timers = append(timers, a)
 		}

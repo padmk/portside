@@ -199,7 +199,7 @@ func (s *State) advanceOne(sv *Server, a *Attempt) bool {
 // restarting or starting prerequisite is joined and waited for.
 func (s *State) askRefusal(e *Server, a *Attempt) (OutcomeKind, string) {
 	switch k := s.transition(e); {
-	case k == inStop || k == inRename:
+	case k == inStop:
 		return Busy, ErrBusy
 	case !a.Explicit && !e.Wanted && e.Status == Stopped:
 		return Refused, stoppedDep(e.Def.Name)
@@ -253,8 +253,8 @@ func (s *State) endAttempt(sv *Server, o Outcome, status Status, note string) {
 
 // answerAll answers every caller waiting for sv's start with o: the
 // starts, and the starts until ready its start has not bound to a run
-// yet, which get o as not ready. A ready waiter bound to a run is
-// answered by that run (answerReady).
+// yet. A ready waiter bound to a run is answered by that run
+// (answerReady).
 func (s *State) answerAll(sv *Server, o Outcome) {
 	for _, w := range sv.StartWaiters {
 		s.reply(w, o)
@@ -262,22 +262,10 @@ func (s *State) answerAll(sv *Server, o Outcome) {
 	sv.StartWaiters = nil
 	sv.ReadyWaiters = slices.DeleteFunc(sv.ReadyWaiters, func(w ReadyWaiter) bool {
 		if w.Run == "" {
-			s.reply(w.ID, notReady(o))
+			s.reply(w.ID, o)
 		}
 		return w.Run == ""
 	})
-}
-
-// notReady is o as the answer of a start until ready: an end that
-// starts no run (a Stop, a removal) is no success there.
-func notReady(o Outcome) Outcome {
-	switch {
-	case o.Kind == Withdrawn && o.Err == "":
-		o.Err = ErrStoppedNotReady
-	case o.Kind == Removed && o.Err == "":
-		o.Err = ErrRemovedNotReady
-	}
-	return o
 }
 
 // answerLeft answers every caller waiting for sv's start with o, the
@@ -286,7 +274,7 @@ func notReady(o Outcome) Outcome {
 func (s *State) answerLeft(sv *Server, o Outcome) {
 	s.answerAll(sv, o)
 	for _, w := range sv.ReadyWaiters {
-		s.reply(w.ID, notReady(o))
+		s.reply(w.ID, o)
 	}
 	sv.ReadyWaiters = nil
 }
@@ -545,36 +533,8 @@ func (s *State) chain(sv *Server) []string {
 		}
 		out = append(out, n)
 	}
-	skip := s.skipped(sv)
 	for _, d := range sv.Def.DependsOn {
-		if !slices.Contains(skip, d) {
-			visit(d)
-		}
-	}
-	return out
-}
-
-// skipped is the names of a temporary copy's frozen DependsOn that its
-// start skips: those no record has, when its origin's current definition
-// depends on nothing the copy does not (its origin dropped them too). An
-// absent name is not skipped while the origin depends on something the
-// copy lacks, as after a rename of the prerequisite: the start fails on
-// it instead of going ahead without a run of it.
-func (s *State) skipped(sv *Server) []string {
-	o := s.current(sv.Origin)
-	if sv.Origin == "" || o == nil {
-		return nil
-	}
-	for _, d := range o.Def.DependsOn {
-		if !slices.Contains(sv.Def.DependsOn, d) {
-			return nil
-		}
-	}
-	var out []string
-	for _, d := range sv.Def.DependsOn {
-		if s.current(d) == nil {
-			out = append(out, d)
-		}
+		visit(d)
 	}
 	return out
 }

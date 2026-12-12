@@ -23,7 +23,7 @@ func TestTerminalOfAdoptedRun(t *testing.T) {
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
 		Cmd: `echo before-""detach; while read l; do echo "got:$l"; done`,
 	}}}
-	first := New(cfg, state)
+	first := openAt(cfg, state)
 	first.env.Store(os.Environ())
 	if err := first.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestDetachDrainsWithoutEnding(t *testing.T) {
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
 		Cmd: `echo before-""detach; read l; head -c 102400 /dev/zero | tr '\0' x; echo late-""marker; while read l; do echo "got:$l"; done`,
 	}}}
-	first := New(cfg, state)
+	first := openAt(cfg, state)
 	first.env.Store(os.Environ())
 	if err := first.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)

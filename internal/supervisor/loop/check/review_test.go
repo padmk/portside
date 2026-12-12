@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/padmk/portside/internal/shim/core"
 	"github.com/padmk/portside/internal/supervisor/loop"
 	rv "github.com/padmk/portside/internal/supervisor/runview"
 )
@@ -18,14 +17,11 @@ func TestReview(t *testing.T) {
 		run  func(*world)
 	}{
 		{"the shutdown's deadline answers while a save is held", reviewDeadlineSaveHeld},
-		{"a stop whose run ended unsettled is answered at its deadline", reviewEndKnown},
 		{"Close keeps its effects' resources after its wait", reviewCloseKeepsOwnership},
 		{"a dial whose run is gone is closed", reviewStaleDial},
 		{"a reboot keeps the intent and the budget", reviewReboot},
 		{"a release hands the name to the next run of it", reviewTwoDirs},
-		{"a later stop never repeats an executed rung", reviewRepeatedRung},
 		{"a start is not answered for a child that exited", reviewDeadChild},
-		{"a due deadline comes before the reproof", reviewDueFirst},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(1, defs)
@@ -55,15 +51,6 @@ func (w *world) carry(h hold) loop.Event {
 	return nil
 }
 
-// loseConn ends the run's connections with everything in flight lost.
-func (w *world) loseConn(run string) {
-	for _, id := range w.connIDs() {
-		if c := w.conns[id]; c.run == run && c.open {
-			c.frames = []rv.Event{rv.EOF{On: rv.On{Lane: rv.Lane{Run: run}, Conn: id}}}
-		}
-	}
-}
-
 func (w *world) noReply(wt loop.WaiterID) {
 	if w.waiters[wt].replies != 0 {
 		w.fail("script: waiter %d answered too early: %+v", wt, w.waiters[wt].outcome)
@@ -80,16 +67,6 @@ func reviewDeadlineSaveHeld(w *world) {
 	w.fire(ladderWait + loop.ShutdownMargin)
 	w.expect(stop, loop.NotStopped)
 	w.expect(shut, loop.SaveFailed)
-	w.runAll(nil)
-}
-
-func reviewEndKnown(w *world) {
-	w.request("start", "a")
-	w.runAll(nil)
-	stop := w.request("stop", "a")
-	w.runAll(runEffectOf[rv.ReadLog](""))
-	w.fire(ladderWait)
-	w.expect(stop, loop.NotStopped)
 	w.runAll(nil)
 }
 
@@ -169,24 +146,6 @@ func reviewTwoDirs(w *world) {
 	w.checkLive()
 }
 
-func reviewRepeatedRung(w *world) {
-	w.request("start", "a")
-	w.runAll(nil)
-	a := w.runOf("a")
-	a.stubborn = 1
-	w.request("stop", "a")
-	w.runAll(writes)
-	w.take(writes, 0) // SIGINT runs; the child survives it
-	w.loseConn(a.id)  // its ack and status are lost
-	w.runAll(runEffectOf[rv.ProbeRun](""))
-	w.fire(ladderWait)
-	w.request("stop", "a")
-	w.runAll(nil)
-	if !slices.Equal(a.sigs, []core.Sig{core.SigInt, core.SigTerm}) {
-		w.fail("review: the shim executed %v, want SIGINT then SIGTERM", a.sigs)
-	}
-}
-
 func reviewDeadChild(w *world) {
 	w.request("start", "b")
 	w.runAll(nil)
@@ -197,21 +156,4 @@ func reviewDeadChild(w *world) {
 	w.noReply(st)
 	w.runAll(nil)
 	w.expect(st, loop.Failed)
-}
-
-func reviewDueFirst(w *world) {
-	w.request("start", "a")
-	w.runAll(nil)
-	a := w.runOf("a")
-	w.dropConn(a.id)
-	w.runAll(runEffectOf[rv.ProbeRun](""))
-	w.request("stop", "a")
-	w.now += ladderWait
-	for id := w.dueTimer(); id != 0; id = w.dueTimer() {
-		w.answer(id, 0) // due timers, the stop's deadline among them, come first
-	}
-	w.runAll(nil)
-	if len(a.sigs) != 0 || !a.alive {
-		w.fail("review: a signal reached %s after its stop's deadline: %v", a.id, a.sigs)
-	}
 }

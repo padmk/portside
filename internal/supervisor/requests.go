@@ -47,23 +47,42 @@ type NotReadyError struct{ Server, Reason string }
 
 func (e *NotReadyError) Error() string { return e.Server + ": " + e.Reason }
 
-var errShuttingDown = errors.New(loop.ErrShuttingDown)
-
 // ErrBusy is the answer to a request on a server, or a daemon, in a
-// transition the request cannot join: nothing changed, and the same
-// request may be sent again in a moment.
-var ErrBusy = errors.New(loop.ErrBusy)
+// transition the request cannot join, or to one the daemon reached after
+// it stopped: nothing changed, and the same request may be sent again in
+// a moment.
+var ErrBusy = host.ErrBusy
+
+// ErrNotSaved is a Stop that ended its server but whose intent could not
+// be saved (known limit L36): the server is stopped and may start again
+// when the daemon restarts. The error's text is the loop's.
+var ErrNotSaved = errors.New("not saved")
+
+// StopNotSaved begins the text of a Stop whose intent could not be saved;
+// the reason follows it.
+const StopNotSaved = loop.ErrStopNotSaved
+
+// ErrNotFound is a request for a server the daemon does not have, or one a
+// reload removed before its start was ready. The error's text names it.
+var ErrNotFound = errors.New("not found")
+
+// ErrOverridden is a request a later one undid: a start a Stop withdrew,
+// or a Stop a Start superseded. The error's text says which.
+var ErrOverridden = errors.New("overridden")
 
 // ErrRunChanged is StopRun's answer when the run it was given is no longer
 // the server's: nothing was stopped.
 var ErrRunChanged = errors.New(loop.ErrRunChanged)
 
-// portBusyError is a start that found its port held by another process:
-// errors.Is(err, ErrPortBusy) holds, and the text names the holder.
-type portBusyError struct{ msg string }
+// kindError is an error with its own text that errors.Is matches to its
+// sentinel, such as ErrPortBusy with the text naming the holder.
+type kindError struct {
+	msg  string
+	kind error
+}
 
-func (e portBusyError) Error() string        { return e.msg }
-func (e portBusyError) Is(target error) bool { return target == ErrPortBusy }
+func (e kindError) Error() string        { return e.msg }
+func (e kindError) Is(target error) bool { return target == e.kind }
 
 // submit steps the loop with the event mk builds for a new waiter and
 // returns the channel of its answer, which may already hold it.
@@ -126,45 +145,35 @@ func (s *Supervisor) inform(ev loop.Event) {
 	s.h.Post(func() { s.h.Step(ev) })
 }
 
-// outcomeErr is the error a caller gets for o: nil for a start that ran,
-// was withdrawn or was removed, and for a stop that ended its run or that
-// a later start superseded. A start that failed because a prerequisite
-// did carries that server's last lines of output.
+// outcomeErr is the error a caller gets for o: nil only for a start that
+// ran and a stop that ended its run. A start that failed because a
+// prerequisite did carries that server's last lines of output.
 func (s *Supervisor) outcomeErr(o loop.Outcome) error {
 	switch o.Kind {
-	case loop.OK, loop.Withdrawn, loop.Removed, loop.Superseded:
+	case loop.OK:
 		return nil
 	case loop.Failed:
 		if o.Dependency != "" {
 			return errors.New(s.withTail(o.Dependency, o.Err))
 		}
-		return errors.New(o.Err)
 	case loop.PortBusy:
-		return portBusyError{msg: ErrPortBusy.Error() + ": " + o.Err}
+		return kindError{msg: ErrPortBusy.Error() + ": " + o.Err, kind: ErrPortBusy}
 	case loop.RunChanged:
 		return ErrRunChanged
-	case loop.Refused:
-		if o.Err == loop.ErrShuttingDown {
-			return errShuttingDown
-		}
 	case loop.Busy:
 		return ErrBusy
 	case loop.SaveFailed:
-		if why, ok := strings.CutPrefix(o.Err, loop.ErrStopNotSaved); ok {
-			return fmt.Errorf("%s: %s; %s", StopNotSaved, why, stopNotSavedHint)
-		}
-	case loop.Unknown, loop.Unresolved, loop.NotStopped, loop.Replaced:
+		return kindError{msg: o.Err, kind: ErrNotSaved}
+	case loop.Unknown, loop.Removed:
+		return kindError{msg: o.Err, kind: ErrNotFound}
+	case loop.Withdrawn:
+		return kindError{msg: o.Err, kind: ErrOverridden}
+	case loop.Superseded:
+		return kindError{msg: "started again before the stop ended", kind: ErrOverridden}
+	case loop.Refused, loop.NotStopped, loop.Replaced:
 	}
 	return errors.New(o.Err)
 }
-
-// StopNotSaved begins the error of a Stop that ended its server but whose
-// intent could not be saved (known limit L10): the server is stopped, and
-// clients show it as such, with the reason after it.
-const StopNotSaved = "stopped, but the state could not be saved"
-
-// stopNotSavedHint says what the unsaved intent means for the user.
-const stopNotSavedHint = "it may start again when the daemon restarts"
 
 // startsEarly says a start of v answers once it was asked for: it waits
 // for the servers it depends on, which may take minutes.
@@ -178,11 +187,9 @@ func (s *Supervisor) startsEarly(name string) bool {
 // Start launches a server and, first, every server it depends on. It
 // returns once the launch has been settled: the process started, or the
 // start failed, which includes a run that ended before this daemon saw it
-// running. A launch whose helper had not answered yet counts as started
-// (startErr): its run is watched, and the server's view says how it
-// went. It returns
-// nil at once when the server depends on others (the start waits for
-// them), or when it already runs; a Start of a server that is starting
+// running, or the start was withdrawn by a Stop or removed by a reload
+// (an error saying so). It returns nil at once when the server depends
+// on others (the start waits for them), or when it already runs; a Start of a server that is starting
 // joins that start. A server in another transition (stopping, restarting,
 // renaming), or a daemon shutting down, answers ErrBusy. With
 // opt.UntilReady it returns once the run it admitted (the one already
@@ -201,19 +208,14 @@ func (s *Supervisor) StartTogether(names []string, opt StartOptions) []error {
 	}
 	deadline := opt.deadline(time.Now(), requestWait)
 	s.mu.Lock()
-	ending := s.ending
 	for _, name := range names {
 		if r := s.recs[name]; r != nil {
 			r.starts++
 		}
 	}
 	s.mu.Unlock()
-	var ws []admitted
-	err := ErrBusy
-	if !ending {
-		decided := s.decidedRecords(names)
-		ws, err = s.admit(names, decided, opt, deadline, func(t []loop.Target) loop.Event { return loop.StartTogether{Targets: t} })
-	}
+	decided := s.decidedRecords(names)
+	ws, err := s.admit(names, decided, opt, deadline, func(t []loop.Target) loop.Event { return loop.StartTogether{Targets: t} })
 	if err != nil {
 		for i := range errs {
 			errs[i] = err
@@ -238,16 +240,13 @@ type admitted struct {
 // collectReady waits for the answer of each start until ready until
 // deadline, or until opt.Done closes. A waiter left without an answer is
 // abandoned (loop.Abandon): its start goes on, and its error says how far
-// the server got.
+// the server got, even when its answer arrives in that moment (known limit
+// L29).
 func (s *Supervisor) collectReady(names []string, ws []admitted, errs []error, opt StartOptions, deadline time.Time) {
 	for i, w := range ws {
 		o, ok := awaitUntil(w.ch, deadline, opt.Done)
 		if !ok {
 			s.h.Abandon(w.id)
-			if late, ok := answered(w.ch); ok {
-				errs[i] = s.readyErr(names[i], late)
-				continue
-			}
 			errs[i] = s.notReadyYet(names[i], opt.Timeout)
 			continue
 		}
@@ -271,14 +270,15 @@ func awaitUntil(ch <-chan loop.Outcome, deadline time.Time, done <-chan struct{}
 
 // readyErr is the error of a start until ready of name with outcome o:
 // nil once its run was ready, a *NotReadyError when the request was
-// admitted and its run, or its start, said otherwise. The text of the
-// end of a run carries that run's last lines (host.withRunTail), a
-// prerequisite's failure that server's.
+// admitted and its run, or its start, said otherwise; a server a reload
+// removed meanwhile is ErrNotFound, as for a start that does not wait.
+// The text of the end of a run carries that run's last lines
+// (host.withRunTail), a prerequisite's failure that server's.
 func (s *Supervisor) readyErr(name string, o loop.Outcome) error {
 	switch o.Kind {
 	case loop.OK:
 		return nil
-	case loop.Failed, loop.Withdrawn, loop.Removed, loop.Unresolved:
+	case loop.Failed, loop.Withdrawn:
 		msg := o.Err
 		if o.Dependency != "" {
 			msg = s.withTail(o.Dependency, o.Err)
@@ -323,16 +323,12 @@ func (s *Supervisor) collectStartResults(names []string, ws []admitted, errs []e
 	}
 }
 
-// startErr is the error of a start of name with outcome o: a launch whose
-// helper had not answered yet counts as started. A start that failed on
-// the run it spawned (o.Run) already carries that run's last lines
-// (host.withRunTail); one that failed without naming a run carries the
-// server's.
+// startErr is the error of a start of name with outcome o. A start that
+// failed on the run it spawned (o.Run) already carries that run's last
+// lines (host.withRunTail); one that failed without naming a run carries
+// the server's.
 func (s *Supervisor) startErr(name string, o loop.Outcome) error {
-	switch {
-	case o.Kind == loop.Unresolved:
-		return nil
-	case o.Kind == loop.Failed && o.Dependency == "" && o.Run == "":
+	if o.Kind == loop.Failed && o.Dependency == "" && o.Run == "" {
 		return errors.New(s.withTail(name, o.Err))
 	}
 	return s.outcomeErr(o)
@@ -406,19 +402,9 @@ func (s *Supervisor) stop(name string, record loop.RecordID, run string, dismiss
 	}
 	o, err := await(ch, time.Now().Add(s.stopWait()))
 	if err != nil {
-		return s.stopUnanswered(ch)
+		return err
 	}
 	return s.outcomeErr(o)
-}
-
-// stopUnanswered is the error of a Stop whose caller's deadline passed. An
-// answer the host sent meanwhile wins, since it says what happened: it is
-// waited for up to host.AnswerGrace before the timeout is reported.
-func (s *Supervisor) stopUnanswered(ch <-chan loop.Outcome) error {
-	if o, err := await(ch, time.Now().Add(host.AnswerGrace)); err == nil {
-		return s.outcomeErr(o)
-	}
-	return errors.New("the daemon did not answer the stop in time")
 }
 
 // stopWait bounds a request that waits for stops: the longest ladder of
@@ -464,20 +450,13 @@ func (s *Supervisor) RestartTogether(names []string, opt StartOptions) []error {
 	}
 	errs := make([]error, len(unique))
 	s.mu.Lock()
-	ending := s.ending
 	for _, n := range unique {
 		if r := s.recs[n]; r != nil {
 			r.starts++
 		}
 	}
 	s.mu.Unlock()
-	if ending {
-		for i := range errs {
-			errs[i] = ErrBusy
-		}
-	} else {
-		s.restartAll(unique, errs, opt, deadline)
-	}
+	s.restartAll(unique, errs, opt, deadline)
 	out := make([]error, len(names))
 	for i, n := range names {
 		out[i] = errs[idx[n]]
@@ -486,9 +465,18 @@ func (s *Supervisor) RestartTogether(names []string, opt StartOptions) []error {
 }
 
 // admit steps the event ev builds from one target per name, each decided
-// for its record and with its own waiter, and returns the waiters.
+// for its record and with its own waiter, and returns the waiters. Once
+// the shutdown was accepted (the host is fenced) it steps nothing and
+// answers ErrBusy, even before the loop has seen the shutdown.
 func (s *Supervisor) admit(names []string, decided []loop.RecordID, opt StartOptions, deadline time.Time, ev func([]loop.Target) loop.Event) ([]admitted, error) {
-	return host.Call(s.h, deadline, func(h *host.Host) []admitted {
+	type result struct {
+		ws     []admitted
+		fenced bool
+	}
+	res, err := host.Call(s.h, deadline, func(h *host.Host) result {
+		if h.Fenced() {
+			return result{fenced: true}
+		}
 		targets := make([]loop.Target, len(names))
 		out := make([]admitted, len(names))
 		for i, n := range names {
@@ -497,8 +485,15 @@ func (s *Supervisor) admit(names []string, decided []loop.RecordID, opt StartOpt
 			out[i] = admitted{id: id, ch: ch}
 		}
 		h.Step(ev(targets))
-		return out
+		return result{ws: out}
 	})
+	switch {
+	case err != nil:
+		return nil, err
+	case res.fenced:
+		return nil, ErrBusy
+	}
+	return res.ws, nil
 }
 
 // restartAll admits the Restart of names, whose start counts are taken,

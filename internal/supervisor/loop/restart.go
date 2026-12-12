@@ -42,7 +42,7 @@ func (s *State) applyExit(r *Run) {
 	}
 	switch {
 	case ev.Stopped && r.Memory != "":
-		sv.Status, sv.Note = Crashed, r.Memory
+		sv.Status, sv.Note = Stopped, r.Memory
 		r.Crash = true
 		return
 	case ev.Stopped:
@@ -79,24 +79,6 @@ func (s *State) applyExit(r *Run) {
 		r.Crash = true
 	}
 	s.unwant(sv, sv.Note)
-}
-
-// answerUnresolved answers the starts of a launch whose spawn job did not
-// answer. A live run whose end is being settled keeps them until the end
-// is known: answerFirstFailure then answers them with the exit. Any other
-// launch counts as started, the helper not having answered yet.
-func (s *State) answerUnresolved() {
-	for _, id := range s.runIDs() {
-		r := s.runs[id]
-		if !r.unresolved {
-			continue
-		}
-		if v := s.rv.Run(r.ID); r.Phase == Live && v != nil && v.Kind == runview.Ended {
-			continue
-		}
-		r.unresolved = false
-		s.answerStarts(r, Outcome{Kind: Unresolved, Err: "its helper has not answered yet"})
-	}
 }
 
 // answerFirstFailure answers the starts waiting for a run that ended
@@ -170,7 +152,7 @@ func (s *State) restart(e Restart) {
 			// the start busy after this stopped sv: refuse before.
 			busy[i] = s.transition(sv) != steady || slices.ContainsFunc(s.chain(sv), func(n string) bool {
 				e := s.current(n)
-				return e != nil && (s.transition(e) == inStop || s.transition(e) == inRename)
+				return e != nil && s.transition(e) == inStop
 			})
 		}
 	}

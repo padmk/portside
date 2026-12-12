@@ -15,7 +15,7 @@ import (
 // configuration stays.
 func (s *State) readStatus(e ReadStatus) {
 	if !s.serving() {
-		s.reply(e.Waiter, Outcome{Kind: Refused, Err: ErrShuttingDown})
+		s.busy(e.Waiter)
 		return
 	}
 	s.applied.Rev, s.applied.Err = e.Rev, e.Err
@@ -34,7 +34,7 @@ func (s *State) readStatus(e ReadStatus) {
 // dependencies.
 func (s *State) reload(e Reload) {
 	if !s.serving() {
-		s.reply(e.Waiter, Outcome{Kind: Refused, Err: ErrShuttingDown})
+		s.busy(e.Waiter)
 		return
 	}
 	start, busy := "", false
@@ -72,12 +72,6 @@ func (s *State) reload(e Reload) {
 			continue
 		}
 		sv.Def = def.clone()
-		if def.Restart == RestartNo && sv.Restart != nil {
-			// The restart due no longer applies: its callers fail with
-			// the end that asked for it.
-			sv.Restart = nil
-			s.unwant(sv, sv.Note)
-		}
 	}
 	for _, sv := range s.servers {
 		if d, ok := e.CopyDigests[sv.Def.Name]; ok && !sv.Dropped && sv.Origin != "" {
@@ -146,7 +140,7 @@ func (s *State) drop(sv *Server) {
 	sv.Dropped = true
 	sv.Wanted, sv.Restart, sv.auto = false, nil, false
 	sv.Start = nil
-	s.answerAll(sv, Outcome{Kind: Removed})
+	s.answerAll(sv, Outcome{Kind: Removed, Err: ErrRemovedNotReady})
 	if r := s.runs[sv.Run]; r != nil {
 		r.Restart = false
 		if r.Stop == nil || r.Stop.Expired {

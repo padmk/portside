@@ -304,6 +304,7 @@ launchd and systemd often start the daemon with a bare environment, so it reads 
 - For other shells, such as nushell or tcsh, it reads a login zsh (else bash) instead, so add entries that only your shell's own config sets with `path`.
 - The read is repeated every 10 minutes. When it fails or takes over 10 seconds, servers get the daemon's own environment.
 - An `ssh-agent` that your rc files start during a read is stopped again, and servers keep the daemon's own agent.
+- Variables the service manager sets for one start of the daemon never reach servers, hooks or the login-shell read: systemd's `INVOCATION_ID`, `JOURNAL_STREAM`, `SYSTEMD_EXEC_PID`, `MAINPID`, `MANAGERPID`, `NOTIFY_SOCKET`, `LISTEN_*`, `WATCHDOG_*`, `MONITOR_*`, `TRIGGER_*` and the other per-start variables of systemd.exec(5), and launchd's `XPC_SERVICE_NAME`, nor do the variables the shell that started the daemon sets for its own process (`_`, `PWD`, `OLDPWD`, `SHLVL`). A daemon restart therefore never marks running servers stale.
 
 `portside doctor` shows which shell was read, how, and the resulting `PATH`.
 
@@ -311,7 +312,7 @@ launchd and systemd often start the daemon with a bare environment, so it reads 
 
 A server's environment is that login-shell environment, with `path` in front of `PATH`, then the top-level `env` and the server's `env`. Portside adds `PORT` (unless the port is `0`), `FORCE_COLOR=1`, `TERM=xterm-256color` and `COLORTERM=truecolor`; commands detected as Compose stacks also get `COMPOSE_MENU=false`, which keeps interactive Compose menus out of their logs.
 
-Running servers are marked stale until restarted when the login-shell environment (or `login_env`), the top-level `env`, `path`, `shell`, a server's `env`, `wrap` or `umask`, or the tool a server would start under (such as a new `.envrc`) changes. Values that differ on every shell start do not count:
+Running servers are marked stale until restarted when the login-shell environment (or `login_env`), the top-level `env`, `path`, `shell`, a server's `cmd`, `dir`, `port`, `env`, `wrap`, `umask`, `health`, `ready_log`, `ready_after` or `oneshot`, or the tool a server would start under (such as a new `.envrc`) changes. Values that differ on every shell start do not count:
 
 - variables that changed between the first two reads;
 - per-session variables of terminals and tools, such as `FNM_*`, `ATUIN_*`, `__MISE_*`, `KITTY_*`, `TERM_SESSION_ID` or a temporary `SSH_AUTH_SOCK`;

@@ -78,11 +78,10 @@ type Exit struct {
 }
 
 // LogMark is the output cursor (design section 7): the position after the
-// last byte written and the bytes lost so far.
+// last byte written.
 type LogMark struct {
-	Gen  int64 `json:"gen"`
-	Off  int64 `json:"off"`
-	Lost int64 `json:"lost"`
+	Gen int64 `json:"gen"`
+	Off int64 `json:"off"`
 }
 
 // Ack results.

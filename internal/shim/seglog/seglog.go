@@ -62,13 +62,12 @@ type segFile interface {
 }
 
 // Writer appends to the newest segment and starts the next one at the
-// limit. Its writes never fail: lost bytes are counted.
+// limit. Its writes never fail: bytes it cannot write are dropped.
 type Writer struct {
 	dir, name string
 	limit     int64
 	f         segFile
 	pos       Pos
-	lost      int64 // bytes lost in all
 	open      func(path string, flag int) (segFile, error)
 }
 
@@ -121,21 +120,15 @@ func (w *Writer) link() {
 // Pos is the position after the last byte written.
 func (w *Writer) Pos() Pos { return w.pos }
 
-// Lost is the number of bytes that could not be written.
-func (w *Writer) Lost() int64 { return w.lost }
-
 // Write appends p, starting the next segment first when the current one
 // has reached the limit. The written prefix of a short write counts as
-// written and the rest as lost.
+// written and the rest is dropped.
 func (w *Writer) Write(p []byte) {
 	if w.pos.Off >= w.limit {
 		w.rotate()
 	}
-	n, err := w.f.Write(p)
+	n, _ := w.f.Write(p) // the rest of a short write is dropped
 	w.pos.Off += int64(n)
-	if err != nil {
-		w.lost += int64(len(p) - n)
-	}
 }
 
 // rotate starts the next generation, points the symlink at it and removes

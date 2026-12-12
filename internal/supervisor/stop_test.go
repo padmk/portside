@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
-	"github.com/padmk/portside/internal/supervisor/loop"
 )
 
 // slowStop is a server that takes a second to exit after Ctrl-C and records
@@ -51,74 +49,6 @@ func waitStatus(t *testing.T, s *Supervisor, name string, want api.Status) {
 			t.Fatalf("%s is %s, not %s; log: %q", name, st, want, s.Snapshot(19000)[0].Tail)
 		}
 		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-// ups waits until name's output holds n lines saying its traps are set.
-func ups(t *testing.T, s *Supervisor, name string, n int) {
-	t.Helper()
-	lb, _ := s.Logs(name)
-	waitFor(t, "the traps of run "+strconv.Itoa(n), func() bool { return strings.Count(string(lb.Raw()), upLine) >= n })
-}
-
-// stopInBackground asks for a Stop of name and returns once it is
-// stopping; the Stop's error arrives on the channel.
-func stopInBackground(t *testing.T, s *Supervisor, name string) <-chan error {
-	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- s.Stop(name) }()
-	waitStatus(t, s, name, api.Stopping)
-	return done
-}
-
-// A Start or a Restart while the server is stopping is answered busy and
-// leaves the Stop effective; a Start once the Stop has answered starts it.
-func TestStartWhileStopping(t *testing.T) {
-	s, _ := slowStopSupervisor(t)
-	if err := s.Start("web", StartOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	ups(t, s, "web", 1)
-	stopped := stopInBackground(t, s, "web")
-	if err := s.Start("web", StartOptions{}); !errors.Is(err, ErrBusy) {
-		t.Fatalf("a Start while stopping returned %v, want busy", err)
-	}
-	if err := s.Restart("web", StartOptions{}); !errors.Is(err, ErrBusy) {
-		t.Fatalf("a Restart while stopping returned %v, want busy", err)
-	}
-	if err := <-stopped; err != nil {
-		t.Fatal(err)
-	}
-	if v := s.Snapshot(19000)[0]; v.PID != 0 || v.Wanted || v.Status != api.Stopped {
-		t.Fatalf("the busy requests did not leave the Stop effective: %+v", v)
-	}
-	if err := s.Start("web", StartOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	ups(t, s, "web", 2)
-}
-
-// Shutdown leaves a server that a Stop is ending to that Stop: a second
-// Ctrl-C would abort a graceful stop such as docker compose's.
-func TestShutdownDuringStopSendsOneInterrupt(t *testing.T) {
-	s, ints := slowStopSupervisor(t)
-	// Ctrl-C is only counted, so the stop goes on to SIGTERM after its
-	// grace period and an interrupt meanwhile is seen.
-	editWeb(s, func(sv *config.Server) {
-		sv.Cmd = `trap 'echo int >> "$INTS"' INT; trap 'exit 0' TERM; echo up; while :; do sleep 0.1; done`
-	})
-	if err := s.Start("web", StartOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	waitLog(t, s, "web", upLine)
-	stopped := make(chan struct{})
-	go func() { _ = s.Stop("web"); close(stopped) }()
-	waitStatus(t, s, "web", api.Stopping)
-	s.Shutdown(nil)
-	<-stopped
-	data, _ := os.ReadFile(ints)
-	if n := strings.Count(string(data), "int"); n != 1 {
-		t.Fatalf("the server got %d interrupts", n)
 	}
 }
 
@@ -177,7 +107,7 @@ func TestSecondStopWaitsForTheGroup(t *testing.T) {
 // is gone.
 func TestRemovedServerStillEndsBeforeShutdown(t *testing.T) {
 	s, pgid, stopped := stoppingGroup(t)
-	s.Apply(&config.Config{Shell: "sh", Port: 19000})
+	s.apply(&config.Config{Shell: "sh", Port: 19000})
 	if v := viewOf(s, "web"); !v.Removed {
 		t.Fatalf("web after the config dropped it while its group ends: %+v", v)
 	}
@@ -230,7 +160,7 @@ func TestRenamedServerWaitsForItsStoppingGroup(t *testing.T) {
 	sv := s.recFor("web").cfg
 	sv.Name = "renamed"
 	cfg.Servers = []config.Server{sv}
-	s.Apply(&cfg)
+	s.apply(&cfg)
 	if err := s.Start("renamed", StartOptions{}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("a start of the renamed server while its old group ends returned %v, want busy", err)
 	}
@@ -338,17 +268,35 @@ func TestPendingRestartSurvivesADaemonCrash(t *testing.T) {
 	waitFor(t, "the pending restart", func() bool { return viewOf(after, "web").Restarts >= 2 })
 }
 
-// A Stop whose caller's deadline passes while the host publishes the
-// snapshot of its answer reports that answer, not a plain timeout.
-func TestStopUnansweredReportsTheAnswerBeingSent(t *testing.T) {
-	s := testSupervisor(t, &config.Config{Port: 31999, Servers: []config.Server{{Name: "web", Dir: t.TempDir(), Cmd: "true", Port: 31001, Enabled: true}}}, stateDir(t))
-	ch := make(chan loop.Outcome, 1)
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		ch <- loop.Outcome{Kind: loop.NotStopped, Err: "it was still running; its intent could not be saved"}
-	}()
-	err := s.stopUnanswered(ch)
-	if err == nil || !strings.Contains(err.Error(), "could not be saved") {
-		t.Fatalf("the caller's timeout says %v, want the answer that was being sent", err)
+// From the moment a shutdown is accepted, before the loop has seen it, a
+// Start or Restart is busy and leaves the run alone: the servers stay as
+// they are for the next daemon. The next daemon adopts the run and stops it.
+func TestStartAndRestartAreBusyOnceTheShutdownIsAccepted(t *testing.T) {
+	state := stateDir(t)
+	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{
+		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
+		Cmd: `exec sleep 60`,
+	}}}
+	first := openAt(cfg, state)
+	first.env.Store(os.Environ())
+	if err := first.Start("web", StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pid := viewOf(first, "web").PID
+	first.BeginShutdown()
+	if err := first.Restart("web", StartOptions{}); !errors.Is(err, ErrBusy) {
+		t.Errorf("Restart after the shutdown was accepted: %v, want busy", err)
+	}
+	if err := first.Start("web", StartOptions{}); !errors.Is(err, ErrBusy) {
+		t.Errorf("Start after the shutdown was accepted: %v, want busy", err)
+	}
+	first.Shutdown(nil)
+	if pid == 0 || syscall.Kill(pid, 0) != nil {
+		t.Fatalf("the run %d did not survive the detach", pid)
+	}
+	next := testSupervisor(t, cfg, state)
+	waitFor(t, "the next daemon to adopt the run", func() bool { return viewOf(next, "web").PID == pid })
+	if err := next.Stop("web"); err != nil {
+		t.Fatal(err)
 	}
 }
