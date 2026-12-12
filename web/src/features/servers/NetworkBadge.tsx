@@ -1,7 +1,7 @@
 import { useId, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { Wifi } from 'lucide-react'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { openDialog } from '../../state/ui'
 import { useLive } from '../../state/live'
 import { containersOf } from '../containers/status'
@@ -19,7 +19,6 @@ interface Props {
 
 /** Marks a listener that may be reachable from the network, with how to keep it on this computer. */
 export function NetworkBadge({ port, fix, server }: Props) {
-  const t = useT()
   const id = `net-${useId().replace(/[^a-zA-Z0-9]/g, '')}`
   const anchor = { '--net-anchor': `--${id}` } as CSSProperties
   // The popover lives in body: the badge sits in headings, which take no blocks.

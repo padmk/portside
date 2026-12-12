@@ -1,24 +1,14 @@
 import { ExternalLink } from 'lucide-react'
 import type { TailnetProblem } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
+import { CommandLine } from '../../ui/CommandLine'
 import { CopyButton } from '../../ui/CopyButton'
 import { isMac } from '../../ui/keys'
 
 const DOWNLOAD = 'https://tailscale.com/download'
 
-function Command({ command }: { command: string }) {
-  const t = useT()
-  return (
-    <div className="cli-line">
-      <code>{command}</code>
-      <CopyButton text={command} label={t('common.copyCommand', { command })} size={13} />
-    </div>
-  )
-}
-
 /** The request that has a coding agent set up both computers, to copy. */
 export function AgentPrompt({ prompt }: { prompt?: string }) {
-  const t = useT()
   if (!prompt) return null
   return (
     <>
@@ -32,7 +22,6 @@ export function AgentPrompt({ prompt }: { prompt?: string }) {
 
 /** What to do when Tailscale, which connecting computers needs, is missing, off or signed out. */
 export function TailscaleHelp({ problem, detail, prompt }: { problem?: TailnetProblem; detail?: string; prompt?: string }) {
-  const t = useT()
   return (
     <div className="peers-empty" role="status">
       {problem === 'missing' ? (
@@ -46,7 +35,7 @@ export function TailscaleHelp({ problem, detail, prompt }: { problem?: TailnetPr
           {isMac && (
             <>
               <p className="peers-detail">{t('remote.tsBrew')}</p>
-              <Command command="brew install --cask tailscale-app" />
+              <CommandLine prompt={false} command="brew install --cask tailscale-app" />
             </>
           )}
         </>
@@ -54,13 +43,13 @@ export function TailscaleHelp({ problem, detail, prompt }: { problem?: TailnetPr
         <>
           <p>{t('remote.tsStopped')}</p>
           <p className="peers-detail">{isMac ? t('remote.tsStoppedMac') : t('remote.tsStoppedOther')}</p>
-          {!isMac && <Command command="sudo tailscale up" />}
+          {!isMac && <CommandLine prompt={false} command="sudo tailscale up" />}
         </>
       ) : problem === 'signedOut' ? (
         <>
           <p>{t('remote.tsSignedOut')}</p>
           <p className="peers-detail">{t('remote.tsSignedOutHint')}</p>
-          {!isMac && <Command command="sudo tailscale up" />}
+          {!isMac && <CommandLine prompt={false} command="sudo tailscale up" />}
         </>
       ) : (
         <>

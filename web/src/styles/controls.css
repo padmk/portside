@@ -289,38 +289,41 @@
   font-size: var(--fs-sm);
   font-weight: 550;
   color: var(--text-2);
-}
-.switch .track {
-  position: relative;
-  width: 28px;
-  height: 16px;
-  border-radius: 8px;
-  background: var(--border-strong);
-  transition: background 140ms var(--ease);
-}
-.switch .track::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--card);
-  transition: transform 140ms var(--ease);
+  --track-w: 28px;
+  --track-h: 16px;
 }
 .switch[aria-checked='true'] {
   color: var(--text);
   border-color: var(--primary);
 }
-.switch[aria-checked='true'] .track {
+/* The track and knob of every switch (ui/Switch.tsx); each look sets --track-w and --track-h. */
+.track {
+  position: relative;
+  width: var(--track-w);
+  height: var(--track-h);
+  border-radius: calc(var(--track-h) / 2);
+  background: var(--border-strong);
+  transition: background 140ms var(--ease);
+}
+.track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc(var(--track-h) - 4px);
+  height: calc(var(--track-h) - 4px);
+  border-radius: 50%;
+  background: var(--card);
+  transition: transform 140ms var(--ease);
+}
+[aria-checked='true'] > .track {
   background: var(--primary);
 }
-.switch[aria-checked='true'] .track::after {
-  transform: translateX(12px);
+[aria-checked='true'] > .track::after {
+  transform: translateX(calc(var(--track-w) - var(--track-h)));
   background: var(--primary-fg);
 }
-.switch:disabled {
+[role='switch']:disabled {
   opacity: 0.55;
 }
 
@@ -375,6 +378,36 @@
   box-shadow: var(--elevation);
   animation: pop 120ms var(--ease);
 }
+/* A row of a selectable list; the current one (aria-current) has a bar at its left edge, --mark-inset from the top and bottom. */
+.list-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  border: 0;
+  border-radius: var(--r-md);
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+.list-item:hover {
+  background: var(--hover);
+}
+.list-item[aria-current] {
+  background: var(--selected);
+}
+.list-item[aria-current]::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: var(--mark-inset);
+  bottom: var(--mark-inset);
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--primary);
+}
+
 .menu-item {
   display: flex;
   align-items: center;

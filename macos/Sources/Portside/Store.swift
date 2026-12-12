@@ -53,8 +53,8 @@ final class Store {
     var onDevicePaired: ((PairedDevice) -> Void)?
     /// Called when a paired device connects after being away (the daemon decides).
     var onDeviceConnected: ((PairedDevice) -> Void)?
-    /// Called whenever the summary used by the status item changes.
-    var onSummaryChange: ((Summary) -> Void)?
+    /// Called whenever the summary or its words (`summaryParts`) change.
+    var onSummaryChange: ((Summary, [String]) -> Void)?
     /// Called whenever `daemonStatus` changes.
     var onStatusChange: ((DaemonStatus) -> Void)?
     /// Called when the events connection reaches another daemon process than
@@ -105,13 +105,13 @@ final class Store {
     /// running one is not a server still starting, and only its failure
     /// counts.
     var summary: Summary {
-        let servers = servers.filter { $0.oneshot != true }
-        var s = Summary(containerIssues: containerIssues.count, total: servers.count)
-        if !connected { s.offline = true }
-        for v in self.servers where v.oneshot == true && (v.display == .crashed || v.display == .blocked) {
-            s.crashed += 1
-        }
+        var s = Summary(containerIssues: containerIssues.count, offline: !connected)
         for v in servers {
+            if v.oneshot == true {
+                if v.display == .crashed || v.display == .blocked { s.crashed += 1 }
+                continue
+            }
+            s.total += 1
             switch v.display {
             case .running: s.running += 1
             case .unready: s.unready += 1
@@ -122,6 +122,29 @@ final class Store {
             }
         }
         return s
+    }
+
+    /// The summary in words, as the panel's header and the status item's
+    /// accessibility label say it.
+    var summaryParts: [String] {
+        switch daemon.phase {
+        case .connecting: return ["Connecting..."]
+        case .stopped: return ["Daemon stopped"]
+        case .notRunning(configError: _?): return ["Config error"]
+        case .notRunning(configError: nil), .refused, .unreachable: return ["Daemon not reachable"]
+        case .connected: break
+        }
+        if servers.isEmpty { return ["No servers yet"] }
+        let s = summary
+        // Tasks only (oneshot): no servers to count as running.
+        var parts = [s.total > 0
+            ? "\(s.running) of \(s.total) running"
+            : (servers.count == 1 ? "1 task" : "\(servers.count) tasks")]
+        if s.crashed > 0 { parts.append("\(s.crashed) crashed") }
+        if s.containerIssues > 0 { parts.append("\(s.containerIssues) with container problems") }
+        if s.unready > 0 { parts.append("\(s.unready) not responding") }
+        if s.starting > 0 { parts.append("\(s.starting) starting") }
+        return parts
     }
 
     var connected: Bool { daemon.session != nil }
@@ -392,12 +415,14 @@ final class Store {
     }
 
     private var lastSummary: Summary?
+    private var lastSummaryParts: [String]?
     private var lastStatus: DaemonStatus?
     private func notifyChange() {
-        let s = summary
-        if s != lastSummary {
+        let s = summary, parts = summaryParts
+        if s != lastSummary || parts != lastSummaryParts {
             lastSummary = s
-            onSummaryChange?(s)
+            lastSummaryParts = parts
+            onSummaryChange?(s, parts)
         }
         let st = daemonStatus
         if st != lastStatus {
@@ -473,20 +498,21 @@ final class Store {
     private func requireAPI() -> APIClient? {
         if let api { return api }
         lastError = daemon.phase == .stopped
-            ? L.t("The daemon is stopped. Start it first.", "Demon jest zatrzymany. Najpierw go uruchom.")
+            ? "The daemon is stopped. Start it first."
             : DaemonModel.notRunningMessage
         return nil
     }
 
+    /// Runs a request in the background; its failure is the error shown.
+    private func report(_ request: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do { try await request() } catch { lastError = error.localizedDescription }
+        }
+    }
+
     func perform(_ action: String, _ name: String) {
         guard let api = requireAPI() else { return }
-        Task {
-            do {
-                try await api.post("api/servers/\(name)/\(action)")
-            } catch {
-                lastError = error.localizedDescription
-            }
-        }
+        report { try await api.post("api/servers/\(name)/\(action)") }
     }
 
     /// Has the daemon free the port of `v` that `holder` holds and then
@@ -501,21 +527,17 @@ final class Store {
     /// every server.
     func bulk(_ action: String, group: String? = nil) {
         guard let api = requireAPI() else { return }
-        Task {
-            do {
-                var body: [String: Any] = ["action": action]
-                if let group { body["groups"] = [group] } else { body["all"] = true }
-                let data = try await api.post("api/bulk", body: body)
-                // The request succeeds as a whole; individual servers can still fail.
-                let results = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["results"] as? [[String: Any]] ?? []
-                let failures = results.compactMap { r -> String? in
-                    guard let err = r["error"] as? String, !err.isEmpty, let name = r["name"] as? String else { return nil }
-                    return "\(name): \(L.note(err))"
-                }
-                if !failures.isEmpty { lastError = failures.joined(separator: "\n") }
-            } catch {
-                lastError = error.localizedDescription
+        var body: [String: Any] = ["action": action]
+        if let group { body["groups"] = [group] } else { body["all"] = true }
+        report { [self] in
+            let data = try await api.post("api/bulk", body: body)
+            // The request succeeds as a whole; individual servers can still fail.
+            let results = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["results"] as? [[String: Any]] ?? []
+            let failures = results.compactMap { r -> String? in
+                guard let err = r["error"] as? String, !err.isEmpty, let name = r["name"] as? String else { return nil }
+                return "\(name): \(err)"
             }
+            if !failures.isEmpty { lastError = failures.joined(separator: "\n") }
         }
     }
 
@@ -536,7 +558,7 @@ final class Store {
         }
         guard remote == nil else {
             let name = peer ?? remote?.peer.name ?? ""
-            lastError = L.t("The dashboard still shows \(name).", "Panel nadal pokazuje \(name).")
+            lastError = "The dashboard still shows \(name)."
             return false
         }
         return true
@@ -549,11 +571,9 @@ final class Store {
             openLocally(target)
             return
         }
-        Task {
-            var body: [String: Any] = ["target": target]
-            if let name { body["name"] = name }
-            do { try await api.post("api/open", body: body) } catch { lastError = error.localizedDescription }
-        }
+        var body: [String: Any] = ["target": target]
+        if let name { body["name"] = name }
+        report { try await api.post("api/open", body: body) }
     }
 
     private func openLocally(_ target: String) {
@@ -570,7 +590,7 @@ final class Store {
             if FileManager.default.fileExists(atPath: config.path) {
                 NSWorkspace.shared.open(config)
             } else {
-                lastError = L.t("No config file yet at \(config.path).", "Brak pliku konfiguracji: \(config.path).")
+                lastError = "No config file yet at \(config.path)."
             }
         case "logs":
             NSWorkspace.shared.activateFileViewerSelecting([state.appendingPathComponent("logs")])

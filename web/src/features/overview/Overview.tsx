@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { ChevronDown, ChevronRight, Play, RotateCw, Square, X } from 'lucide-react'
 import type { BulkAction, GroupActions, ServerView, State } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useNow } from '../../ui/hooks'
 import { groupAction, groupActionsOf, groupBusyKey, useActionBusy } from '../servers/actions'
 import { ServerCard } from './ServerCard'
@@ -26,7 +26,6 @@ interface Props {
 }
 
 export function Overview({ servers, groups, groupActions }: Props) {
-  const t = useT()
   const { filter, status, collapsed, layoutChoice, cursor } = useOverviewState()
   const now = useNow(1000)
   const layout = layoutFor(layoutChoice, servers.length)
@@ -83,7 +82,6 @@ interface SectionProps {
 }
 
 function GroupSection({ section, actions, titled, collapsed, layout, density, now, cursor }: SectionProps) {
-  const t = useT()
   const key = section.group ?? ''
   const title = section.group ?? t('list.ungrouped')
   // Tasks (oneshot) run to completion, so the count is of servers only.

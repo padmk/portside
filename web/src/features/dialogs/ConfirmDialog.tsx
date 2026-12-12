@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { Dialog } from '../../ui/Dialog'
 import { toastError } from '../../state/toasts'
 
@@ -14,7 +14,6 @@ interface Props {
 }
 
 export function ConfirmDialog({ title, message, confirmLabel, danger = true, onConfirm, onClose }: Props) {
-  const t = useT()
   const [busy, setBusy] = useState(false)
   // While the action runs the dialog stays, so its result is not lost.
   const close = () => {

@@ -2,20 +2,16 @@ import { useEffect, useState } from 'react'
 import { api } from '../../api/client'
 import type { AppsView } from '../../api/types'
 import { brand, brandTitle } from '../../brand'
-import { useT, locales } from '../../i18n'
-import { setLocale, usePrefs } from '../../state/prefs'
+import { t } from '../../i18n'
 import { useRemote } from '../../state/live'
 import { toastError } from '../../state/toasts'
 import { CommandLine } from '../../ui/CommandLine'
-import { RadioGroup } from '../../ui/RadioGroup'
 import { useLoginStart } from '../servers/LoginStart'
 import { SettingGroup, SettingRow, SwitchRow, TextRow } from './rows'
 import type { SettingsFormState } from './settingsForm'
 
-/** Startup, the projects folder with the apps that open projects, and the language. */
+/** Startup, and the projects folder with the apps that open projects. */
 export function GeneralSection({ settings }: { settings: SettingsFormState }) {
-  const t = useT()
-  const { locale } = usePrefs()
   const local = !useRemote()
   const login = useLoginStart({ propose: false })
   const { form, view, set } = settings
@@ -36,25 +32,12 @@ export function GeneralSection({ settings }: { settings: SettingsFormState }) {
         {form && view && <TextRow id="set-root" label={t('settings.root')} hint={t('settings.rootHint')} value={form.root} onChange={(v) => set('root', v)} placeholder={view.defaults.root} />}
         {local && <AppPickers />}
       </SettingGroup>
-
-      <SettingGroup id="set-lang">
-        <SettingRow id="set-language" label={t('settings.language')}>
-          <RadioGroup className="seg" labelledBy="set-language-label">
-            {locales.map((l) => (
-              <button key={l.id} type="button" role="radio" aria-checked={locale === l.id} tabIndex={locale === l.id ? 0 : -1} className="seg-btn" onClick={() => setLocale(l.id)}>
-                {l.label}
-              </button>
-            ))}
-          </RadioGroup>
-        </SettingRow>
-      </SettingGroup>
     </div>
   )
 }
 
 /** Which editor and terminal "Open in editor" and "Open in Terminal" use on this computer; saved at once. */
 function AppPickers() {
-  const t = useT()
   const [apps, setApps] = useState<AppsView | null>(null)
   useEffect(() => {
     api.apps().then(setApps, toastError)

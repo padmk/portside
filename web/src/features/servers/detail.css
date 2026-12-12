@@ -32,36 +32,13 @@
   font-weight: 650;
 }
 .rail-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
+  --mark-inset: 9px;
   height: 40px;
   padding: 0 10px 0 12px;
-  border: 0;
-  border-radius: var(--r-md);
-  background: none;
-  color: var(--text);
   font-size: var(--fs-base);
-  text-align: left;
 }
-.rail-item:hover {
-  background: var(--hover);
-}
-.rail-item[aria-current='page'] {
-  background: var(--selected);
+.rail-item[aria-current] {
   font-weight: 650;
-}
-.rail-item[aria-current='page']::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 9px;
-  bottom: 9px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--primary);
 }
 .rail-name {
   flex: 1;

@@ -1,16 +1,17 @@
-import { ExternalLink, Play, RotateCw, Square, Unplug } from 'lucide-react'
+import { ExternalLink, Play, RotateCw, Unplug } from 'lucide-react'
 import type { ServerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { selectServer } from '../../state/route'
 import { Lamp } from '../../ui/Lamp'
 import { Sparkline } from '../../ui/charts'
-import { canStopAndStart, restartServer, startServer, stopAndStart, stopServer, useActionBusy } from '../servers/actions'
+import { canStopAndStart, restartServer, startServer, stopAndStart, useActionBusy } from '../servers/actions'
 import { bareUrl, formatBytes, formatCpu, formatUptime } from '../servers/format'
 import { useProtectedReason } from '../servers/holder'
-import { isDegraded, useServerNote } from '../servers/note'
+import { isDegraded, serverNote } from '../servers/note'
 import { ProjectTile } from '../servers/ProjectTile'
 import { ServerBadges } from '../servers/ServerBadges'
+import { StopButton } from '../servers/StateActions'
 import { ContainerCount } from '../containers/ContainerStrip'
 import { containersOf } from '../containers/status'
 
@@ -22,7 +23,6 @@ interface Props {
 
 /** The dense row for the list layout: everything on one line, actions at the end. */
 export function ServerRow({ server: v, now, cursor }: Props) {
-  const t = useT()
   const { busy, stopping } = useActionBusy(v.name)
   const status = v.display
   const alive = v.hasProcess
@@ -30,7 +30,7 @@ export function ServerRow({ server: v, now, cursor }: Props) {
   const controls = (v.canStop || v.status === 'stopping') && !v.heldWhileRetrying
   const reachable = v.isUp
   const reason = useProtectedReason(v.external?.pid, v.port)
-  const note = useServerNote(v)
+  const note = serverNote(v)
   const lastLine = v.tail?.[v.tail.length - 1] ?? ''
   const open = () => selectServer(v.name)
   const containers = containersOf(useLive().state?.docker, v.name)
@@ -91,9 +91,7 @@ export function ServerRow({ server: v, now, cursor }: Props) {
             <button type="button" className="icon-btn icon-btn--boxed" aria-label={t('action.restartName', { name: v.name })} title={t('action.restart')} disabled={busy || !v.canRestart} onClick={() => restartServer(v.name)}>
               <RotateCw size={16} />
             </button>
-            <button type="button" className="icon-btn icon-btn--boxed" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={stopping || !v.canStop} onClick={() => stopServer(v.name)}>
-              <Square size={14} fill="currentColor" />
-            </button>
+            <StopButton server={v} disabled={stopping || !v.canStop} />
           </>
         ) : v.external ? (
           <>
@@ -101,11 +99,7 @@ export function ServerRow({ server: v, now, cursor }: Props) {
               <Unplug size={15} aria-hidden="true" />
               {t('free.stopAndStart')}
             </button>
-            {v.heldWhileRetrying && (
-              <button type="button" className="icon-btn icon-btn--boxed" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={stopping} onClick={() => stopServer(v.name)}>
-                <Square size={14} fill="currentColor" />
-              </button>
-            )}
+            {v.heldWhileRetrying && <StopButton server={v} disabled={stopping} />}
           </>
         ) : (
           <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => startServer(v.name)} aria-label={t(status === 'crashed' ? 'action.restartName' : 'action.startName', { name: v.name })}>

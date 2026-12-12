@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Loader2, RefreshCw, OctagonX } from 'lucide-react'
 import { api } from '../../api/client'
 import type { ListenerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { closeDialog } from '../../state/ui'
 import { selectServer } from '../../state/route'
 import { toast, toastError } from '../../state/toasts'
@@ -14,7 +14,6 @@ import { openContainers } from '../../state/route'
 import './ports.css'
 
 export function PortsDialog() {
-  const t = useT()
   const [rows, setRows] = useState<ListenerView[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [kill, setKill] = useState<ListenerView | null>(null)
@@ -113,7 +112,6 @@ export function PortsDialog() {
 }
 
 function Owner({ row }: { row: ListenerView }) {
-  const t = useT()
   const link = (name: string) => (
     <button
       type="button"

@@ -2,17 +2,15 @@ import { lazy, Suspense, useState } from 'react'
 import { ExternalLink, Hammer, MoreHorizontal, Play, RefreshCcw, RotateCw, Square, X } from 'lucide-react'
 import { api } from '../../api/client'
 import type { ContainerView } from '../../api/types'
-import { useT } from '../../i18n'
-import { translateNote } from '../../i18n/notes'
+import { t } from '../../i18n'
 import { isMirrored, useRemote } from '../../state/live'
-import { usePrefs } from '../../state/prefs'
 import { setContainerTab, useUi, type ContainerTab } from '../../state/ui'
 import { Lamp } from '../../ui/Lamp'
 import { Menu, MenuItem } from '../../ui/Menu'
 import { useNow } from '../../ui/hooks'
 import { useBusy } from '../servers/actions'
 import { CopyButton } from '../../ui/CopyButton'
-import { onTabKey } from '../../ui/keys'
+import { Tabs } from '../../ui/Tabs'
 import { formatAgo, formatUptime } from '../servers/format'
 import { composeFix } from '../servers/exposure'
 import { NetworkBadge } from '../servers/NetworkBadge'
@@ -24,10 +22,8 @@ const TerminalPane = lazy(() => import('../terminal/TerminalPane').then((m) => (
 
 /** One container: what it is doing, its actions, and its logs, shell and details. */
 export function ContainerPanel({ container: c }: { container: ContainerView }) {
-  const t = useT()
   const now = useNow(1000)
   const { containerTab } = useUi()
-  const { locale } = usePrefs()
   const busy = useBusy(busyKey(c.name))
   const st = containerStatus(c)
   const running = c.state === 'running'
@@ -115,25 +111,14 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
         </div>
       </header>
 
-      <div className="tabs ct-tabs" role="tablist" aria-label={t('container.title', { name: c.name })}>
-        {tabs.map((id) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            id={`ctab-${id}`}
-            className="tab"
-            aria-selected={tab === id}
-            aria-controls={`cpanel-${id}`}
-            tabIndex={tab === id ? 0 : -1}
-            onClick={() => setContainerTab(id)}
-            onKeyDown={(e) => onTabKey(e, tabs, id, setContainerTab, 'ctab-')}
-          >
+      <Tabs tabs={tabs} current={tab} select={setContainerTab} label={t('container.title', { name: c.name })} prefix="c" className="tabs ct-tabs">
+        {(id) => (
+          <>
             {id === 'job' && c.job ? t(`job.${c.job.kind}`) : t(`container.tab.${id}`)}
             {id === 'job' && jobRunning && <span className="ct-busy" aria-hidden="true" />}
-          </button>
-        ))}
-      </div>
+          </>
+        )}
+      </Tabs>
       <div className="tabpanel" role="tabpanel" id={`cpanel-${tab}`} aria-labelledby={`ctab-${tab}`}>
         <Suspense fallback={null}>
           {tab === 'logs' && (
@@ -153,7 +138,7 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
             <>
               <div className={`banner ${c.job.error ? 'banner--bad' : 'banner--info'} ct-job`} role="status">
                 <div className="body">
-                  {c.job.running ? t(`job.${c.job.kind}Running`) : c.job.error ? t('job.failed', { error: translateNote(locale, c.job.error) }) : t('job.done')}
+                  {c.job.running ? t(`job.${c.job.kind}Running`) : c.job.error ? t('job.failed', { error: c.job.error }) : t('job.done')}
                 </div>
                 {!c.job.running && (
                   <button type="button" className="icon-btn" aria-label={t('common.dismiss')} title={t('common.dismiss')} onClick={() => dismissJob(c.name)}>
@@ -179,7 +164,6 @@ export function ContainerPanel({ container: c }: { container: ContainerView }) {
 
 /** A shell session; when it ends, a new one starts on request. */
 function Shell({ name }: { name: string }) {
-  const t = useT()
   const [session, setSession] = useState(0)
   return (
     <TerminalPane

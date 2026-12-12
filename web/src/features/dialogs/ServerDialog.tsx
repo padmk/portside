@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { closeDialog } from '../../state/ui'
 import { Dialog } from '../../ui/Dialog'
@@ -13,7 +13,6 @@ interface Props {
 }
 
 export function ServerDialog({ mode: initial, edit }: Props) {
-  const t = useT()
   const { state } = useLive()
   const [mode, setMode] = useState(edit ? 'manual' : initial)
 

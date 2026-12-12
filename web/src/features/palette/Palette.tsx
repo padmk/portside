@@ -4,7 +4,6 @@ import {
   ExternalLink,
   FileCog,
   Keyboard,
-  Languages,
   LayoutGrid,
   List,
   Moon,
@@ -21,8 +20,8 @@ import {
   Unplug,
 } from 'lucide-react'
 import type { BulkAction, State } from '../../api/types'
-import { useT, type Key, type Translate } from '../../i18n'
-import { setLocale, setThemeFamily, toggleThemeMode, usePrefs } from '../../state/prefs'
+import { t, type Key } from '../../i18n'
+import { setThemeFamily, toggleThemeMode } from '../../state/prefs'
 import { FAMILIES } from '../../theme/registry'
 import { buildSections, setLayout } from '../overview/overviewState'
 import { openContainers } from '../../state/route'
@@ -45,7 +44,7 @@ interface Command {
   bulk?: boolean
 }
 
-function buildCommands(state: State, t: Translate, locale: string): Command[] {
+function buildCommands(state: State): Command[] {
   const cmds: Command[] = [
     { id: 'add', label: t('palette.addServer'), icon: <Plus size={15} />, run: () => openAddServer() },
     { id: 'startAll', label: t('menu.startAll'), icon: <Play size={15} />, bulk: true, run: () => void bulk('all', 'start', { all: true }) },
@@ -69,7 +68,6 @@ function buildCommands(state: State, t: Translate, locale: string): Command[] {
       icon: <PaletteIcon size={15} />,
       run: () => setThemeFamily(f.id),
     })),
-    { id: 'lang', label: t('palette.switchLanguage'), icon: <Languages size={15} />, run: () => setLocale(locale === 'pl' ? 'en' : 'pl') },
   ]
   for (const v of state.servers) {
     const hint = v.group ?? ''
@@ -110,13 +108,11 @@ function Highlighted({ text, indices }: { text: string; indices: number[] }) {
 }
 
 export function Palette({ state }: { state: State }) {
-  const t = useT()
-  const { locale } = usePrefs()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const list = useRef<HTMLUListElement>(null)
 
-  const all = useMemo(() => buildCommands(state, t, locale), [state, t, locale])
+  const all = useMemo(() => buildCommands(state), [state])
   const results = useMemo(() => {
     if (!query.trim()) return all.map((c) => ({ c, indices: [] as number[] }))
     return all

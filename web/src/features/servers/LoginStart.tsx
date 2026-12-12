@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { loginItem } from '../../app/appBridge'
 import { brandTitle } from '../../brand'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { toastError } from '../../state/toasts'
+import { Switch } from '../../ui/Switch'
 
 export interface LoginStart {
   on: boolean
@@ -54,14 +55,12 @@ export function useLoginStart({ propose = true }: { propose?: boolean } = {}): L
 
 /** The switch with its reason; `id` names the reason for the switch, unique per place it is shown. */
 export function LoginStartSwitch({ login, id, className }: { login: LoginStart; id: string; className: string }) {
-  const t = useT()
   return (
     <div className={className}>
-      <button type="button" role="switch" className="switch" aria-checked={login.on} aria-describedby={id} disabled={login.busy} onClick={login.toggle}>
-        <span className="track" aria-hidden="true" />
+      <Switch checked={login.on} onChange={login.toggle} aria-describedby={id} disabled={login.busy}>
         {t('empty.login', { name: brandTitle })}
         {login.busy && <Loader2 size={14} className="spin" aria-hidden="true" />}
-      </button>
+      </Switch>
       <p id={id}>{t('empty.loginWhy')}</p>
     </div>
   )

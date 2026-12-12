@@ -1,12 +1,11 @@
 import { ArrowLeft } from 'lucide-react'
 import type { DockerState } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { closeServer } from '../../state/route'
 import { ContainersView } from './ContainersView'
 
 /** Every container on the engine, with the same actions as on a server's page. */
 export function ContainersPage({ docker }: { docker: DockerState }) {
-  const t = useT()
   const running = docker.containers.filter((c) => c.state === 'running').length
   return (
     <section className="detail ct-page" aria-label={t('containers.title')}>

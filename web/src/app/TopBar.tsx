@@ -1,7 +1,7 @@
 import { Container, FileCog, Keyboard, LayoutGrid, List, Menu as MenuIcon, Network, Play, Plus, Power, Search, Settings, Square } from 'lucide-react'
 import { useState } from 'react'
 import type { DockerState, RemoteConnection, ServerView } from '../api/types'
-import { useT } from '../i18n'
+import { t } from '../i18n'
 import { closeServer, openContainers } from '../state/route'
 import { openAddServer, openDialog } from '../state/ui'
 import { Lamp } from '../ui/Lamp'
@@ -31,7 +31,6 @@ interface Props {
 
 
 export function TopBar({ servers, docker, connection, remote, inDetail }: Props) {
-  const t = useT()
   const { filter, status, layoutChoice } = useOverviewState()
   const [confirmStop, setConfirmStop] = useState(false)
   const counts = countsOf(servers)
@@ -110,7 +109,7 @@ export function TopBar({ servers, docker, connection, remote, inDetail }: Props)
         </div>
       )}
       <button type="button" className="btn palette-btn" onClick={() => openDialog({ kind: 'palette' })} aria-label={t('top.search')} title={t('top.search')}>
-        <span aria-hidden="true" className="palette-keys">{modCombo(paletteKey, t)}</span>
+        <span aria-hidden="true" className="palette-keys">{modCombo(paletteKey)}</span>
       </button>
       <button type="button" className="btn top-add" onClick={() => openAddServer()}>
         <Plus size={17} aria-hidden="true" />

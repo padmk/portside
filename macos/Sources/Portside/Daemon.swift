@@ -41,9 +41,8 @@ struct DaemonState: Decodable {
 struct GroupActions: Decodable, Equatable {
     let start: Int
     let stop: Int
-    let restart: Int
 
-    static let none = GroupActions(start: 0, stop: 0, restart: 0)
+    static let none = GroupActions(start: 0, stop: 0)
 }
 
 struct PairedDevice: Decodable {
@@ -90,9 +89,9 @@ struct Container: Decodable, Hashable {
 
     /// What is wrong with it, in a word.
     var problem: String {
-        if state == "restarting" { return L.t("restarting", "restartuje się") }
-        if state == "running" && health == "unhealthy" { return L.t("unhealthy", "niesprawny") }
-        return L.t("crashed", "padł")
+        if state == "restarting" { return "restarting" }
+        if state == "running" && health == "unhealthy" { return "unhealthy" }
+        return "crashed"
     }
 }
 
@@ -156,14 +155,33 @@ enum DisplayStatus: Hashable {
     }
 }
 
+extension DisplayStatus {
+    /// The status in words.
+    var label: String {
+        switch self {
+        case .running: return "running"
+        case .unready: return "not responding"
+        case .starting: return "starting"
+        case .stopping: return "stopping"
+        case .crashed: return "crashed"
+        case .blocked: return "blocked"
+        case .exited: return "exited"
+        case .done: return "done"
+        case .external: return "external"
+        case .stopped: return "stopped"
+        case .unknown(let raw): return raw
+        }
+    }
+}
+
 extension DisplayStatus: Decodable {
     init(from decoder: Decoder) throws {
         self.init(try decoder.singleValueContainer().decode(String.self))
     }
 }
 
-/// A server as the daemon sends it: its fields, read through dynamic member
-/// lookup, and what the daemon decides for it (`Rules`).
+/// A server as the daemon sends it: its fields and what the daemon decides
+/// for it (`Rules`), both read through dynamic member lookup.
 @dynamicMemberLookup
 struct Server: Decodable, Identifiable, Hashable {
     struct Fields: Decodable, Hashable {
@@ -179,7 +197,6 @@ struct Server: Decodable, Identifiable, Hashable {
         let cpu: Double
         let mem: Int64
         let exitedAt: String?
-        let enabled: Bool?
         /// True while a crashed or exited server waits for an automatic restart.
         let restartPending: Bool?
         /// The computer whose server holds this port through a forward, if any.
@@ -223,15 +240,9 @@ struct Server: Decodable, Identifiable, Hashable {
     }
 
     subscript<T>(dynamicMember path: KeyPath<Fields, T>) -> T { fields[keyPath: path] }
+    subscript<T>(dynamicMember path: KeyPath<Rules, T>) -> T { rules[keyPath: path] }
 
     var id: String { fields.name }
-    var display: DisplayStatus { rules.display }
-    var hasProcess: Bool { rules.hasProcess }
-    var isUp: Bool { rules.isUp }
-    var canStart: Bool { rules.canStart }
-    var canStop: Bool { rules.canStop }
-    var canRestart: Bool { rules.canRestart }
-    var heldWhileRetrying: Bool { rules.heldWhileRetrying }
 
     /// Whether the daemon restarts it on its own, so its crash is not final.
     var waitsForRestart: Bool { fields.restartPending == true }
@@ -279,10 +290,9 @@ enum DaemonError: LocalizedError {
         case .helperMissing: return "The bundled command-line tool is missing from the app."
         case .failed(let msg): return msg
         case .unverified:
-            return L.t("What answers on the daemon's port cannot prove it is your daemon.",
-                       "To, co odpowiada na porcie demona, nie potrafi udowodnić, że jest Twoim demonem.")
+            return "What answers on the daemon's port cannot prove it is your daemon."
         case .refused:
-            return L.t("The daemon does not accept this app's requests.", "Demon nie przyjmuje żądań tej aplikacji.")
+            return "The daemon does not accept this app's requests."
         }
     }
 
@@ -389,7 +399,7 @@ enum DaemonCLI {
     static func info(start: Bool) async throws -> DaemonInfo {
         let out = try await exec(start ? ["daemon", "info"] : ["daemon", "info", "--no-start"])
         guard [0, infoNotRunning, infoConfigError].contains(out.status), let info = try? JSONDecoder().decode(DaemonInfo.self, from: out.stdout) else {
-            throw DaemonError.failed(out.stderr.isEmpty ? L.t("Could not start the daemon.", "Nie udało się uruchomić demona.") : out.stderr)
+            throw DaemonError.failed(out.stderr.isEmpty ? "Could not start the daemon." : out.stderr)
         }
         return info
     }
@@ -446,19 +456,25 @@ struct APIClient: Equatable {
     }
 
     func signInLink(next: String) async throws -> SignInLink {
-        let (data, http) = try await send {
-            var req = URLRequest(url: base.appendingPathComponent("api/auth/code"))
-            req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: ["next": next])
-            return req
-        }
+        let (data, http) = try await send { try postRequest("api/auth/code", body: ["next": next]) }
         guard http.statusCode == 200, let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let s = obj["url"] as? String, let url = URL(string: s), url.host == "127.0.0.1",
               let d = obj["dashboard"] as? String, let host = URL(string: d)?.host, host.hasSuffix(".localhost") else {
             throw DaemonError.failed("Could not create a sign-in link")
         }
         return SignInLink(url: url, dashboardHost: host)
+    }
+
+    /// A POST to `path` with a JSON body, if any.
+    private func postRequest(_ path: String, body: [String: Any]?, timeout: TimeInterval? = nil) throws -> URLRequest {
+        var req = URLRequest(url: base.appendingPathComponent(path))
+        req.httpMethod = "POST"
+        if let timeout { req.timeoutInterval = timeout }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        return req
     }
 
     /// The body of a GET that answered 200.
@@ -470,16 +486,7 @@ struct APIClient: Equatable {
 
     @discardableResult
     func post(_ path: String, body: [String: Any]? = nil) async throws -> Data {
-        let (data, http) = try await send {
-            var req = URLRequest(url: base.appendingPathComponent(path))
-            req.httpMethod = "POST"
-            req.timeoutInterval = 120
-            if let body {
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.httpBody = try JSONSerialization.data(withJSONObject: body)
-            }
-            return req
-        }
+        let (data, http) = try await send { try postRequest(path, body: body, timeout: 120) }
         if http.statusCode >= 400 {
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
             throw DaemonError.failed(msg ?? "Request failed (\(http.statusCode))")
@@ -501,14 +508,7 @@ struct APIClient: Equatable {
     /// signals, and never escalates by itself.
     func freePort(_ holder: PortHolder, port: Int, force: Bool, thenStart: String) async throws -> FreeResult {
         let body: [String: Any] = ["port": port, "pid": holder.pid ?? 0, "start": holder.start ?? "", "force": force, "thenStart": thenStart]
-        let (data, http) = try await send {
-            var req = URLRequest(url: base.appendingPathComponent("api/listeners/kill"))
-            req.httpMethod = "POST"
-            req.timeoutInterval = 60
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
-            return req
-        }
+        let (data, http) = try await send { try postRequest("api/listeners/kill", body: body, timeout: 60) }
         struct Reply: Decodable {
             let code: String?
             let error: String?

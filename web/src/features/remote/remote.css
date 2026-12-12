@@ -186,35 +186,8 @@
   border-radius: 9px;
   background: none;
   cursor: pointer;
-}
-.mirror-switch .track {
-  position: relative;
-  width: 24px;
-  height: 14px;
-  border-radius: 7px;
-  background: var(--border-strong);
-  transition: background 140ms var(--ease);
-}
-.mirror-switch .track::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--card);
-  transition: transform 140ms var(--ease);
-}
-.mirror-switch[aria-checked='true'] .track {
-  background: var(--primary);
-}
-.mirror-switch[aria-checked='true'] .track::after {
-  transform: translateX(10px);
-  background: var(--primary-fg);
-}
-.mirror-switch:disabled {
-  opacity: 0.55;
+  --track-w: 24px;
+  --track-h: 14px;
 }
 .mirror--off,
 .mirror--limit {

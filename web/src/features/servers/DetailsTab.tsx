@@ -3,7 +3,7 @@ import { useLive } from '../../state/live'
 import { FolderOpen } from 'lucide-react'
 import { api } from '../../api/client'
 import type { ServerView, Spec } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { openOnDesktop } from './actions'
 import { CopyButton } from '../../ui/CopyButton'
@@ -11,7 +11,6 @@ import { Charts } from './Charts'
 import { EnvTable } from './EnvTable'
 
 export function DetailsTab({ server: v, servers }: { server: ServerView; servers: ServerView[] }) {
-  const t = useT()
   const [spec, setSpec] = useState<Spec | null>(null)
   const { state, remote } = useLive()
   // Any edit to the file (env, health, dependencies) changes the revision.

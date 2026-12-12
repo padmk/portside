@@ -1,4 +1,4 @@
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { closeDialog } from '../../state/ui'
 import { Dialog } from '../../ui/Dialog'
 import { SHORTCUTS } from '../../app/shortcuts'
@@ -7,7 +7,6 @@ import './settings.css'
 
 
 export function ShortcutsDialog() {
-  const t = useT()
   return (
     <Dialog title={t('shortcuts.title')} size="md" onClose={closeDialog}>
       <div className="shortcuts">
@@ -21,7 +20,7 @@ export function ShortcutsDialog() {
                     {item.keys.map((k, i) => (
                       <span key={k}>
                         {i > 0 && <span className="then">{item.chord ? t('shortcuts.then') : '+'}</span>}
-                        <kbd>{keyLabel(k, t)}</kbd>
+                        <kbd>{keyLabel(k)}</kbd>
                       </span>
                     ))}
                   </dt>

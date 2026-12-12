@@ -171,10 +171,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
 
     private func signInFailedBody(retryIn seconds: TimeInterval) -> String {
         let s = Int(seconds.rounded(.up))
-        let when = s >= 60 ? L.t("\((s + 59) / 60) min", "\((s + 59) / 60) min") : L.t("\(s) s", "\(s) s")
-        return "<p>\(L.t("The dashboard could not sign in.", "Nie udało się zalogować do panelu."))</p>"
-            + "<p class=note>\(L.t("Trying again in \(when).", "Ponowna próba za \(when)."))</p>"
-            + "<a class=button href=\"\(Self.actionScheme):\(DashboardModel.signInAction)\">\(L.t("Try Again", "Spróbuj ponownie"))</a>"
+        let when = s >= 60 ? "\((s + 59) / 60) min" : "\(s) s"
+        return "<p>The dashboard could not sign in.</p>"
+            + "<p class=note>Trying again in \(when).</p>"
+            + actionButton(DashboardModel.signInAction, "Try Again")
     }
 
     private func jsString(_ s: String) -> String {
@@ -187,23 +187,26 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
     }
 
-    /// Buttons are links with the `app-action:` scheme, handled in the navigation policy.
     private func statusPage(_ status: Store.DaemonStatus) -> String {
         var body: String
         switch status {
         case .stopped:
-            body = "<p>\(L.t("The daemon is stopped. Servers are not running.", "Demon jest zatrzymany. Serwery nie działają."))</p>"
-                + "<a class=button href=\"\(Self.actionScheme):start\">\(L.t("Start", "Uruchom"))</a>"
+            body = "<p>The daemon is stopped. Servers are not running.</p>"
+                + actionButton("start", "Start")
         case .configError(let err):
-            body = "<p>\(L.t("The config file has an error, so the daemon cannot start:", "Plik konfiguracji zawiera błąd, więc demon nie może wystartować:"))</p>"
+            body = "<p>The config file has an error, so the daemon cannot start:</p>"
                 + "<pre>\(html(err))</pre>"
-                + "<a class=button href=\"\(Self.actionScheme):edit-config\">\(L.t("Edit Configuration", "Edytuj konfigurację"))</a>"
-        case .unreachable(let msg):
-            body = "<p>\(L.t("Waiting for the daemon...", "Czekam na demona..."))</p><p class=note>\(html(msg))</p>"
-        case .connecting, .connected:
-            body = "<p>\(L.t("Waiting for the daemon...", "Czekam na demona..."))</p>"
+                + actionButton("edit-config", "Edit Configuration")
+        case .unreachable, .connecting, .connected:
+            body = "<p>Waiting for the daemon...</p>"
+            if case .unreachable(let msg) = status { body += "<p class=note>\(html(msg))</p>" }
         }
         return page(body)
+    }
+
+    /// A button of the window's own pages, handled in the navigation policy.
+    private func actionButton(_ action: String, _ label: String) -> String {
+        "<a class=button href=\"\(Self.actionScheme):\(action)\">\(label)</a>"
     }
 
     private func page(_ body: String) -> String {

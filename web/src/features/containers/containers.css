@@ -45,34 +45,9 @@
   white-space: nowrap;
 }
 .ct-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
+  --mark-inset: 12px;
   min-height: 52px;
   padding: 6px 10px 6px 12px;
-  border: 0;
-  border-radius: var(--r-md);
-  background: none;
-  color: var(--text);
-  text-align: left;
-}
-.ct-item:hover {
-  background: var(--hover);
-}
-.ct-item[aria-current='true'] {
-  background: var(--selected);
-}
-.ct-item[aria-current='true']::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 12px;
-  bottom: 12px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--primary);
 }
 .ct-main {
   display: grid;
@@ -282,25 +257,12 @@
   border-color: color-mix(in srgb, var(--crashed) 50%, var(--border));
   color: var(--crashed-text);
 }
+/* A .chip button. */
 .ct-count {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 8px;
   border: 0;
-  border-radius: 11px;
-  background: var(--stopped-wash);
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  font-weight: 550;
 }
 .ct-count:hover {
   color: var(--text);
-}
-.ct-count--issue {
-  background: var(--crashed-wash);
-  color: var(--crashed-text);
 }
 
 .tab-count {

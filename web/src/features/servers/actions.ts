@@ -29,17 +29,12 @@ export function useActionBusy(key: string): { busy: boolean; stopping: boolean }
 /** Runs one request per key at a time and reports failures as toasts. */
 export async function run<T>(key: string, fn: () => Promise<T>): Promise<T | undefined> {
   if (busy.get().has(key)) return undefined
-  busy.set(new Set(busy.get()).add(key))
   try {
-    return await fn()
+    return await runOn(key, fn)
   } catch (e) {
     toastError(e)
     if (e instanceof ApiError && e.code === 'port_busy') selectServer(key)
     return undefined
-  } finally {
-    const next = new Set(busy.get())
-    next.delete(key)
-    busy.set(next)
   }
 }
 
@@ -119,10 +114,6 @@ export function stopAll(servers: ServerView[]) {
   else void bulk('all', 'stop', { all: true })
 }
 
-/**
- * Saves the config through `save`, shows the state it answers with, and
- * offers to restart the running servers the save left on their old settings.
- */
 /** Saves through save, applies the new state and offers to restart servers the edit made stale. */
 export async function saveConfig(save: () => Promise<State>): Promise<State> {
   // Taken before the request: the event stream may deliver the new state before the reply.

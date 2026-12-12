@@ -6,10 +6,11 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { ArrowDownToLine, ChevronDown, ChevronUp, Eraser, ListFilter, Search } from 'lucide-react'
 import '@xterm/xterm/css/xterm.css'
 import { errorText, wsUrl } from '../../api/client'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { usePrefs } from '../../state/prefs'
 import { useUi } from '../../state/ui'
 import { isModKey, isPaletteKey } from '../../ui/keys'
+import { Switch } from '../../ui/Switch'
 import { searchDecorations, terminalBackground, terminalTheme } from '../../theme/terminal'
 import './terminal.css'
 
@@ -42,7 +43,6 @@ const FONT = '"Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace'
 const escapePattern = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 export function TerminalPane({ source, interactive, input = 'toggle', reconnect = true, resume = false, ended, emptyText, waitingText, filterLines, searchSignal = 0 }: Props) {
-  const t = useT()
   const { mode, themeId } = usePrefs()
   const { focusTerminal } = useUi()
   const host = useRef<HTMLDivElement>(null)
@@ -311,21 +311,17 @@ export function TerminalPane({ source, interactive, input = 'toggle', reconnect 
           <Eraser size={16} />
         </button>
         {input === 'toggle' && (
-          <button
-            type="button"
-            role="switch"
-            className="switch"
-            aria-checked={canType}
+          <Switch
+            checked={canType}
             disabled={!interactive}
             title={interactive ? t('terminal.typeHint') : t('terminal.typeOff')}
-            onClick={() => {
-              setTyping((v) => !v)
-              if (!typing) term.current?.focus()
+            onChange={(on) => {
+              setTyping(on)
+              if (on) term.current?.focus()
             }}
           >
-            <span className="track" aria-hidden="true" />
             {t('terminal.type')}
-          </button>
+          </Switch>
         )}
       </div>
       {streamError && <div className="banner banner--bad" role="alert">{streamError}</div>}
@@ -400,7 +396,6 @@ function useLineFilter(fetch: Props['filterLines'], query: string): LineFilter {
 
 /** The filtered lines over the terminal, matches marked, context lines dimmed. */
 function FilteredLines({ filter, query }: { filter: LineFilter; query: string }) {
-  const t = useT()
   const { mode, themeId } = usePrefs()
   const list = useRef<HTMLDivElement>(null)
   const theme = terminalTheme(themeId)

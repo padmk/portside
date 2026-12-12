@@ -52,10 +52,8 @@ const shot = async (name) => {
   writeFileSync(join(out, name), Buffer.from(r.data, 'base64'))
   console.log('wrote', name)
 }
-// The portfolio is Polish unless SHOT_LANG asks for another language, as for the menu bar panel.
-const locale = process.env.SHOT_LANG ?? (set === 'portfolio' ? 'pl' : 'en')
 const theme = async (family, mode) => {
-  await evaluate(`localStorage.setItem('portside.themeFamily', ${JSON.stringify(family)}); localStorage.setItem('portside.themeMode', ${JSON.stringify(mode)}); localStorage.setItem('portside.locale', ${JSON.stringify(locale)})`)
+  await evaluate(`localStorage.setItem('portside.themeFamily', ${JSON.stringify(family)}); localStorage.setItem('portside.themeMode', ${JSON.stringify(mode)})`)
 }
 let loads = 0
 // A query string forces a real reload so the stored theme is applied.

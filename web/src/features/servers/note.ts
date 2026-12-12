@@ -1,19 +1,15 @@
 import type { ServerView } from '../../api/types'
-import { useT } from '../../i18n'
-import { translateNote } from '../../i18n/notes'
-import { usePrefs } from '../../state/prefs'
+import { t } from '../../i18n'
 
 /**
  * The line that explains a server's state beyond its status name: the
  * daemon's note, the exit code of a crash, or the computer its port is
  * forwarded from. Empty when the status says it all.
  */
-export function useServerNote(v: ServerView): string {
-  const t = useT()
-  const { locale } = usePrefs()
+export function serverNote(v: ServerView): string {
   const status = v.display
-  if (v.note && v.note.toLowerCase() !== status) return translateNote(locale, v.note)
-  if (status === 'crashed' && v.exitCode !== undefined) return translateNote(locale, `exited with code ${v.exitCode}`)
+  if (v.note && v.note.toLowerCase() !== status) return v.note
+  if (status === 'crashed' && v.exitCode !== undefined) return `exited with code ${v.exitCode}`
   if (v.forwardedFrom && !v.hasProcess) return t('banner.forwardedFrom', { port: v.port, computer: v.forwardedFrom })
   return ''
 }

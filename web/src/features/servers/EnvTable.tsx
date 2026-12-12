@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 
 /** Variable names whose values are hidden until revealed. */
 const SECRET = /(pass(word)?|passwd|secret|token|api[_-]?key|private|credential|auth|cookie|session|signature|salt|dsn|access[_-]?key|jwt|bearer|(^|_)pwd($|_)|(^|_)key$)/i
@@ -15,7 +15,6 @@ const isSecret = (key: string, value: string) => SECRET.test(key) || URL_PASSWOR
 
 /** Environment variables of a server or container, secret-looking values hidden until revealed. */
 export function EnvTable({ env }: { env: { key: string; value: string }[] }) {
-  const t = useT()
   const [shown, setShown] = useState<Set<string>>(new Set())
   const toggle = (k: string) =>
     setShown((s) => {

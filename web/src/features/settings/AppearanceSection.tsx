@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, LayoutGrid, List, Monitor, Moon, Sun } from 'lucide-react'
 import { swatches } from 'virtual:theme-swatches'
 import { appIcon, APP_ICONS, type AppIconStyle } from '../../app/appBridge'
-import { useT, type Key } from '../../i18n'
+import { t, type Key } from '../../i18n'
 import { useLive } from '../../state/live'
 import { setThemeFamily, setThemeMode, usePrefs } from '../../state/prefs'
 import { toastError } from '../../state/toasts'
@@ -21,7 +21,6 @@ const ICON_LABELS: Record<AppIconStyle, Key> = { light: 'theme.light', dark: 'th
 
 /** This browser's theme and overview layout, and in the app its Dock icon. */
 export function AppearanceSection() {
-  const t = useT()
   const { family, modeChoice, mode } = usePrefs()
   const { layoutChoice } = useOverviewState()
   const count = useLive().state?.servers.length ?? 0
@@ -94,7 +93,6 @@ export function AppearanceSection() {
 
 /** The app's Dock icon, in the app's window only. */
 function AppIconRow() {
-  const t = useT()
   const [style, setStyle] = useState(() => appIcon!.current())
   useEffect(() => {
     appIcon!.refresh().then(setStyle, () => {})

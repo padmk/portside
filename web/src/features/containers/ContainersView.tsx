@@ -5,7 +5,7 @@ import { ConfirmDialog } from '../dialogs/ConfirmDialog'
 import { useBusy } from '../servers/actions'
 import { projectAction, projectBusyKey } from './actions'
 import type { ContainerView, DockerState } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { pickContainer, useUi } from '../../state/ui'
 import { Lamp } from '../../ui/Lamp'
@@ -25,7 +25,6 @@ interface Props {
 
 /** A list of containers beside the selected one's logs, shell and details. */
 export function ContainersView({ docker, containers, scope }: Props) {
-  const t = useT()
   const { picked } = useUi()
   if (docker.status !== 'ready') return <EngineNotice docker={docker} />
   if (containers.length === 0) return <p className="ct-none">{t('containers.none')}</p>
@@ -66,7 +65,6 @@ function groupsOf(containers: ContainerView[]): Group[] {
 }
 
 function ContainerList({ containers, selected, scope }: { containers: ContainerView[]; selected: string; scope: string }) {
-  const t = useT()
   const now = useNow(1000)
   const groups = groupsOf(containers)
   const titled = groups.length > 1 || scope === ''
@@ -95,7 +93,7 @@ function ContainerList({ containers, selected, scope }: { containers: ContainerV
                 <li key={c.id}>
                   <button
                     type="button"
-                    className="ct-item"
+                    className="list-item ct-item"
                     aria-current={c.name === selected ? 'true' : undefined}
                     onClick={() => pickContainer(scope, c.name)}
                   >
@@ -127,7 +125,6 @@ function ContainerList({ containers, selected, scope }: { containers: ContainerV
 }
 
 function ProjectActions({ group: g }: { group: Group }) {
-  const t = useT()
   const busy = useBusy(projectBusyKey(g.project))
   const [confirm, setConfirm] = useState(false)
   const c = g.items.find((item) => item.project && item.service && item.workingDir && !item.oneOff)

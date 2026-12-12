@@ -144,8 +144,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     func setUp() {
         center.delegate = self
-        let restart = UNNotificationAction(identifier: "restart", title: L.t("Restart", "Uruchom ponownie"))
-        let show = UNNotificationAction(identifier: "show", title: L.t("Show Logs", "Pokaż logi"), options: [.foreground])
+        let restart = UNNotificationAction(identifier: "restart", title: "Restart")
+        let show = UNNotificationAction(identifier: "show", title: "Show Logs", options: [.foreground])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: "crash", actions: [restart, show], intentIdentifiers: []),
             UNNotificationCategory(identifier: "container", actions: [show], intentIdentifiers: []),
@@ -154,43 +154,35 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func crashed(_ v: Server) {
-        let content = UNMutableNotificationContent()
-        content.title = L.t("\(v.name) crashed", "\(v.name): awaria")
-        content.body = v.note.map(L.note) ?? ""
-        content.sound = .default
-        content.categoryIdentifier = "crash"
-        content.userInfo = ["server": v.name, "terminal": true]
-        center.add(UNNotificationRequest(identifier: "crash-\(v.name)", content: content, trigger: nil))
+        post("crash-\(v.name)", title: "\(v.name) crashed", body: v.note ?? "",
+             category: "crash", userInfo: ["server": v.name, "terminal": true])
     }
 
     func containerIssue(_ server: String, _ containers: [Container]) {
-        let content = UNMutableNotificationContent()
-        content.title = L.t("\(server): container problem", "\(server): problem z kontenerem")
-        content.body = containers.map { "\($0.shortName) \($0.problem)" }.joined(separator: ", ")
-        content.sound = .default
-        content.categoryIdentifier = "container"
-        content.userInfo = ["server": server, "terminal": false]
-        center.add(UNNotificationRequest(identifier: "container-\(server)", content: content, trigger: nil))
+        post("container-\(server)", title: "\(server): container problem",
+             body: containers.map { "\($0.shortName) \($0.problem)" }.joined(separator: ", "),
+             category: "container", userInfo: ["server": server, "terminal": false])
     }
 
     func devicePaired(_ d: PairedDevice) {
-        device(d, id: "paired",
-               title: L.t("\(d.name) paired", "Sparowano urządzenie \(d.name)"),
-               body: L.t("It can now connect to this computer and control its servers.", "Może teraz łączyć się z tym komputerem i sterować jego serwerami."))
+        post("device-paired-\(d.id)", title: "\(d.name) paired",
+             body: "It can now connect to this computer and control its servers.")
     }
 
     func deviceConnected(_ d: PairedDevice) {
-        device(d, id: "connected",
-               title: L.t("\(d.name) connected", "Urządzenie \(d.name) połączyło się"),
-               body: L.t("It is using this computer's servers.", "Korzysta z serwerów tego komputera."))
+        post("device-connected-\(d.id)", title: "\(d.name) connected",
+             body: "It is using this computer's servers.")
     }
 
-    private func device(_ d: PairedDevice, id: String, title: String, body: String) {
+    /// Posts a notification with sound; one with the same id replaces it.
+    private func post(_ id: String, title: String, body: String, category: String = "", userInfo: [String: Any] = [:]) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        center.add(UNNotificationRequest(identifier: "device-\(id)-\(d.id)", content: content, trigger: nil))
+        content.categoryIdentifier = category
+        content.userInfo = userInfo
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
@@ -241,8 +233,8 @@ enum AppIconStyle: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .light: return L.t("Light", "Jasna")
-        case .dark: return L.t("Dark", "Ciemna")
+        case .light: return "Light"
+        case .dark: return "Dark"
         }
     }
 }

@@ -155,7 +155,7 @@ struct DaemonModel {
         switch event {
         case .launched:
             guard case .idle = runner else { return [] }
-            return query(start: false, after: 0)
+            return query()
 
         case .userStart:
             // A daemon runs: nothing to start, and an upgrade in place is not cut short.
@@ -166,7 +166,7 @@ struct DaemonModel {
             phase = .connecting
             // During a command the loop starts after it, for this request.
             if case .commands = runner { return [] }
-            return query(start: false, after: 0)
+            return query()
 
         case .userStop:
             intent = .stoppedByUser
@@ -185,7 +185,7 @@ struct DaemonModel {
                 runner = .commands(ids)
                 return []
             }
-            return query(start: false, after: 0)
+            return query()
 
         case let .infoAnswered(id, info):
             guard case .loop(id, .info(let started)) = runner else { return [] }
@@ -194,7 +194,7 @@ struct DaemonModel {
         case let .upgradeFinished(id, error):
             guard case .loop(id, .upgrade(let version)) = runner else { return [] }
             upgradeFailure = error.map { UpgradeFailure(version: version, message: $0) }
-            return query(start: false, after: 0)
+            return query()
 
         case let .stateReceived(id, epoch, state):
             guard case .loop(id, .listen(let daemon)) = runner else { return [] }
@@ -254,7 +254,7 @@ struct DaemonModel {
                 failedConfig = configError != nil ? configDate : nil
             } else if shouldStart(stopped: stopped, configError: configError, configDate: configDate) {
                 intent = .follow
-                return query(start: true, after: 0)
+                return query(start: true)
             }
             if started, let configError {
                 phase = .notRunning(configError: configError)
@@ -263,7 +263,7 @@ struct DaemonModel {
             } else {
                 phase = .notRunning(configError: configError)
             }
-            return [.clearServers] + query(start: false, after: Self.notRunningWait)
+            return [.clearServers] + query(after: Self.notRunningWait)
         }
     }
 
@@ -284,10 +284,10 @@ struct DaemonModel {
     private mutating func retry() -> [Effect] {
         let wait = backoff
         backoff = min(backoff * 2, Self.longestWait)
-        return query(start: false, after: wait)
+        return query(after: wait)
     }
 
-    private mutating func query(start: Bool, after: TimeInterval) -> [Effect] {
+    private mutating func query(start: Bool = false, after: TimeInterval = 0) -> [Effect] {
         let id = nextID()
         runner = .loop(id: id, .info(start: start))
         return [.query(step: id, start: start, after: after)]
@@ -324,10 +324,9 @@ extension DaemonModel {
         case differs(version: String, upgradeFailure: String?)
     }
 
-    static let notRunningMessage = L.t("The daemon is not running.", "Demon nie działa.")
+    static let notRunningMessage = "The daemon is not running."
     /// A refused daemon in the window; the panel's banner offers the restart.
-    static let refusedMessage = L.t("The daemon cannot work with this app. Restart it from the menu bar.",
-                                    "Demon nie może współpracować z tą aplikacją. Uruchom go ponownie z paska menu.")
+    static let refusedMessage = "The daemon cannot work with this app. Restart it from the menu bar."
 
     func banner(bundledVersion: String?) -> Banner? {
         switch phase {

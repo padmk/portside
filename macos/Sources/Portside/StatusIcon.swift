@@ -13,7 +13,8 @@ import AppKit
 enum StatusIcon {
     static let size = NSSize(width: 24, height: 18)
 
-    static func image(for s: Store.Summary) -> NSImage {
+    /// The icon for `s`, described by the summary's words (`Store.summaryParts`).
+    static func image(for s: Store.Summary, parts: [String]) -> NSImage {
         let light: NSColor? = {
             if s.offline { return nil }
             if s.crashed > 0 || s.containerIssues > 0 { return NSColor(srgbRed: 0.95, green: 0.25, blue: 0.22, alpha: 1) }
@@ -27,7 +28,7 @@ enum StatusIcon {
             return true
         }
         img.isTemplate = false
-        img.accessibilityDescription = accessibility(s)
+        img.accessibilityDescription = accessibility(parts)
         return img
     }
 
@@ -95,13 +96,7 @@ enum StatusIcon {
         }
     }
 
-    static func accessibility(_ s: Store.Summary) -> String {
-        if s.offline { return "\(Brand.name): daemon not running" }
-        var parts = ["\(s.running) running"]
-        if s.crashed > 0 { parts.append("\(s.crashed) crashed") }
-        if s.containerIssues > 0 { parts.append("\(s.containerIssues) with container problems") }
-        if s.unready > 0 { parts.append("\(s.unready) not responding") }
-        if s.starting > 0 { parts.append("\(s.starting) starting") }
-        return "\(Brand.name): " + parts.joined(separator: ", ")
+    static func accessibility(_ parts: [String]) -> String {
+        "\(Brand.name): " + parts.joined(separator: ", ")
     }
 }

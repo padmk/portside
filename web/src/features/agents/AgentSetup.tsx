@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react'
 import { api, errorText } from '../../api/client'
 import type { AgentItem, AgentResult, AgentsView } from '../../api/types'
-import { useT, type Translate } from '../../i18n'
+import { t } from '../../i18n'
+import { CommandLine } from '../../ui/CommandLine'
 import { CopyButton } from '../../ui/CopyButton'
 import './agents.css'
 
 const AGENTS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex' }
 
-function label(t: Translate, item: AgentItem): string {
+function label(item: AgentItem): string {
   const [agent = '', kind] = item.id.split('-')
   const name = AGENTS[agent] ?? agent
   return t(kind === 'skill' ? 'agents.skill' : 'agents.mcp', { agent: name })
@@ -21,7 +22,6 @@ const fixable = (i: AgentItem) => i.state === 'missing' || i.state === 'outdated
  * connect the missing parts, and the prompt that lets an agent do the whole setup itself.
  */
 export function AgentSetup({ reveal = false }: { reveal?: boolean }) {
-  const t = useT()
   const root = useRef<HTMLDivElement>(null)
   const [view, setView] = useState<AgentsView | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -71,7 +71,7 @@ export function AgentSetup({ reveal = false }: { reveal?: boolean }) {
       <ul className="agents-list">
         {view.items.map((item) => (
           <li key={item.id}>
-            <Row item={item} label={label(t, item)} result={results[item.id]} selected={selected.has(item.id)} disabled={busy} onToggle={(on) => {
+            <Row item={item} label={label(item)} result={results[item.id]} selected={selected.has(item.id)} disabled={busy} onToggle={(on) => {
               const next = new Set(selected)
               if (on) next.add(item.id)
               else next.delete(item.id)
@@ -103,7 +103,6 @@ function Row({ item, label, result, selected, disabled, onToggle }: {
   disabled: boolean
   onToggle: (on: boolean) => void
 }) {
-  const t = useT()
   if (item.state === 'ok') {
     return (
       <span className="agents-row">
@@ -135,10 +134,7 @@ function Row({ item, label, result, selected, disabled, onToggle }: {
         {label}
       </span>
       <p className="agents-note">{note}</p>
-      <div className="cli-line">
-        <code>{command}</code>
-        <CopyButton text={command} label={t('common.copyCommand', { command })} size={13} />
-      </div>
+      <CommandLine prompt={false} command={command} />
     </div>
   )
 }

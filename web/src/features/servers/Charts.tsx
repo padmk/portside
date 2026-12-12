@@ -1,5 +1,5 @@
 import type { ServerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { AreaChart } from '../../ui/charts'
 import { formatBytes, formatCpu, formatSpan } from './format'
@@ -10,7 +10,6 @@ const niceMax = (values: number[], floor: number, step: number) =>
 
 /** CPU and memory history, labelled with the time the samples really cover. */
 export function Charts({ server: v }: { server: Pick<ServerView, 'cpu' | 'mem' | 'cpuHistory' | 'memHistory'> }) {
-  const t = useT()
   const sampleMs = useLive().state?.daemon.sampleIntervalMs ?? 2000
   const cpu = v.cpuHistory ?? []
   const mem = v.memHistory ?? []

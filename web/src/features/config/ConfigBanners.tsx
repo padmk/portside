@@ -1,10 +1,9 @@
 import { AlertTriangle, Info } from 'lucide-react'
 import type { ConfigInfo } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { openDialog } from '../../state/ui'
 
 export function ConfigBanners({ config }: { config: ConfigInfo }) {
-  const t = useT()
   return (
     <>
       {config.error && (

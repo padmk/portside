@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { useT, type Key } from '../../i18n'
+import { t, type Key } from '../../i18n'
 import { TextField } from '../../ui/TextField'
 import { HOOKS, type Form, type Hook } from './serverForm'
 
@@ -30,7 +30,6 @@ const isInherited = (k: TextKey): k is (typeof INHERITED)[number] => (INHERITED 
 
 /** The server keys most entries leave alone, grouped in a disclosure below the common fields. */
 export function AdvancedFields({ form, set, inherited, open, onToggle }: Props) {
-  const t = useT()
   const task = form.oneshot
   const field = (k: TextKey, label: Key, hint: Key, placeholder?: string) => (
     <TextField id={`f-${k}`} label={t(label)} hint={t(hint)} value={form[k]} onChange={(v) => set(k, v)} placeholder={placeholder ?? (isInherited(k) ? inherited[k] : undefined)} />
@@ -119,7 +118,6 @@ function Group({ legend, children }: { legend: string; children: ReactNode }) {
 
 /** A hook command: empty inherits the top-level one; "None" turns it off for this server. */
 function HookField({ hook, label, value, inherited, onChange }: { hook: Hook; label: string; value?: string; inherited: string; onChange: (v?: string) => void }) {
-  const t = useT()
   const off = value === ''
   const id = `f-${hook}`
   return (

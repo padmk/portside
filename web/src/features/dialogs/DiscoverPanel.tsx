@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Loader2, Search } from 'lucide-react'
 import { api, errorText, isStale } from '../../api/client'
-import type { State, Suggestion } from '../../api/types'
-import { useT } from '../../i18n'
+import { NAME_RE, type State, type Suggestion } from '../../api/types'
+import { t } from '../../i18n'
 import { applyState } from '../../state/live'
 import { closeDialog } from '../../state/ui'
 import { DialogFoot, DialogMain } from '../../ui/Dialog'
-import { NAME_RE } from '../servers/format'
 
 interface Pick {
   s: Suggestion
@@ -22,7 +21,6 @@ interface Props {
 }
 
 export function DiscoverPanel({ state, onManual }: Props) {
-  const t = useT()
   const [root, setRoot] = useState(state.config.root)
   const [picks, setPicks] = useState<Pick[] | null>(null)
   const [scanned, setScanned] = useState('')

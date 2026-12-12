@@ -1,109 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Strings follow the system language: Polish when it comes first, else English.
-enum L {
-    static let polish = Locale.preferredLanguages.first?.hasPrefix("pl") ?? false
-    static func t(_ en: String, _ pl: String) -> String { polish ? pl : en }
-
-    /// Polish renderings of the daemon's status notes, which arrive in English
-    /// (mirrors web/src/i18n/notes.ts).
-    static func note(_ note: String) -> String {
-        guard polish else { return note }
-        var base = note
-        var suffix = ""
-        let suffixes: [(String, ([String]) -> String)] = [
-            (#", restart (\d+) of (\d+) in (\S+)$"#, { ", restart \($0[0]) z \($0[1]) za \($0[2])" }),
-            (#"; gave up after (\d+) restarts$"#, { "; bez kolejnych prób (restarty: \($0[0]))" }),
-        ]
-        for (pattern, render) in suffixes {
-            if let (range, groups) = match(pattern, in: base) {
-                suffix = render(groups) + suffix
-                base.removeSubrange(range)
-            }
-        }
-        let rules: [(String, ([String]) -> String)] = [
-            (#"^exited with code (-?\d+)$"#, { "zakończył się z kodem \($0[0])" }),
-            (#"^exited on its own$"#, { _ in "zakończył się sam" }),
-            (#"^ended during the upgrade; exit code unknown$"#, { _ in "zakończone podczas aktualizacji; kod wyjścia nieznany" }),
-            (#"^waiting for (.+)$"#, { "czeka na \($0[0])" }),
-            (#"^port (\d+) is used by (.+) \(pid (\d+)\)$"#, { "port \($0[0]) zajmuje \($0[1]) (pid \($0[2]))" }),
-            (#"^port (\d+) is already in use$"#, { "port \($0[0]) jest już zajęty" }),
-            (#"^directory not found: (.+)$"#, { "brak katalogu: \($0[0])" }),
-            (#"^failed to start: (.+)$"#, { "nie udało się uruchomić: \($0[0])" }),
-            (#"^dependency (\S+) failed: (.+)$"#, { "zależność \($0[0]) nie wystartowała: \($0[1])" }),
-            (#"^dependency (\S+) did not become ready: (.+)$"#, { "zależność \($0[0]) nie była gotowa: \($0[1])" }),
-        ]
-        for (pattern, render) in rules {
-            if let (_, groups) = match(pattern, in: base) { return render(groups) + suffix }
-        }
-        return note
-    }
-
-    /// The range of the first match and its capture groups.
-    private static func match(_ pattern: String, in text: String) -> (Range<String.Index>, [String])? {
-        guard let re = try? NSRegularExpression(pattern: pattern),
-              let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let whole = Range(m.range, in: text) else { return nil }
-        let groups = (1..<m.numberOfRanges).compactMap { Range(m.range(at: $0), in: text).map { String(text[$0]) } }
-        return (whole, groups)
-    }
-
-    /// Polish plural category: one (1), few (2-4, not 12-14), many (the rest).
-    private static func plural(_ n: Int, one: String, few: String, many: String) -> String {
-        let mod10 = n % 10, mod100 = n % 100
-        if n == 1 { return one }
-        if (2...4).contains(mod10) && !(12...14).contains(mod100) { return few }
-        return many
-    }
-
-    /// "1 awaria", "3 awarie", "5 awarii".
-    static func crashedCount(_ n: Int) -> String {
-        guard polish else { return "\(n) crashed" }
-        return "\(n) " + plural(n, one: "awaria", few: "awarie", many: "awarii")
-    }
-
-    /// "1 z problemem w kontenerach", "3 z problemami w kontenerach".
-    static func containerIssueCount(_ n: Int) -> String {
-        guard polish else { return "\(n) with container problems" }
-        return "\(n) " + plural(n, one: "z problemem w kontenerach", few: "z problemami w kontenerach", many: "z problemami w kontenerach")
-    }
-
-    /// "1 nie odpowiada", "3 nie odpowiadają".
-    static func unreadyCount(_ n: Int) -> String {
-        guard polish else { return "\(n) not responding" }
-        return "\(n) " + plural(n, one: "nie odpowiada", few: "nie odpowiadają", many: "nie odpowiada")
-    }
-
-    /// "1 zadanie", "3 zadania", "5 zadań".
-    static func taskCount(_ n: Int) -> String {
-        guard polish else { return n == 1 ? "1 task" : "\(n) tasks" }
-        return "\(n) " + plural(n, one: "zadanie", few: "zadania", many: "zadań")
-    }
-
-    /// "1 startuje", "3 startują", "5 startuje".
-    static func startingCount(_ n: Int) -> String {
-        guard polish else { return "\(n) starting" }
-        return "\(n) " + plural(n, one: "startuje", few: "startują", many: "startuje")
-    }
-
-    static func status(_ s: DisplayStatus) -> String {
-        switch s {
-        case .running: return t("running", "działa")
-        case .unready: return t("not responding", "nie odpowiada")
-        case .starting: return t("starting", "startuje")
-        case .stopping: return t("stopping", "zatrzymuje się")
-        case .crashed: return t("crashed", "awaria")
-        case .blocked: return t("blocked", "zablokowany")
-        case .exited: return t("exited", "zakończony")
-        case .done: return t("done", "wykonane")
-        case .external: return t("external", "zewnętrzny")
-        case .stopped: return t("stopped", "zatrzymany")
-        case .unknown(let raw): return raw
-        }
-    }
-}
-
 enum Brand {
     static var name: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Portside" }
 }
@@ -177,7 +74,7 @@ struct Lamp: View {
             }
         }
         .frame(width: size, height: size)
-        .accessibilityLabel(L.status(status))
+        .accessibilityLabel(status.label)
     }
 }
 
@@ -223,7 +120,7 @@ struct MenuPanel: View {
                 .id(iconStyle)
             VStack(alignment: .leading, spacing: 1) {
                 Text(Brand.name).font(.system(size: 13, weight: .semibold))
-                Text(summaryText).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(store.summaryParts.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Spacer()
             settingsMenu
@@ -232,65 +129,44 @@ struct MenuPanel: View {
         .padding(.vertical, 10)
     }
 
-    private var summaryText: String {
-        let s = store.summary
-        switch store.daemon.phase {
-        case .connecting: return L.t("Connecting...", "Łączenie...")
-        case .stopped: return L.t("Daemon stopped", "Demon zatrzymany")
-        case .notRunning(configError: _?): return L.t("Config error", "Błąd konfiguracji")
-        case .notRunning(configError: nil), .refused, .unreachable: return L.t("Daemon not reachable", "Brak połączenia z demonem")
-        case .connected: break
-        }
-        if store.servers.isEmpty { return L.t("No servers yet", "Brak serwerów") }
-        // Tasks only (oneshot): no servers to count as running.
-        var parts = [s.total > 0
-            ? L.t("\(s.running) of \(s.total) running", "\(s.running) z \(s.total) działa")
-            : L.taskCount(store.servers.count)]
-        if s.crashed > 0 { parts.append(L.crashedCount(s.crashed)) }
-        if s.containerIssues > 0 { parts.append(L.containerIssueCount(s.containerIssues)) }
-        if s.unready > 0 { parts.append(L.unreadyCount(s.unready)) }
-        if s.starting > 0 { parts.append(L.startingCount(s.starting)) }
-        return parts.joined(separator: " · ")
-    }
-
     private var settingsMenu: some View {
         Menu {
-            Button(L.t("Open Dashboard", "Otwórz panel")) { actions.openDashboard(nil) }
+            Button("Open Dashboard") { actions.openDashboard(nil) }
             Divider()
-            Button(L.t("Start All", "Uruchom wszystkie")) { store.bulk("start") }
+            Button("Start All") { store.bulk("start") }
                 .disabled(!store.connected)
-            Button(L.t("Stop All", "Zatrzymaj wszystkie")) { store.bulk("stop") }
+            Button("Stop All") { store.bulk("stop") }
                 .disabled(!store.connected || !store.servers.contains(where: \.canStop))
             Divider()
-            Button(L.t("Edit Configuration", "Edytuj konfigurację")) { store.open("config") }
-            Button(L.t("Show Logs Folder", "Pokaż folder logów")) { store.open("logs") }
+            Button("Edit Configuration") { store.open("config") }
+            Button("Show Logs Folder") { store.open("logs") }
             Divider()
-            Menu(L.t("Settings", "Ustawienia")) {
-                Toggle(L.t("Launch at Login", "Uruchamiaj przy logowaniu"), isOn: Binding(
+            Menu("Settings") {
+                Toggle("Launch at Login", isOn: Binding(
                     get: { launchAtLogin },
                     set: { on in
                         LoginItem.set(on) { err in store.lastError = err }
                     }))
-                Picker(L.t("App Icon", "Ikona aplikacji"), selection: Binding(
+                Picker("App Icon", selection: Binding(
                     get: { iconStyle },
                     set: { style in
                         AppIconStyle.current = style
                     })) {
                     ForEach(AppIconStyle.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                Button(L.t("Install Command Line Tool...", "Zainstaluj narzędzie wiersza poleceń...")) { actions.installCLI() }
-                Button(L.t("Connect Coding Agents...", "Podłącz agentów kodujących...")) { actions.connectAgents() }
+                Button("Install Command Line Tool...") { actions.installCLI() }
+                Button("Connect Coding Agents...") { actions.connectAgents() }
             }
             Divider()
             if store.daemon.phase == .stopped {
-                Button(L.t("Start Daemon", "Uruchom demona")) { store.startDaemon() }
+                Button("Start Daemon") { store.startDaemon() }
             } else {
-                Button(L.t("Restart Daemon", "Uruchom ponownie demona")) { store.restartDaemon() }
-                Button(L.t("Stop Daemon and Servers", "Zatrzymaj demona i serwery")) { store.stopDaemon() }
+                Button("Restart Daemon") { store.restartDaemon() }
+                Button("Stop Daemon and Servers") { store.stopDaemon() }
             }
             Divider()
-            Button(L.t("About \(Brand.name)", "O aplikacji \(Brand.name)")) { actions.about() }
-            Button(L.t("Quit \(Brand.name)", "Zakończ \(Brand.name)")) { NSApp.terminate(nil) }
+            Button("About \(Brand.name)") { actions.about() }
+            Button("Quit \(Brand.name)") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "ellipsis.circle").font(.system(size: 16)).foregroundStyle(.secondary)
         }
@@ -299,7 +175,7 @@ struct MenuPanel: View {
         .menuIndicator(.hidden)
         .focusEffectDisabled()
         .fixedSize()
-        .help(L.t("More", "Więcej"))
+        .help("More")
     }
 
     // MARK: banners
@@ -307,41 +183,39 @@ struct MenuPanel: View {
     @ViewBuilder private var banners: some View {
         if let b = store.banner { daemonBanner(b) }
         if let remote = store.remote {
-            banner(icon: "desktopcomputer", text: L.t("Dashboard shows \(remote.peer.name)", "Panel pokazuje \(remote.peer.name)"), tint: .purple,
-                   button: (L.t("Disconnect", "Rozłącz"), { Task { _ = await store.disconnectRemote() } }))
+            banner(icon: "desktopcomputer", text: "Dashboard shows \(remote.peer.name)", tint: .purple,
+                   button: ("Disconnect", { Task { _ = await store.disconnectRemote() } }))
         }
         if let err = store.lastError {
-            banner(icon: "xmark.octagon", text: err, tint: .red, button: (L.t("Dismiss", "Zamknij"), { store.lastError = nil }))
+            banner(icon: "xmark.octagon", text: err, tint: .red, button: ("Dismiss", { store.lastError = nil }))
         }
     }
 
     @ViewBuilder private func daemonBanner(_ b: DaemonModel.Banner) -> some View {
         switch b {
         case .starting(let msg):
-            banner(icon: "bolt.horizontal.circle", text: L.t("Starting the daemon... ", "Uruchamianie demona... ") + msg, tint: .orange)
+            banner(icon: "bolt.horizontal.circle", text: "Starting the daemon... " + msg, tint: .orange)
         case .stopped:
-            banner(icon: "pause.circle", text: L.t("The daemon is stopped. Servers are not running.", "Demon jest zatrzymany. Serwery nie działają."), tint: .secondary,
-                   button: (L.t("Start", "Uruchom"), { store.startDaemon() }))
+            banner(icon: "pause.circle", text: "The daemon is stopped. Servers are not running.", tint: .secondary,
+                   button: ("Start", { store.startDaemon() }))
         case .configError(let err):
-            banner(icon: "exclamationmark.triangle", text: L.t("Config error: ", "Błąd konfiguracji: ") + err, tint: .red,
-                   button: (L.t("Edit", "Edytuj"), { store.open("config") }))
+            banner(icon: "exclamationmark.triangle", text: "Config error: " + err, tint: .red,
+                   button: ("Edit", { store.open("config") }))
         case .refused(let version):
             let running = version.map { " (\($0))" } ?? ""
             banner(icon: "arrow.triangle.2.circlepath",
-                   text: L.t("The daemon\(running) cannot work with this app. Restarting replaces a daemon older than this app.",
-                             "Demon\(running) nie może współpracować z tą aplikacją. Ponowne uruchomienie zastąpi demona starszego niż ta aplikacja."), tint: .blue,
-                   button: (L.t("Restart", "Uruchom ponownie"), { store.restartDaemon() }))
+                   text: "The daemon\(running) cannot work with this app. Restarting replaces a daemon older than this app.", tint: .blue,
+                   button: ("Restart", { store.restartDaemon() }))
         case .newer(let running):
             // Restarting from this app would be a downgrade, which the daemon refuses.
             banner(icon: "arrow.up.circle",
-                   text: L.t("The daemon runs version \(running), newer than this app. Update the app, for example: brew upgrade --cask portside",
-                             "Demon działa w wersji \(running), nowszej niż ta aplikacja. Zaktualizuj aplikację, na przykład: brew upgrade --cask portside"),
+                   text: "The daemon runs version \(running), newer than this app. Update the app, for example: brew upgrade --cask portside",
                    tint: .blue, button: nil)
         case let .differs(running, failure):
             banner(icon: "arrow.triangle.2.circlepath",
-                   text: L.t("The daemon runs version \(running), which differs from this app.", "Demon działa w wersji \(running), innej niż ta aplikacja.")
-                       + (failure.map { L.t(" Updating it failed: ", " Nie udało się go zaktualizować: ") + $0 } ?? ""), tint: .blue,
-                   button: (L.t("Restart", "Uruchom ponownie"), { store.restartDaemon() }))
+                   text: "The daemon runs version \(running), which differs from this app."
+                       + (failure.map { " Updating it failed: " + $0 } ?? ""), tint: .blue,
+                   button: ("Restart", { store.restartDaemon() }))
         }
     }
 
@@ -364,11 +238,10 @@ struct MenuPanel: View {
     @ViewBuilder private var content: some View {
         if store.connected && store.servers.isEmpty {
             VStack(spacing: 8) {
-                Text(L.t("No servers yet", "Brak serwerów")).font(.system(size: 13, weight: .medium))
-                Text(L.t("Add projects in the dashboard, or run `portside scan --add`.",
-                         "Dodaj projekty w panelu albo uruchom `portside scan --add`."))
+                Text("No servers yet").font(.system(size: 13, weight: .medium))
+                Text(verbatim: "Add projects in the dashboard, or run `portside scan --add`.")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button(L.t("Open Dashboard", "Otwórz panel")) { actions.openDashboard(nil) }.controlSize(.small)
+                Button("Open Dashboard") { actions.openDashboard(nil) }.controlSize(.small)
             }
             .frame(maxWidth: .infinity)
             .padding(24)
@@ -402,7 +275,7 @@ struct MenuPanel: View {
         // Servers only, as the dashboard counts them: tasks run to completion.
         let counted = section.servers.filter { $0.oneshot != true }
         let running = counted.filter { $0.display == .running }.count
-        let title = section.group ?? L.t("Other", "Pozostałe")
+        let title = section.group ?? "Other"
         return HStack(spacing: 6) {
             Text(title.uppercased()).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
             if !counted.isEmpty {
@@ -413,9 +286,9 @@ struct MenuPanel: View {
                 // Stop while a stop has something to do for any member, else
                 // Start while a start has, as the daemon counts them.
                 if section.actions.stop > 0 {
-                    groupButton("stop.fill", L.t("Stop group", "Zatrzymaj grupę")) { store.bulk("stop", group: group) }
+                    groupButton("stop.fill", "Stop group") { store.bulk("stop", group: group) }
                 } else if section.actions.start > 0 {
-                    groupButton("play.fill", L.t("Start group", "Uruchom grupę")) { store.bulk("start", group: group) }
+                    groupButton("play.fill", "Start group") { store.bulk("start", group: group) }
                 }
             }
         }
@@ -466,47 +339,47 @@ struct MenuPanel: View {
 
     private func detail(_ v: Server) -> String {
         if let from = store.forwardedFrom(v) {
-            return L.t("port forwarded from \(from)", "port przekierowany z \(from)")
+            return "port forwarded from \(from)"
         }
         switch v.display {
         case .external:
-            if let cmd = v.external?.command { return L.t("port held by \(cmd)", "port zajmuje \(cmd)") }
-            return L.status(.external)
+            if let cmd = v.external?.command { return "port held by \(cmd)" }
+            return DisplayStatus.external.label
         case .crashed, .blocked, .unready, .starting, .exited:
-            return v.note.map(L.note) ?? L.status(v.display)
+            return v.note ?? v.display.label
         case .running:
-            var parts = [L.status(.running)]
+            var parts = [DisplayStatus.running.label]
             if v.mem > 0 { parts.append(String(format: "%.0f MB", Double(v.mem) / 1_048_576)) }
-            if v.stale == true { parts.append(L.t("restart to apply config", "zmieniona konfiguracja")) }
-            if v.networkWarning == true { parts.append(L.t("may be reachable from the network", "może być dostępny z sieci")) }
+            if v.stale == true { parts.append("restart to apply config") }
+            if v.networkWarning == true { parts.append("may be reachable from the network") }
             return parts.joined(separator: " · ")
         case .stopping, .stopped, .done, .unknown:
-            return L.status(v.display)
+            return v.display.label
         }
     }
 
     @ViewBuilder private func rowButtons(_ v: Server) -> some View {
         HStack(spacing: 2) {
             if v.isUp, let url = v.url {
-                iconButton("arrow.up.right.square", L.t("Open in browser", "Otwórz w przeglądarce")) { actions.openURL(url) }
+                iconButton("arrow.up.right.square", "Open in browser") { actions.openURL(url) }
             }
             if v.canStop, !v.heldWhileRetrying {
                 if v.canRestart {
-                    iconButton("arrow.clockwise", L.t("Restart", "Uruchom ponownie")) { store.perform("restart", v.name) }
+                    iconButton("arrow.clockwise", "Restart") { store.perform("restart", v.name) }
                 }
-                iconButton("stop.fill", L.t("Stop", "Zatrzymaj")) { store.perform("stop", v.name) }
+                iconButton("stop.fill", "Stop") { store.perform("stop", v.name) }
             } else if v.canStart || v.heldWhileRetrying {
                 if let holder = v.external, store.forwardedFrom(v) == nil {
-                    iconButton("arrow.right.circle", L.t("Stop the other process and start", "Zatrzymaj proces zajmujący port i uruchom")) {
+                    iconButton("arrow.right.circle", "Stop the other process and start") {
                         actions.stopAndStart(v)
                     }
                     .disabled(!holder.known)
                 } else {
-                    iconButton("play.fill", L.t("Start", "Uruchom")) { store.perform("start", v.name) }
+                    iconButton("play.fill", "Start") { store.perform("start", v.name) }
                 }
             }
             // Otherwise it is stopping: nothing to do until it has stopped.
-            iconButton("terminal", L.t("Show logs", "Pokaż logi")) { actions.openLogs(v.name) }
+            iconButton("terminal", "Show logs") { actions.openLogs(v.name) }
         }
     }
 
@@ -521,37 +394,35 @@ struct MenuPanel: View {
 
     @ViewBuilder private func contextMenu(_ v: Server) -> some View {
         if let url = v.url {
-            Button(L.t("Open \(url.replacingOccurrences(of: "http://", with: ""))", "Otwórz \(url.replacingOccurrences(of: "http://", with: ""))")) { actions.openURL(url) }
+            Button("Open \(url.replacingOccurrences(of: "http://", with: ""))") { actions.openURL(url) }
         }
         if let alias = v.alias {
-            Button(L.t("Open \(alias.replacingOccurrences(of: "http://", with: ""))", "Otwórz \(alias.replacingOccurrences(of: "http://", with: ""))")) { actions.openURL(alias) }
+            Button("Open \(alias.replacingOccurrences(of: "http://", with: ""))") { actions.openURL(alias) }
         }
         if let url = v.url {
-            Button(L.t("Copy URL", "Kopiuj adres")) { actions.copy(url) }
+            Button("Copy URL") { actions.copy(url) }
         }
         Divider()
         if v.canStop {
             if v.canRestart {
-                Button(L.t("Restart", "Uruchom ponownie")) { store.perform("restart", v.name) }
+                Button("Restart") { store.perform("restart", v.name) }
             }
-            Button(L.t("Stop", "Zatrzymaj")) { store.perform("stop", v.name) }
-            if v.heldWhileRetrying, v.external?.known == true, store.forwardedFrom(v) == nil {
-                Button(L.t("Stop the Other Process and Start...", "Zatrzymaj proces zajmujący port i uruchom...")) { actions.stopAndStart(v) }
-            }
+            Button("Stop") { store.perform("stop", v.name) }
         } else if v.canStart {
-            Button(L.t("Start", "Uruchom")) { store.perform("start", v.name) }
-            // The daemon frees a forwarded port itself; only a foreign holder needs stopping.
-            if v.external?.known == true, store.forwardedFrom(v) == nil {
-                Button(L.t("Stop the Other Process and Start...", "Zatrzymaj proces zajmujący port i uruchom...")) { actions.stopAndStart(v) }
-            }
+            Button("Start") { store.perform("start", v.name) }
         } else {
-            Button(L.t("Stopping...", "Zatrzymywanie...")) {}.disabled(true)
+            Button("Stopping...") {}.disabled(true)
+        }
+        // A server that would start, or that waits to retry: the daemon frees a
+        // forwarded port itself; only a foreign holder needs stopping.
+        if v.canStop ? v.heldWhileRetrying : v.canStart, v.external?.known == true, store.forwardedFrom(v) == nil {
+            Button("Stop the Other Process and Start...") { actions.stopAndStart(v) }
         }
         Divider()
-        Button(L.t("Show Logs", "Pokaż logi")) { actions.openLogs(v.name) }
-        Button(L.t("Open Folder", "Otwórz folder")) { store.open("folder", name: v.name) }
-        Button(L.t("Open in Editor", "Otwórz w edytorze")) { store.open("editor", name: v.name) }
-        Button(L.t("Open in Terminal", "Otwórz w terminalu")) { store.open("terminal", name: v.name) }
+        Button("Show Logs") { actions.openLogs(v.name) }
+        Button("Open Folder") { store.open("folder", name: v.name) }
+        Button("Open in Editor") { store.open("editor", name: v.name) }
+        Button("Open in Terminal") { store.open("terminal", name: v.name) }
     }
 
     // MARK: footer
@@ -561,7 +432,7 @@ struct MenuPanel: View {
             Button {
                 actions.openDashboard(nil)
             } label: {
-                Label(L.t("Open Dashboard", "Otwórz panel"), systemImage: "macwindow")
+                Label("Open Dashboard", systemImage: "macwindow")
             }
             .buttonStyle(.borderless)
             .keyboardShortcut("d", modifiers: .command)

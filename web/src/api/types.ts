@@ -1,4 +1,7 @@
-export type Status = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed' | 'exited' | 'blocked'
+/** A server name as the config allows it, which also makes it a valid host label. */
+export const NAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
+
+type Status = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed' | 'exited' | 'blocked'
 
 /**
  * The status a server is displayed with: its status, or `external` for a stopped server whose port
@@ -7,7 +10,7 @@ export type Status = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed'
  */
 export type DisplayStatus = Status | 'unready' | 'done' | 'external'
 
-export type RestartPolicy = 'no' | 'on-failure' | 'always'
+type RestartPolicy = 'no' | 'on-failure' | 'always'
 
 export interface Listener {
   port: number
@@ -32,7 +35,7 @@ export interface KillRequest {
 }
 
 /** Where a listener can be reached from: this computer, Tailscale addresses only, or the network. */
-export type Exposure = 'loopback' | 'tailnet' | 'network'
+type Exposure = 'loopback' | 'tailnet' | 'network'
 
 export interface ServerView {
   name: string
@@ -129,7 +132,7 @@ export interface GroupActions {
   restart: number
 }
 
-export interface Health {
+interface Health {
   app: string
   name: string
   version: string
@@ -171,9 +174,9 @@ export interface State {
   paired?: PairedDevice[]
 }
 
-export type ContainerState = 'created' | 'running' | 'paused' | 'restarting' | 'removing' | 'exited' | 'dead'
+type ContainerState = 'created' | 'running' | 'paused' | 'restarting' | 'removing' | 'exited' | 'dead'
 
-export interface ContainerPort {
+interface ContainerPort {
   private: number
   public: number
   proto: string
@@ -185,7 +188,7 @@ export interface ContainerPort {
 }
 
 /** The last compose recreate or rebuild run for a container. */
-export interface ContainerJob {
+interface ContainerJob {
   kind: 'recreate' | 'rebuild' | 'pull' | 'start' | 'stop' | 'down'
   running: boolean
   error?: string
@@ -349,7 +352,7 @@ export interface DiscoverResponse {
 
 export type OpenTarget = 'folder' | 'editor' | 'terminal' | 'config' | 'logs'
 
-export interface AppOption {
+interface AppOption {
   value: string
   label: string
 }

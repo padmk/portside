@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2 } from 'lucide-react'
 import { api, ApiError, errorText } from '../../api/client'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { closeDialog } from '../../state/ui'
 import { toast } from '../../state/toasts'
@@ -18,7 +18,6 @@ async function revisionOf(text: string): Promise<string> {
 }
 
 export function ConfigDialog() {
-  const t = useT()
   const [saved, setSaved] = useState<string | null>(null)
   const [text, setText] = useState('')
   const [path, setPath] = useState('')
@@ -99,7 +98,7 @@ export function ConfigDialog() {
       <DialogMain className="config-main">
         <p className="config-path mono" title={path}>{path}</p>
         {conflict && (
-          <div className="form-error form-error--block config-conflict" role="alert">
+          <div className="form-error form-error--block form-conflict config-conflict" role="alert">
             <span>{t('conflict.body')}</span>
             <span className="config-conflict-actions">
               <button type="button" className="btn btn--sm" disabled={saving} onClick={() => void load()}>

@@ -2,17 +2,18 @@ import { lazy, Suspense, useEffect } from 'react'
 import { AlertTriangle, ArrowLeft } from 'lucide-react'
 import { api } from '../../api/client'
 import type { DockerState, ServerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { closeServer } from '../../state/route'
 import { pickContainer, setTab, showTerminalSearch, useUi, type DetailTab } from '../../state/ui'
 import { Lamp } from '../../ui/Lamp'
 import { useNow } from '../../ui/hooks'
-import { isModKey, onTabKey } from '../../ui/keys'
+import { isModKey } from '../../ui/keys'
+import { Tabs } from '../../ui/Tabs'
 import { restartServer, useActionBusy } from './actions'
 import { Address } from './Address'
 import { DetailsTab } from './DetailsTab'
 import { formatUptime } from './format'
-import { isDegraded, useServerNote } from './note'
+import { isDegraded, serverNote } from './note'
 import { PortBanner } from './PortBanner'
 import { ProjectTile } from './ProjectTile'
 import { ScheduleBadge } from './ScheduleBadge'
@@ -36,13 +37,12 @@ interface Props {
 }
 
 export function DetailPane({ server: v, servers, docker }: Props) {
-  const t = useT()
   const ui = useUi()
   const { busy } = useActionBusy(v.name)
   const now = useNow(1000)
   const status = v.display
   const alive = v.hasProcess
-  const note = useServerNote(v)
+  const note = serverNote(v)
   const containers = containersOf(docker, v.name)
   const issues = containerIssues(v, containers)
   const dockerDown = docker.status === 'unavailable' && usesDocker(v)
@@ -134,25 +134,14 @@ export function DetailPane({ server: v, servers, docker }: Props) {
         </div>
       )}
 
-      <div className="tabs" role="tablist" aria-label={t('detail.title', { name: v.name })}>
-        {tabs.map((id) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            id={`tab-${id}`}
-            className="tab"
-            aria-selected={tab === id}
-            aria-controls={`panel-${id}`}
-            tabIndex={tab === id ? 0 : -1}
-            onClick={() => setTab(id)}
-            onKeyDown={(e) => onTabKey(e, tabs, id, setTab, 'tab-')}
-          >
+      <Tabs tabs={tabs} current={tab} select={setTab} label={t('detail.title', { name: v.name })} prefix="">
+        {(id) => (
+          <>
             {t(`tab.${id}`)}
             {id === 'containers' && containers.length > 0 && <span className={`tab-count${issues.length ? ' tab-count--issue' : ''}`}>{containers.length}</span>}
-          </button>
-        ))}
-      </div>
+          </>
+        )}
+      </Tabs>
       {/* The terminal stays mounted behind the other tabs: no reconnect, and scroll and search are kept. */}
       <div className="tabpanel" role="tabpanel" id="panel-terminal" aria-labelledby="tab-terminal" hidden={tab !== 'terminal'}>
         <Suspense fallback={null}>

@@ -1,7 +1,7 @@
 import { ExternalLink, Play, RotateCw, Square, SquareTerminal, Unplug } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { ServerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { showTerminal } from '../../state/ui'
 import { canStopAndStart, restartServer, startServer, stopAndStart, stopServer, useActionBusy } from './actions'
@@ -11,6 +11,15 @@ interface Props {
   server: ServerView
   /** Hides "View logs" where the terminal is already on screen. */
   inDetail?: boolean
+}
+
+/** The Stop icon button; a temporary server's Stop also removes it. */
+export function StopButton({ server: v, disabled, large }: { server: ServerView; disabled: boolean; large?: boolean }) {
+  return (
+    <button type="button" className={`icon-btn icon-btn--boxed${large ? ' icon-btn--lg' : ''}`} aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={disabled} onClick={() => stopServer(v.name)}>
+      <Square size={large ? 15 : 14} fill="currentColor" />
+    </button>
+  )
 }
 
 export function viewLogs(name: string) {
@@ -24,7 +33,6 @@ export function viewLogs(name: string) {
  * A server waiting for its automatic restart can also be stopped.
  */
 export function StateActions({ server: v, inDetail }: Props) {
-  const t = useT()
   const { busy, stopping } = useActionBusy(v.name)
   // A crashed server whose port another process holds while it waits for its automatic restart offers
   // what an external holder gets (Stop it and start, and Stop for the pending restart), not Restart.
@@ -42,11 +50,7 @@ export function StateActions({ server: v, inDetail }: Props) {
       <RotateCw size={18} />
     </button>
   )
-  const stop = (
-    <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={stopping} onClick={() => stopServer(v.name)}>
-      <Square size={15} fill="currentColor" />
-    </button>
-  )
+  const stop = <StopButton server={v} disabled={stopping} large />
   const primary = (onClick: () => void, icon: ReactNode, label: string, disabled = busy) => (
     <button type="button" className="btn btn--primary btn--lg" disabled={disabled} onClick={onClick}>
       {icon}

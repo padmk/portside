@@ -1,6 +1,6 @@
 import { FileCog, FolderOpen } from 'lucide-react'
 import { brand } from '../../brand'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useLive, useRemote } from '../../state/live'
 import { openDialog } from '../../state/ui'
 import { EnvEditor } from '../../ui/EnvEditor'
@@ -15,7 +15,6 @@ type TextKey = Exclude<{ [K in keyof SettingsForm]: SettingsForm[K] extends stri
 
 /** `leave` runs a step that closes Settings, after asking about unsaved changes. */
 export function ConfigSectionPanel({ section, settings, leave }: { section: ConfigSection; settings: SettingsFormState; leave: (go: () => void) => void }) {
-  const t = useT()
   const live = useLive().state
   const local = !useRemote()
   const { form, view, set } = settings

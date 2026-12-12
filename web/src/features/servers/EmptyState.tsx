@@ -1,5 +1,5 @@
 import { FolderSearch, Plus } from 'lucide-react'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { openAddServer } from '../../state/ui'
 import { Mark } from '../../app/Mark'
@@ -26,7 +26,6 @@ function commands(root: string | undefined): string[] {
 }
 
 export function EmptyState() {
-  const t = useT()
   const { state, remote } = useLive()
   // The command line acts on this computer, not on a connected one.
   const local = !remote

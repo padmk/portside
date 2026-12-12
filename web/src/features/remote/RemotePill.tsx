@@ -1,6 +1,6 @@
 import { Loader2, MonitorSmartphone, Unplug } from 'lucide-react'
 import type { RemoteConnection } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { openDialog } from '../../state/ui'
 import { useBusy } from '../servers/actions'
 import { disconnectRemote } from './actions'
@@ -11,7 +11,6 @@ const openComputers = () => openDialog({ kind: 'computers' })
 
 /** Opens the computers dialog from this computer's top bar. */
 export function ComputersButton() {
-  const t = useT()
   return (
     <button type="button" className="icon-btn icon-btn--boxed" aria-label={t('remote.title')} title={t('remote.title')} onClick={openComputers}>
       <MonitorSmartphone size={18} />
@@ -21,7 +20,6 @@ export function ComputersButton() {
 
 /** Names the remote computer the dashboard shows, with its connection state and a way back. */
 export function RemotePill({ remote }: { remote: RemoteConnection }) {
-  const t = useT()
   const busy = useBusy('remote:disconnect')
   const name = remote.peer.name
   const pending = remote.status !== 'open'

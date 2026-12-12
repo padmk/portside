@@ -18,7 +18,7 @@ import { DetailRail } from '../features/servers/DetailRail'
 import { EmptyState } from '../features/servers/EmptyState'
 import { FreePortConfirm } from '../features/servers/FreePort'
 import { bulk } from '../features/servers/actions'
-import { useT } from '../i18n'
+import { t } from '../i18n'
 import { useLive, type Connection } from '../state/live'
 import { closeServer, takeSettingsLink, takeTerminalLink, useContainersPage, useSelectedName } from '../state/route'
 import { closeDialog, getUi, openDialog, showTerminal, useUi } from '../state/ui'
@@ -47,7 +47,6 @@ function useOffline(connection: Connection): boolean {
 }
 
 export function App() {
-  const t = useT()
   const { state, connection, remote, older } = useLive()
   const { dialog } = useUi()
   const selectedName = useSelectedName()
@@ -57,6 +56,12 @@ export function App() {
   const groups = state?.groups ?? []
   const selected = selectedName ? servers.find((s) => s.name === selectedName) : undefined
   const offline = useOffline(connection) && !!state
+  const disconnect = (
+    <button type="button" className="btn" onClick={() => void disconnectRemote()}>
+      <Unplug size={15} aria-hidden="true" />
+      {t('remote.disconnect')}
+    </button>
+  )
 
   useShortcuts(servers, groups, selected ? selected.name : null)
 
@@ -125,10 +130,7 @@ export function App() {
               <>
                 <p>{t('remote.olderHint', { name: remote.peer.name })}</p>
                 <CommandLine command={`${brand.name} daemon restart`} />
-                <button type="button" className="btn" onClick={() => void disconnectRemote()}>
-                  <Unplug size={15} aria-hidden="true" />
-                  {t('remote.disconnect')}
-                </button>
+                {disconnect}
               </>
             ) : (
               <p>{t('boot.olderHint')}</p>
@@ -139,10 +141,7 @@ export function App() {
             <Mark className="boot-mark" />
             <h1 className="boot-title">{t(remote.status === 'reconnecting' ? 'remote.unreachable' : 'remote.connecting', { name: remote.peer.name })}</h1>
             {remote.error && <p>{remote.error}</p>}
-            <button type="button" className="btn" onClick={() => void disconnectRemote()}>
-              <Unplug size={15} aria-hidden="true" />
-              {t('remote.disconnect')}
-            </button>
+            {disconnect}
           </div>
         ) : !state ? (
           <div className="boot" role="status">

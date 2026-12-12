@@ -1,10 +1,9 @@
 import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 import { dismissToast, useToasts } from '../state/toasts'
-import { useT } from '../i18n'
+import { t } from '../i18n'
 
 export function Toasts() {
-  const t = useT()
   const items = useToasts()
   const host = useRef<HTMLDivElement>(null)
 

@@ -8,9 +8,12 @@ export function formatBytes(n: number): string {
 
 export const formatCpu = (p: number) => `${p >= 10 ? Math.round(p) : p.toFixed(1)}%`
 
+/** Whole seconds from since to now, never negative. */
+const secondsSince = (since: string, now: number) => Math.max(0, Math.floor((now - Date.parse(since)) / 1000))
+
 export function formatUptime(since: string | undefined, now: number): string {
   if (!since) return ''
-  const s = Math.max(0, Math.floor((now - Date.parse(since)) / 1000))
+  const s = secondsSince(since, now)
   if (s < 60) return `${s}s`
   const m = Math.floor(s / 60)
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`
@@ -19,10 +22,10 @@ export function formatUptime(since: string | undefined, now: number): string {
   return `${Math.floor(h / 24)}d ${h % 24}h`
 }
 
-/** `45 s`, `3 min`, `2 h`, `4 d`: how long ago, for stopped servers. Units read the same in English and Polish. */
+/** `45 s`, `3 min`, `2 h`, `4 d`: how long ago, for stopped servers.. */
 export function formatAgo(since: string | undefined, now: number): string {
   if (!since) return ''
-  const s = Math.max(0, Math.floor((now - Date.parse(since)) / 1000))
+  const s = secondsSince(since, now)
   if (s < 60) return `${s} s`
   const m = Math.floor(s / 60)
   if (m < 60) return `${m} min`
@@ -74,5 +77,3 @@ export function projectColor(name: string): number {
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 6
   return h + 1
 }
-
-export const NAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/

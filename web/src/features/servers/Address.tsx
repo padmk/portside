@@ -1,6 +1,6 @@
 import { ExternalLink } from 'lucide-react'
 import type { ServerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { CopyButton } from '../../ui/CopyButton'
 import { bareUrl } from './format'
 
@@ -9,7 +9,6 @@ import { bareUrl } from './format'
  * item that copies. Links are live only while the server is reachable.
  */
 export function Address({ server: v }: { server: ServerView }) {
-  const t = useT()
   const reachable = v.isUp
   if (!v.url) {
     return (
@@ -42,7 +41,6 @@ export function Address({ server: v }: { server: ServerView }) {
 
 /** The ports the process listens on when they are not the configured one. */
 function ListenPorts({ server: v }: { server: ServerView }) {
-  const t = useT()
   if (!v.listenPorts?.length) return null
   return (
     <span className="chip chip--warn mono" title={t(v.port > 0 ? 'detail.listensOnHint' : 'detail.listensOnNoPort', { port: v.port })}>

@@ -1,5 +1,5 @@
 import { api, isCurrent, setMachine, wsUrl } from '../api/client'
-import type { RemoteConnection, ServerView, State } from '../api/types'
+import { NAME_RE, type RemoteConnection, type ServerView, type State } from '../api/types'
 import { t } from '../i18n'
 import { createStore, useStore } from './store'
 import { toast } from './toasts'
@@ -56,7 +56,7 @@ function localUrls(v: ServerView, r: RemoteConnection): ServerView {
   }
   const proxied = (raw: string) => {
     const u = webUrl(raw)
-    if (!u || !SERVER_LABEL.test(v.name)) return undefined
+    if (!u || !NAME_RE.test(v.name)) return undefined
     return `http://${v.name}.${r.peer.label}.localhost:${r.localPort}${u.pathname}${u.search}`
   }
   let url: string | undefined
@@ -91,7 +91,7 @@ function fitsState(s: Record<string, unknown>): boolean {
   const docker = s.docker
   return (
     fields(s, { warnings: strings, groups: strings }) &&
-    fields(s.daemon, { version: isString, port: (v) => typeof v === 'number' }) &&
+    fields(s.daemon, { version: isString, port: isNumber }) &&
     // Older daemons leave out some config fields; those present must fit.
     fields(s.config, {
       path: optional(isString),
@@ -109,7 +109,7 @@ function fitsState(s: Record<string, unknown>): boolean {
         url: optional(isString),
         alias: optional(isString),
         note: optional(isString),
-        port: optional((p) => typeof p === 'number'),
+        port: optional(isNumber),
         display: isString,
         hasProcess: isBoolean,
         isUp: isBoolean,
@@ -124,9 +124,6 @@ function fitsState(s: Record<string, unknown>): boolean {
     (docker == null || (isObject(docker) && listOf(docker.containers, (c) => fields(c, { name: isString }))))
   )
 }
-
-/** A server name as the config allows it, so it is a valid host label. */
-const SERVER_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
 /** The daemon encodes empty lists and maps as null. */
 function normalize(s: State, remote: RemoteConnection | null): State {

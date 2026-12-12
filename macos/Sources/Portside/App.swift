@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         notifier.onShow = { [weak self] name, terminal in self?.showLocalServer(name, terminal: terminal) }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = StatusIcon.image(for: Store.Summary(offline: true))
+        statusItem.button?.image = StatusIcon.image(for: Store.Summary(offline: true), parts: store.summaryParts)
         statusItem.button?.action = #selector(togglePopover(_:))
         statusItem.button?.target = self
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -72,9 +72,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         panel.sizingOptions = [.preferredContentSize]
         popover.contentViewController = panel
 
-        store.onSummaryChange = { [weak self] s in
-            self?.statusItem.button?.image = StatusIcon.image(for: s)
-            self?.statusItem.button?.setAccessibilityLabel(StatusIcon.accessibility(s))
+        store.onSummaryChange = { [weak self] s, parts in
+            self?.statusItem.button?.image = StatusIcon.image(for: s, parts: parts)
+            self?.statusItem.button?.setAccessibilityLabel(StatusIcon.accessibility(parts))
         }
         store.onCrash = { [weak self] v in self?.notifier.crashed(v) }
         store.onContainerIssue = { [weak self] server, containers in self?.notifier.containerIssue(server, containers) }
@@ -180,9 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// otherwise show the other computer's server of that name.
     private func showLocalServer(_ name: String, terminal: Bool) {
         openLocal(route: "/" + name + (terminal ? "/terminal" : ""),
-                  question: { L.t("Disconnect from \($0) to show \(name) on this computer?",
-                                  "Rozłączyć się z \($0), aby pokazać \(name) na tym komputerze?") },
-                  confirm: L.t("Disconnect and Show", "Rozłącz i pokaż"))
+                  question: { "Disconnect from \($0) to show \(name) on this computer?" },
+                  confirm: "Disconnect and Show")
     }
 
     /// The app menu's Settings item: the dashboard's Settings dialog.
@@ -193,9 +192,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Opens the coding-agent setup, which exists only for this computer.
     private func connectAgents() {
         openLocal(route: "settings/agents",
-                  question: { L.t("Disconnect from \($0) to connect coding agents on this computer?",
-                                  "Rozłączyć się z \($0), aby podłączyć agentów na tym komputerze?") },
-                  confirm: L.t("Disconnect and Continue", "Rozłącz i kontynuuj"))
+                  question: { "Disconnect from \($0) to connect coding agents on this computer?" },
+                  confirm: "Disconnect and Continue")
     }
 
     /// Opens a dashboard route about this computer, asking to disconnect
@@ -206,13 +204,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         popover.performClose(nil)
-        NSApp.activate()
-        let alert = NSAlert()
-        alert.messageText = L.t("The dashboard shows \(remote.peer.name)", "Panel pokazuje \(remote.peer.name)")
-        alert.informativeText = question(remote.peer.name)
-        alert.addButton(withTitle: confirm)
-        alert.addButton(withTitle: L.t("Cancel", "Anuluj"))
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard ask("The dashboard shows \(remote.peer.name)",
+                  question(remote.peer.name), confirm: confirm) else { return }
         Task { @MainActor in
             if await store.disconnectRemote() { openDashboard(route: route) }
         }
@@ -224,16 +217,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func stopAndStart(_ v: Server) {
         guard let first = v.external, first.known else { return }
         popover.performClose(nil)
-        NSApp.activate()
-        let ask = NSAlert()
         let port = first.port ?? v.port
         let cmd = first.command ?? "?"
-        ask.messageText = L.t("Stop the process on port \(port) and start \(v.name)?", "Zatrzymać proces na porcie \(port) i uruchomić \(v.name)?")
-        ask.informativeText = L.t("\(cmd) (pid \(first.pid ?? 0)) is sent SIGTERM; once the port is free, \(v.name) starts. Unsaved work in that process is lost.",
-                                  "Proces \(cmd) (pid \(first.pid ?? 0)) otrzyma sygnał SIGTERM; gdy port się zwolni, serwer \(v.name) zostanie uruchomiony. Niezapisana praca w tym procesie zostanie utracona.")
-        ask.addButton(withTitle: L.t("Stop It and Start", "Zatrzymaj go i uruchom"))
-        ask.addButton(withTitle: L.t("Cancel", "Anuluj"))
-        guard ask.runModal() == .alertFirstButtonReturn else { return }
+        guard ask("Stop the process on port \(port) and start \(v.name)?",
+                  "\(cmd) (pid \(first.pid ?? 0)) is sent SIGTERM; once the port is free, \(v.name) starts. Unsaved work in that process is lost.",
+                  confirm: "Stop It and Start") else { return }
         Task { @MainActor in
             var holder = first
             var force = false
@@ -245,24 +233,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 } catch {
                     // The panel is closed by now: the answer gets its own alert.
                     let failed = NSAlert()
-                    failed.messageText = L.t("\(v.name) did not start", "Serwer \(v.name) nie został uruchomiony")
+                    failed.messageText = "\(v.name) did not start"
                     failed.informativeText = error.localizedDescription
                     NSApp.activate()
                     failed.runModal()
                     return
                 }
-                let alert = NSAlert()
-                alert.messageText = L.t("Port \(still.port ?? port) is still busy", "Port \(still.port ?? port) jest nadal zajęty")
-                alert.informativeText = L.t("\(still.command ?? "?") (pid \(still.pid ?? 0)) did not end after SIGTERM. Force Kill sends SIGKILL; unsaved work in it is lost.",
-                                            "Proces \(still.command ?? "?") (pid \(still.pid ?? 0)) nie zakończył się po sygnale SIGTERM. „Wymuś zakończenie” wysyła SIGKILL; niezapisana praca w nim zostanie utracona.")
-                alert.addButton(withTitle: L.t("Force Kill", "Wymuś zakończenie"))
-                alert.addButton(withTitle: L.t("Cancel", "Anuluj"))
-                NSApp.activate()
-                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                guard ask("Port \(still.port ?? port) is still busy",
+                          "\(still.command ?? "?") (pid \(still.pid ?? 0)) did not end after SIGTERM. Force Kill sends SIGKILL; unsaved work in it is lost.",
+                          confirm: "Force Kill") else { return }
                 holder = still
                 force = true
             }
         }
+    }
+
+    /// Asks in an alert with a confirming button and Cancel; true when confirmed.
+    private func ask(_ title: String, _ text: String, confirm: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: confirm)
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func installCLI() {
@@ -271,12 +265,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let alert = NSAlert()
             do {
                 let link = try CommandLineTool.install()
-                alert.messageText = L.t("Command line tool installed", "Zainstalowano narzędzie wiersza poleceń")
-                var text = L.t("`portside` now points to this app: \(link.path)", "`portside` wskazuje teraz na tę aplikację: \(link.path)")
+                alert.messageText = "Command line tool installed"
+                var text = "`portside` now points to this app: \(link.path)"
                 if await !CommandLineTool.onLoginShellPath() {
                     if let cmd = CommandLineTool.pathCommand {
-                        text += "\n\n" + L.t("To use it, add ~/.local/bin to your PATH: run this in a terminal, then open a new one.",
-                                             "Aby go używać, dodaj ~/.local/bin do PATH: uruchom to w terminalu, a potem otwórz nowy.")
+                        text += "\n\nTo use it, add ~/.local/bin to your PATH: run this in a terminal, then open a new one."
                         // Selectable, so it can be copied.
                         let field = NSTextField(labelWithString: cmd)
                         field.isSelectable = true
@@ -284,13 +277,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                         field.sizeToFit()
                         alert.accessoryView = field
                     } else {
-                        text += "\n\n" + L.t("Add ~/.local/bin to your PATH to use it.", "Dodaj ~/.local/bin do PATH, aby używać polecenia portside.")
+                        text += "\n\nAdd ~/.local/bin to your PATH to use it."
                     }
                 }
                 alert.informativeText = text
             } catch {
                 alert.alertStyle = .warning
-                alert.messageText = L.t("Could not install the command line tool", "Nie udało się zainstalować narzędzia wiersza poleceń")
+                alert.messageText = "Could not install the command line tool"
                 alert.informativeText = error.localizedDescription
             }
             NSApp.activate()
@@ -320,31 +313,31 @@ enum MainMenu {
         let name = Brand.name
 
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: L.t("About \(name)", "O aplikacji \(name)"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "About \(name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         // Reaches AppDelegate through the responder chain.
-        appMenu.addItem(withTitle: L.t("Settings…", "Ustawienia…"), action: #selector(AppDelegate.showSettings(_:)), keyEquivalent: ",")
+        appMenu.addItem(withTitle: "Settings…", action: #selector(AppDelegate.showSettings(_:)), keyEquivalent: ",")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: L.t("Hide \(name)", "Ukryj \(name)"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: L.t("Quit \(name)", "Zakończ \(name)"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         add(appMenu, title: name, to: main)
 
-        let edit = NSMenu(title: L.t("Edit", "Edycja"))
-        edit.addItem(withTitle: L.t("Undo", "Cofnij"), action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = edit.addItem(withTitle: L.t("Redo", "Powtórz"), action: Selector(("redo:")), keyEquivalent: "z")
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         edit.addItem(.separator())
-        edit.addItem(withTitle: L.t("Cut", "Wytnij"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: L.t("Copy", "Kopiuj"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: L.t("Paste", "Wklej"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: L.t("Select All", "Zaznacz wszystko"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         add(edit, title: edit.title, to: main)
 
-        let window = NSMenu(title: L.t("Window", "Okno"))
-        window.addItem(withTitle: L.t("Close", "Zamknij"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        window.addItem(withTitle: L.t("Minimize", "Minimalizuj"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        window.addItem(withTitle: L.t("Zoom", "Powiększ"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         add(window, title: window.title, to: main)
         NSApp.windowsMenu = window
         return main

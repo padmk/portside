@@ -1,5 +1,4 @@
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
-import type { Translate } from '../i18n'
+import { t } from '../i18n'
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
 
@@ -7,10 +6,10 @@ export const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
 const modLabel = isMac ? '⌘' : 'Ctrl+Shift'
 
 /** How the shortcut sheet and hints write a key: 'mod' and 'Space' are translated. */
-export const keyLabel = (key: string, t: Translate) => (key === 'mod' ? modLabel : key === 'Space' ? t('keys.space') : key)
+export const keyLabel = (key: string) => (key === 'mod' ? modLabel : key === 'Space' ? t('keys.space') : key)
 
 /** The modifier with key as one label, such as ⌘K or Ctrl+Shift+Space. */
-export const modCombo = (key: string, t: Translate) => (isMac ? modLabel + keyLabel(key, t) : `${modLabel}+${keyLabel(key, t)}`)
+export const modCombo = (key: string) => (isMac ? modLabel + keyLabel(key) : `${modLabel}+${keyLabel(key)}`)
 
 /**
  * Whether e is the app's modifier with key: Cmd on macOS, Ctrl+Shift
@@ -45,20 +44,4 @@ export const settingsMod = isMac ? '⌘' : 'Ctrl'
 export function isSettingsKey(e: KeyboardEvent) {
   if (e.key !== ',' || e.altKey || e.shiftKey) return false
   return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-}
-
-/**
- * Arrow-key handling for a tab of a tablist: Left and Right select and focus
- * the neighbouring tab, wrapping around; the tab buttons have the id
- * `${idPrefix}${tab}`. The keys are handled here, so the global shortcuts do
- * not also switch servers.
- */
-export function onTabKey<T extends string>(e: ReactKeyboardEvent, tabs: readonly T[], current: T, select: (tab: T) => void, idPrefix: string) {
-  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
-  e.preventDefault()
-  e.stopPropagation()
-  const i = tabs.indexOf(current) + (e.key === 'ArrowRight' ? 1 : -1)
-  const next = tabs[(i + tabs.length) % tabs.length]!
-  select(next)
-  requestAnimationFrame(() => document.getElementById(idPrefix + next)?.focus())
 }

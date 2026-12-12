@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent } from 'react'
 import { Keyboard, Loader2, RotateCw } from 'lucide-react'
-import { useT, type Key } from '../../i18n'
+import { t, type Key } from '../../i18n'
 import { useLive, useRemote } from '../../state/live'
 import { closeDialog, getUi, openDialog } from '../../state/ui'
 import { Dialog, DialogFoot, DialogMain } from '../../ui/Dialog'
@@ -28,7 +28,6 @@ const LABELS: Record<Section, Key> = {
 const isConfig = (s: Section): s is ConfigSection => s === 'servers' || s === 'events' || s === 'environment' || s === 'advanced'
 
 export function SettingsDialog() {
-  const t = useT()
   const local = !useRemote()
   const version = useLive().state?.daemon.version
   const settings = useSettingsForm()
@@ -126,7 +125,6 @@ export function SettingsDialog() {
 
 /** What the last save left to say: its warnings, an error, or a conflict with a change made elsewhere. */
 function SaveStatus({ settings }: { settings: SettingsFormState }) {
-  const t = useT()
   return (
     <>
       {settings.warnings.length > 0 && (

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Listener } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { toastError } from '../../state/toasts'
 import { ConfirmDialog } from '../dialogs/ConfirmDialog'
 import { freePort } from './actions'
@@ -21,7 +21,6 @@ interface Props {
  * that holds it then.
  */
 export function FreePortConfirm({ holder, thenStart, onClose, onFreed }: Props) {
-  const t = useT()
   const [target, setTarget] = useState({ holder, force: false })
   const h = target.holder
   const vars = { port: h.port, process: h.command, pid: h.pid, name: thenStart ?? '' }

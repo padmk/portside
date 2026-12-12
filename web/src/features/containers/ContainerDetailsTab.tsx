@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, errorText } from '../../api/client'
 import type { ContainerDetails, ContainerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { Charts } from '../servers/Charts'
 import { CopyButton } from '../../ui/CopyButton'
@@ -9,7 +9,6 @@ import { EnvTable } from '../servers/EnvTable'
 
 /** What a container runs, how it is wired up, and its resource history. */
 export function ContainerDetailsTab({ container: c }: { container: ContainerView }) {
-  const t = useT()
   const [d, setD] = useState<ContainerDetails | null>(null)
   const [error, setError] = useState('')
   // Refetch when the container is replaced or changes state (health included).

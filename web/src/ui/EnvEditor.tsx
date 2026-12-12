@@ -1,5 +1,5 @@
 import { Plus, X } from 'lucide-react'
-import { useT } from '../i18n'
+import { t } from '../i18n'
 import './fields.css'
 
 export interface EnvRow {
@@ -18,7 +18,6 @@ export function envMap(rows: EnvRow[]): Record<string, string> | undefined {
 
 /** Rows of environment variables, each a name and a value, with add and remove buttons. */
 export function EnvEditor({ legend, rows, onChange }: { legend: string; rows: EnvRow[]; onChange: (rows: EnvRow[]) => void }) {
-  const t = useT()
   const edit = (i: number, row: Partial<EnvRow>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...row } : r)))
   return (
     <fieldset className="field env-field">

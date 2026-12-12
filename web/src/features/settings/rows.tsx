@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Loader2 } from 'lucide-react'
+import { Switch } from '../../ui/Switch'
 
 /** A titled card of setting rows; `note` explains what the whole group applies to. */
 export function SettingGroup({ id, title, note, children }: { id: string; title?: string; note?: ReactNode; children: ReactNode }) {
@@ -53,19 +54,7 @@ export function SwitchRow({ id, label, hint, checked, onChange, busy }: { id: st
   return (
     <SettingRow id={id} label={label} hint={hint}>
       {busy && <Loader2 size={14} className="spin" aria-hidden="true" />}
-      <button
-        type="button"
-        role="switch"
-        id={id}
-        className="set-switch"
-        aria-checked={checked}
-        aria-labelledby={`${id}-label`}
-        aria-describedby={hint ? `${id}-hint` : undefined}
-        disabled={busy}
-        onClick={() => onChange(!checked)}
-      >
-        <span className="track" aria-hidden="true" />
-      </button>
+      <Switch id={id} className="set-switch" checked={checked} onChange={onChange} aria-labelledby={`${id}-label`} aria-describedby={hint ? `${id}-hint` : undefined} disabled={busy} />
     </SettingRow>
   )
 }

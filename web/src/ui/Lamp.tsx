@@ -1,4 +1,4 @@
-import { useT } from '../i18n'
+import { t } from '../i18n'
 import type { DisplayStatus } from '../api/types'
 
 interface LampProps {
@@ -11,7 +11,6 @@ interface LampProps {
 }
 
 export function Lamp({ status, label, className = '', decorative, large }: LampProps) {
-  const t = useT()
   const text = label ?? t(`status.${status}`)
   return (
     <span

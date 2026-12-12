@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowLeftRight, Info, Plug } from 'lucide-react'
 import type { ServerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useLive } from '../../state/live'
 import { selectServer } from '../../state/route'
 import { Lamp } from '../../ui/Lamp'
@@ -8,7 +8,7 @@ import { Sparkline } from '../../ui/charts'
 import { Address } from '../servers/Address'
 import { Charts } from '../servers/Charts'
 import { formatAgo, formatBytes, formatCpu, formatUptime } from '../servers/format'
-import { isDegraded, useServerNote } from '../servers/note'
+import { isDegraded, serverNote } from '../servers/note'
 import { ProjectTile } from '../servers/ProjectTile'
 import { ServerBadges } from '../servers/ServerBadges'
 import { ServerMenu } from '../servers/ServerMenu'
@@ -28,20 +28,19 @@ interface Props {
 }
 
 export function ServerCard({ server: v, density, now, cursor }: Props) {
-  const t = useT()
   const status = v.display
   const alive = v.hasProcess
   const cpu = v.cpuHistory ?? []
   const mem = v.memHistory ?? []
 
-  const note = useServerNote(v)
+  const note = serverNote(v)
   const degraded = isDegraded(v, note)
   const held = v.external
     ? t('banner.portUsed', { port: v.port, process: v.external.command, pid: v.external.pid })
     : v.forwardedFrom
       ? t('banner.forwarded', { port: v.port, computer: v.forwardedFrom })
       : ''
-  const ago =!alive ? formatAgo(v.exitedAt, now) : ''
+  const ago = !alive ? formatAgo(v.exitedAt, now) : ''
   const containers = containersOf(useLive().state?.docker, v.name)
   const issue = containerIssues(v, containers)[0]
 

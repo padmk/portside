@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, RotateCw, Shuffle } from 'lucide-react'
 import { api, ApiError, errorText } from '../../api/client'
-import type { SettingsView, Spec, State } from '../../api/types'
-import { useT } from '../../i18n'
+import { NAME_RE, type SettingsView, type Spec, type State } from '../../api/types'
+import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { closeDialog } from '../../state/ui'
 import { toastError } from '../../state/toasts'
 import { DialogFoot, DialogMain } from '../../ui/Dialog'
 import { EnvEditor } from '../../ui/EnvEditor'
 import { saveConfig } from '../servers/actions'
-import { NAME_RE } from '../servers/format'
 import { AdvancedFields, type Inherited } from './AdvancedFields'
 import { blank, defaultRestart, fromSpec, hasAdvanced, toSpec, type Form } from './serverForm'
 
@@ -20,7 +19,6 @@ interface Props {
 }
 
 export function ManualForm({ state, edit, formId }: Props) {
-  const t = useT()
   const [form, setForm] = useState<Form>(blank)
   const [base, setBase] = useState<Spec | null>(null)
   const [loading, setLoading] = useState(!!edit)

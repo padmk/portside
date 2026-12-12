@@ -1,6 +1,6 @@
 import { Container } from 'lucide-react'
 import type { ContainerView, ServerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { pickContainer, setTab } from '../../state/ui'
 import { Lamp } from '../../ui/Lamp'
@@ -17,7 +17,6 @@ const MAX = 4
 
 /** A server's containers as small status items on its card. */
 export function ContainerStrip({ server: v, containers }: { server: ServerView; containers: ContainerView[] }) {
-  const t = useT()
   if (containers.length === 0) return null
   const issues = new Set(containerIssues(v, containers).map((c) => c.name))
   // Containers that need attention come first, so they survive the cut.
@@ -58,7 +57,6 @@ export function ContainerStrip({ server: v, containers }: { server: ServerView; 
 
 /** The list row's compact form: a count that turns into a warning when something needs attention. */
 export function ContainerCount({ server: v, containers }: { server: ServerView; containers: ContainerView[] }) {
-  const t = useT()
   if (containers.length === 0) return null
   const issues = containerIssues(v, containers)
   const running = containers.filter((c) => c.state === 'running').length
@@ -68,7 +66,7 @@ export function ContainerCount({ server: v, containers }: { server: ServerView; 
   return (
     <button
       type="button"
-      className={`ct-count${issues.length ? ' ct-count--issue' : ''}`}
+      className={`chip ct-count${issues.length ? ' chip--bad' : ''}`}
       title={issues.length ? issues.map((c) => c.name).join(', ') : label}
       aria-label={label}
       onClick={() => showContainer(v.name, issues[0]?.name ?? '')}

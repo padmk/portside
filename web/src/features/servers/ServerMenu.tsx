@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Code2, Eraser, FileText, FolderOpen, MoreHorizontal, Pencil, Power, SquareTerminal, Trash2 } from 'lucide-react'
 import type { ServerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useRemote } from '../../state/live'
 import { openDialog } from '../../state/ui'
 import { Menu, MenuItem, MenuSeparator } from '../../ui/Menu'
@@ -10,7 +10,6 @@ import { clearScrollback, openOnDesktop, removeServer, removeTemporary, setEnabl
 
 /** Overflow actions for one server: open it on the desktop, edit, disable, clear its output, remove. */
 export function ServerMenu({ server: v, className = 'icon-btn' }: { server: ServerView; className?: string }) {
-  const t = useT()
   const [confirm, setConfirm] = useState<'remove' | 'clear' | null>(null)
   // Desktop actions would act on the other computer's screen.
   const local = !useRemote()

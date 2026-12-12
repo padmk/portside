@@ -29,7 +29,7 @@ CI (`.github/workflows/ci.yml`) runs on Linux for pushes to main and pull reques
 ## Constraints
 
 - On a Mac where Portside is installed with Homebrew (the owner's machines), never run `make app-install` or `make install`: they overwrite the installed app and command. Use `make dev-daemon`, `scripts/onboarding-preview.sh` or an isolated instance: `PORTSIDE_CONFIG=/tmp/x/portside.toml PORTSIDE_STATE_DIR=/tmp/x/state` with `port = <free port>` in that config. The user's real daemon runs on :7878; do not stop it or its servers.
-- Never use the em dash character in code, comments, UI copy (English or Polish) or docs.
+- Never use the em dash character in code, comments, UI copy or docs.
 - Keep the product name out of identifiers; derive user-visible names and env vars from `internal/app`, the only place the name is defined.
 - macOS builds target Apple Silicon only (arm64) and macOS 26 or later; keep `macos/Package.swift`, `macos/Resources/Info.plist`, the cask template, the CI runners, `scripts/build-macos-app.sh` and `.goreleaser.yaml` in line with the README requirements.
 - Config edits must go through `internal/config` so comments survive and invalid text never reaches disk.

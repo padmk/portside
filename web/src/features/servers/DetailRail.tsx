@@ -1,5 +1,5 @@
 import type { ServerView } from '../../api/types'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { Lamp } from '../../ui/Lamp'
 import { buildSections } from '../overview/overviewState'
@@ -12,7 +12,6 @@ interface Props {
 
 /** Every server, grouped, for switching without going back to the overview. */
 export function DetailRail({ servers, groups, selected }: Props) {
-  const t = useT()
   const sections = buildSections(servers, groups, '', null)
   const titled = servers.some((s) => s.group)
   return (
@@ -25,7 +24,7 @@ export function DetailRail({ servers, groups, selected }: Props) {
               const status = v.display
               return (
                 <li key={v.name}>
-                  <button type="button" className="rail-item" aria-current={v.name === selected ? 'page' : undefined} onClick={() => selectServer(v.name)}>
+                  <button type="button" className="list-item rail-item" aria-current={v.name === selected ? 'page' : undefined} onClick={() => selectServer(v.name)}>
                     <Lamp status={status} />
                     <span className="rail-name">{v.name}</span>
                     <span className="sr-only">{t(`status.${status}`)}</span>

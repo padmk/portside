@@ -3,7 +3,7 @@ import { KeyRound, Laptop, Loader2, Monitor, RefreshCw, Server, Smartphone, Unpl
 import { api, ApiError, errorText } from '../../api/client'
 import type { Mirror, PairedDevice, PairingCode, Peer, PeersResponse, RemoteConnection, RemoteShare } from '../../api/types'
 import { brand } from '../../brand'
-import { useT } from '../../i18n'
+import { t } from '../../i18n'
 import { useRemote } from '../../state/live'
 import { closeDialog } from '../../state/ui'
 import { toast, toastError } from '../../state/toasts'
@@ -11,6 +11,7 @@ import { Dialog } from '../../ui/Dialog'
 import { useNow } from '../../ui/hooks'
 import { useBusy } from '../servers/actions'
 import { CopyButton } from '../../ui/CopyButton'
+import { Switch } from '../../ui/Switch'
 import { connectTo, disconnectRemote, pairWith } from './actions'
 import { AgentPrompt, TailscaleHelp } from './TailscaleHelp'
 import '../../ui/fields.css'
@@ -25,7 +26,6 @@ export function OsIcon({ os, size = 18 }: { os?: string; size?: number }) {
 }
 
 export function ComputersDialog() {
-  const t = useT()
   const remote = useRemote()
   const [scan, setScan] = useState<PeersResponse | null>(null)
   const [scanning, setScanning] = useState(false)
@@ -72,7 +72,6 @@ export function ComputersDialog() {
 }
 
 function Connected({ remote }: { remote: RemoteConnection }) {
-  const t = useT()
   const busy = useBusy('remote:disconnect')
   const name = remote.peer.name
   const since = new Date(remote.since)
@@ -112,7 +111,6 @@ const MIRROR_STATE = { mirrored: 'remote.mirrored', busy: 'remote.busy', off: 'r
 
 /** Forwarded ports, each with a switch; a busy one can be forwarded to another local port instead. */
 function Mirrors({ mirrors }: { mirrors: Mirror[] }) {
-  const t = useT()
   const [editing, setEditing] = useState<number | null>(null)
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
@@ -156,17 +154,13 @@ function Mirrors({ mirrors }: { mirrors: Mirror[] }) {
           const on = m.state !== 'off'
           return (
             <li key={m.port} className={`mirror mirror--${m.state}`} title={m.server ?? m.container}>
-              <button
-                type="button"
-                role="switch"
+              <Switch
                 className="mirror-switch"
-                aria-checked={on}
+                checked={on}
                 aria-label={t('remote.forwardPort', { port: m.port })}
                 disabled={switching === m.port}
-                onClick={() => void setForwarding(m.port, !on)}
-              >
-                <span className="track" aria-hidden="true" />
-              </button>
+                onChange={(next) => void setForwarding(m.port, next)}
+              />
               <span className="mono num">{m.local ? `${m.port} → ${m.local}` : m.port}</span>
               {m.state === 'limit' ? <span title={t('remote.limitHint')}>{t(MIRROR_STATE[m.state])}</span> : t(MIRROR_STATE[m.state])}
               {m.local && m.state === 'mirrored' && (
@@ -234,7 +228,6 @@ function Mirrors({ mirrors }: { mirrors: Mirror[] }) {
 type PairReason = 'new' | 'required'
 
 function Peers({ scan, remote }: { scan: PeersResponse | null; remote: RemoteConnection | null }) {
-  const t = useT()
   const [connecting, setConnecting] = useState<string | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [pairing, setPairing] = useState<Record<string, PairReason>>({})
@@ -360,7 +353,6 @@ function formatCode(input: string): string {
 
 /** Takes the pairing code another computer issued, pairs with it and switches to it. */
 function PairForm({ peer, reason }: { peer: Peer; reason: PairReason }) {
-  const t = useT()
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -435,7 +427,6 @@ const countdown = (ms: number) => {
 const SHARE_POLL_MS = 10_000
 
 function ShareSection() {
-  const t = useT()
   const [share, setShare] = useState<RemoteShare | null>(null)
   const [saving, setSaving] = useState(false)
   const [code, setCode] = useState<PairingCode | null>(null)
@@ -488,11 +479,10 @@ function ShareSection() {
   return (
     <section className="share" aria-labelledby="share-title">
       <h3 id="share-title">{t('remote.thisComputer')}</h3>
-      <button type="button" role="switch" className="switch" aria-checked={!!share?.enabled} disabled={!share || saving} onClick={() => void toggle()}>
-        <span className="track" aria-hidden="true" />
+      <Switch checked={!!share?.enabled} disabled={!share || saving} onChange={() => void toggle()}>
         {t('remote.share')}
         {saving && <Loader2 size={14} className="spin" aria-hidden="true" />}
-      </button>
+      </Switch>
       <p className="share-note">{t('remote.shareWarning')}</p>
       {share?.enabled && share.active && share.url && <p className="share-url mono">{t('remote.reachable', { url: share.url })}</p>}
       {share?.enabled && !share.active && !share.error && <p className="share-note">{t('remote.notReachable')}</p>}
@@ -536,7 +526,6 @@ interface CodeCardProps {
 }
 
 function CodeCard({ code, known, issuing, onNew, onPaired }: CodeCardProps) {
-  const t = useT()
   const now = useNow(1000)
   const left = new Date(code.expiresAt).getTime() - now
   const expired = !(left > 0)
@@ -597,7 +586,6 @@ function lastSeenText(at?: string): string {
 
 /** Devices paired with this computer, each with whether it is connected and a way to revoke it. */
 function Devices({ devices, onChange }: { devices: PairedDevice[]; onChange: (share: RemoteShare) => void }) {
-  const t = useT()
   const [confirm, setConfirm] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
 

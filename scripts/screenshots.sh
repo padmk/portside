@@ -202,17 +202,15 @@ HOME="$REAL_HOME" node "$REPO/scripts/screenshots.mjs" "$DEMO" "$OUT" "$SET" "$s
 
 if [ -d "$APP" ]; then
   # The menu bar panel, drawn offscreen by a second app instance on the demo
-  # daemon. README gets English dark/light; the portfolio both looks.
-  looks="dark light"; lang="${SHOT_LANG:-pl}"
-  [ "$SET" = readme ] && lang=en
-  for look in $looks; do
+  # daemon, in both looks.
+  for look in dark light; do
     if [ "$SET" = portfolio ]; then
       suffix=""; [ "$look" = light ] && suffix="-light"
       panel="$OUT/portside-menubar$suffix.png"
     else
       panel="$OUT/menubar-$look.png"
     fi
-    "$APP/Contents/MacOS/Portside" -AppleLanguages "($lang)" --appearance="$look" --render-panel="$panel" >/dev/null 2>&1 || true
+    "$APP/Contents/MacOS/Portside" --appearance="$look" --render-panel="$panel" >/dev/null 2>&1 || true
   done
 fi
 echo "Screenshots written to $OUT (demo in $DEMO)"

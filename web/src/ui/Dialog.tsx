@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
-import { useT } from '../i18n'
+import { t } from '../i18n'
 import './dialog.css'
 
 interface DialogProps {
@@ -20,7 +20,6 @@ let openDialogs = 0
 
 /** Modal built on <dialog>: the browser traps focus, inerts the page and handles Esc. */
 export function Dialog({ title, onClose, children, footer, size = 'md', bare, plain, className = '' }: DialogProps) {
-  const t = useT()
   const ref = useRef<HTMLDialogElement>(null)
   const previous = useRef<Element | null>(null)
 
