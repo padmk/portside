@@ -174,6 +174,8 @@ struct DashboardModel {
     /// The navigation whose callbacks count: the latest the window started
     /// or the page began; nil once the window closed without keeping one.
     private(set) var activeNavigation: NavigationID?
+    /// A response without a navigation belongs to the last start we accepted.
+    private(set) var lastStarted: NavigationID?
     /// The navigation whose document the web view shows, where `app-action:`
     /// links come from.
     private(set) var shownNavigation: NavigationID?
@@ -302,7 +304,6 @@ struct DashboardModel {
             // The one check every WebKit callback passes.
             if case .page = id, case .started = event {
                 activeNavigation = id
-                return []
             }
             guard id == activeNavigation else { return [] }
             return reduce(event, of: id, now: now)
@@ -325,6 +326,7 @@ struct DashboardModel {
     private mutating func reduce(_ event: WebEvent, of id: NavigationID, now: Date) -> [Effect] {
         switch event {
         case .started:
+            lastStarted = id
             return []
 
         case .committed:

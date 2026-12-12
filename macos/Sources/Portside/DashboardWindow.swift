@@ -1,6 +1,15 @@
 import AppKit
 import WebKit
 
+extension WKNavigationResponse {
+    /// WebKit exposes this getter on macOS 27 even in apps built with the 26 SDK.
+    @objc var dashboardNavigation: WKNavigation? {
+        let key = "mainFrameNavigation"
+        guard responds(to: NSSelectorFromString(key)) else { return nil }
+        return value(forKey: key) as? WKNavigation
+    }
+}
+
 /// The dashboard in a native window. Links that leave the dashboard open in
 /// the default browser. What the window shows is `DashboardModel`'s; this
 /// class runs its effects and turns WebKit's callbacks into its events, all
@@ -18,9 +27,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
     /// reports their start.
     private let navigations = NSMapTable<WKNavigation, NavigationTag>.weakToStrongObjects()
     private var pageNavigations = 0
-    /// The navigation WebKit last reported started, which a response belongs
-    /// to where WebKit does not name its navigation (before macOS 27).
-    private var lastStarted: DashboardModel.NavigationID?
     /// Events that arrive while effects run (a `refresh` answered at once)
     /// wait their turn.
     private var queued: [DashboardModel.Event] = []
@@ -262,16 +268,15 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
         case .navigation(nil):
             id = nil
         case .response(let response):
-            if #available(macOS 27, *), let navigation = response.mainFrameNavigation {
+            if let navigation = response.dashboardNavigation {
                 id = navigations.object(forKey: navigation)?.id
             } else {
-                id = lastStarted
+                id = model.lastStarted
             }
         case .shownDocument:
             id = model.shownNavigation
         }
         guard let id else { return }
-        if case .started = event { lastStarted = id }
         send(.web(id, event))
     }
 

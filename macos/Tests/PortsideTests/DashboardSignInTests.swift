@@ -73,8 +73,7 @@ struct DashboardSignInTests {
 
         override var isForMainFrame: Bool { true }
         override var response: URLResponse { http }
-        @available(macOS 27, *)
-        override var mainFrameNavigation: WKNavigation? { navigation }
+        override var dashboardNavigation: WKNavigation? { navigation }
     }
 
     /// A click on a link of the page shown.
@@ -207,14 +206,15 @@ struct DashboardSignInTests {
 
     /// WebKit reports the start of a load the window has since replaced
     /// after the newer one began: the newer one still opens the dashboard.
-    @Test func lateStartOfAReplacedLoadStaysReplaced() async {
+    @Test(arguments: [false, true]) func lateStartOfAReplacedLoadStaysReplaced(named: Bool) async {
         let pending = PendingSignIns()
         let loads = Loads()
         let wc = controller(pending, loads)
         guard let first = await signIn(wc, pending, loads, route: "/a"),
               let second = await signIn(wc, pending, loads, route: "/b") else { Issue.record("no navigation"); return }
+        wc.webView(loads.webView, didStartProvisionalNavigation: second)
         wc.webView(loads.webView, didStartProvisionalNavigation: first)
-        wc.webView(loads.webView, decidePolicyFor: dashboardAnswer(second), decisionHandler: { _ in })
+        wc.webView(loads.webView, decidePolicyFor: dashboardAnswer(named ? second : nil), decisionHandler: { _ in })
         guard case .shown? = page(wc) else { Issue.record("\(wc.model.phase)"); return }
     }
 

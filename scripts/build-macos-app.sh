@@ -32,7 +32,7 @@ mkdir -p "$OUT/tmp"
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o "$OUT/tmp/portside-arm64" ./cmd/portside
 
 echo "==> app (arm64)"
-swift build --package-path macos -c release --arch arm64 >/dev/null
+swift build --package-path macos -c release --arch arm64
 BIN="$(swift build --package-path macos -c release --arch arm64 --show-bin-path)/Portside"
 
 echo "==> bundle"
