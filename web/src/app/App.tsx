@@ -17,11 +17,11 @@ import { DetailPane } from '../features/servers/DetailPane'
 import { DetailRail } from '../features/servers/DetailRail'
 import { EmptyState } from '../features/servers/EmptyState'
 import { bulk } from '../features/servers/actions'
-import { canStop } from '../features/servers/format'
 import { useT } from '../i18n'
 import { useLive, type Connection } from '../state/live'
 import { closeServer, takeSettingsLink, takeTerminalLink, useContainersPage, useSelectedName } from '../state/route'
 import { closeDialog, getUi, openDialog, showTerminal, useUi } from '../state/ui'
+import { CommandLine } from '../ui/CommandLine'
 import { Toasts } from '../ui/Toasts'
 import { brand } from '../brand'
 import { Mark } from './Mark'
@@ -47,7 +47,7 @@ function useOffline(connection: Connection): boolean {
 
 export function App() {
   const t = useT()
-  const { state, connection, remote } = useLive()
+  const { state, connection, remote, older } = useLive()
   const { dialog } = useUi()
   const selectedName = useSelectedName()
   const containersPage = useContainersPage()
@@ -116,6 +116,23 @@ export function App() {
             <p>{t('auth.body')}</p>
             <code className="mono">portside open</code>
           </div>
+        ) : older !== null ? (
+          <div className={remote ? 'boot boot--remote' : 'boot'} role="status">
+            <Mark className="boot-mark" />
+            <h1 className="boot-title">{remote ? t('remote.older', { name: remote.peer.name, version: older }) : t('boot.older', { version: older })}</h1>
+            {remote ? (
+              <>
+                <p>{t('remote.olderHint', { name: remote.peer.name })}</p>
+                <CommandLine command={`${brand.name} daemon restart`} />
+                <button type="button" className="btn" onClick={() => void disconnectRemote()}>
+                  <Unplug size={15} aria-hidden="true" />
+                  {t('remote.disconnect')}
+                </button>
+              </>
+            ) : (
+              <p>{t('boot.olderHint')}</p>
+            )}
+          </div>
         ) : !state && remote ? (
           <div className="boot boot--remote" role="status">
             <Mark className="boot-mark" />
@@ -141,7 +158,7 @@ export function App() {
             <DetailPane key={selected.name} server={selected} servers={servers} docker={state.docker} />
           </div>
         ) : (
-          <Overview servers={servers} groups={groups} />
+          <Overview servers={servers} groups={groups} groupActions={state.groupActions} />
         )}
       </main>
       {state && <Footer state={state} connection={connection} remote={remote} />}
@@ -156,7 +173,7 @@ export function App() {
       {dialog?.kind === 'stopAll' && (
         <ConfirmDialog
           title={t('confirm.stopAllTitle')}
-          message={t('confirm.stopAllBody', { n: servers.filter(canStop).length })}
+          message={t('confirm.stopAllBody', { n: servers.filter((v) => v.canStop).length })}
           confirmLabel={t('menu.stopAll')}
           onConfirm={() => bulk('all', 'stop', { all: true })}
           onClose={closeDialog}

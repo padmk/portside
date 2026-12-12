@@ -2,7 +2,7 @@ import { ExternalLink } from 'lucide-react'
 import type { ServerView } from '../../api/types'
 import { useT } from '../../i18n'
 import { CopyButton } from '../../ui/CopyButton'
-import { bareUrl, isUp } from './format'
+import { bareUrl } from './format'
 
 /**
  * The direct address is the large link; the `name.localhost` alias is a quieter
@@ -10,7 +10,7 @@ import { bareUrl, isUp } from './format'
  */
 export function Address({ server: v }: { server: ServerView }) {
   const t = useT()
-  const reachable = isUp(v)
+  const reachable = v.isUp
   if (!v.url) {
     return (
       <div className="addr">

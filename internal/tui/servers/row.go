@@ -419,7 +419,7 @@ func lastExit(env *ui.Env, s theme.Styles, v supervisor.View) (long, short strin
 		code := fmt.Sprintf("exit %d", *v.ExitCode)
 		return code + env.Glyphs.Separator + ago(*v.ExitedAt, now), code, style
 	}
-	word := viewfmt.StatusWord(v)
+	word := string(d)
 	return word, word, style
 }
 

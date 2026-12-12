@@ -4,9 +4,7 @@ import type { ServerView } from '../../api/types'
 import { useT } from '../../i18n'
 import { selectServer } from '../../state/route'
 import { showTerminal } from '../../state/ui'
-import { displayStatus } from '../../ui/Lamp'
-import { restartServer, startServer, stopServer, useBusy } from './actions'
-import { heldWhileRetrying, restartPending } from './format'
+import { restartServer, startServer, stopServer, useActionBusy } from './actions'
 import { useProtectedReason } from './holder'
 
 interface Props {
@@ -27,10 +25,10 @@ export function viewLogs(name: string) {
  */
 export function StateActions({ server: v, inDetail }: Props) {
   const t = useT()
-  const busy = useBusy(v.name)
+  const { busy, stopping } = useActionBusy(v.name)
   // A server whose port another process holds while it waits for a retry offers what an external
   // holder gets (Take over, and Stop for the retry), whatever status the retry follows.
-  const status = heldWhileRetrying(v) ? 'external' : displayStatus(v)
+  const status = v.heldWhileRetrying ? 'external' : v.display
   const reason = useProtectedReason(v.external?.pid, v.port)
 
   const logs = !inDetail && (
@@ -45,7 +43,7 @@ export function StateActions({ server: v, inDetail }: Props) {
     </button>
   )
   const stop = (
-    <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={busy} onClick={() => stopServer(v.name)}>
+    <button type="button" className="icon-btn icon-btn--boxed icon-btn--lg" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={stopping} onClick={() => stopServer(v.name)}>
       <Square size={15} fill="currentColor" />
     </button>
   )
@@ -62,7 +60,7 @@ export function StateActions({ server: v, inDetail }: Props) {
     </div>
   )
 
-  if (restartPending(v) && status !== 'external') {
+  if (v.restartPending && status !== 'external') {
     return (
       <div className="actions">
         {primary(() => void startServer(v.name), <RotateCw size={17} aria-hidden="true" />, t('action.restart'))}
@@ -99,7 +97,13 @@ export function StateActions({ server: v, inDetail }: Props) {
         </div>
       )
     case 'stopping':
-      return <div className="actions">{progress(t('card.stopping'))}</div>
+      // A Stop cancels the start that follows a restart's stop.
+      return (
+        <div className="actions">
+          {progress(t('card.stopping'))}
+          {v.canStop && stop}
+        </div>
+      )
     case 'crashed':
       return (
         <div className="actions">
@@ -118,7 +122,7 @@ export function StateActions({ server: v, inDetail }: Props) {
         <div className="actions">
           {main}
           {logs}
-          {restartPending(v) && (
+          {v.restartPending && (
             <>
               <span className="actions-spacer" />
               {stop}

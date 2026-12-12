@@ -1,10 +1,9 @@
 import { useEffect } from 'react'
 import { ChevronDown, ChevronRight, Play, RotateCw, Square, X } from 'lucide-react'
-import type { BulkAction, ServerView } from '../../api/types'
+import type { BulkAction, GroupActions, ServerView, State } from '../../api/types'
 import { useT } from '../../i18n'
 import { useNow } from '../../ui/hooks'
-import { displayStatus } from '../../ui/Lamp'
-import { bulk, groupKey, groupTargets, useBusy } from '../servers/actions'
+import { groupAction, groupActionsOf, groupBusyKey, useActionBusy } from '../servers/actions'
 import { ServerCard } from './ServerCard'
 import { ServerRow } from './ServerRow'
 import {
@@ -23,9 +22,10 @@ import './overview.css'
 interface Props {
   servers: ServerView[]
   groups: string[]
+  groupActions: State['groupActions']
 }
 
-export function Overview({ servers, groups }: Props) {
+export function Overview({ servers, groups, groupActions }: Props) {
   const t = useT()
   const { filter, status, collapsed, layoutChoice, cursor } = useOverviewState()
   const now = useNow(1000)
@@ -57,6 +57,7 @@ export function Overview({ servers, groups }: Props) {
           <GroupSection
             key={s.group ?? '\0'}
             section={s}
+            actions={groupActionsOf(groupActions, s.group)}
             titled={titled}
             collapsed={!filtering && collapsed.has(s.group ?? '')}
             layout={layout}
@@ -72,6 +73,7 @@ export function Overview({ servers, groups }: Props) {
 
 interface SectionProps {
   section: Section
+  actions: GroupActions
   titled: boolean
   collapsed: boolean
   layout: Layout
@@ -80,16 +82,15 @@ interface SectionProps {
   cursor: string | null
 }
 
-function GroupSection({ section, titled, collapsed, layout, density, now, cursor }: SectionProps) {
+function GroupSection({ section, actions, titled, collapsed, layout, density, now, cursor }: SectionProps) {
   const t = useT()
   const key = section.group ?? ''
   const title = section.group ?? t('list.ungrouped')
   // Tasks (oneshot) run to completion, so the count is of servers only.
   const servers = section.all.filter((s) => !s.oneshot)
-  const running = servers.filter((s) => displayStatus(s) === 'running').length
-  const busy = useBusy(`bulk:${groupKey(key)}`)
-  const targets = groupTargets(section.all)
-  const act = (action: BulkAction) => bulk(groupKey(key), action, { names: targets[action] })
+  const running = servers.filter((s) => s.display === 'running').length
+  const { busy, stopping } = useActionBusy(groupBusyKey(section.group))
+  const act = (action: BulkAction) => groupAction(section.group, action)
   const bodyId = `group-${key || 'other'}`
 
   return (
@@ -102,15 +103,15 @@ function GroupSection({ section, titled, collapsed, layout, density, now, cursor
             <span className="group-count">{t('list.groupCount', { n: servers.length, r: running })}</span>
           </button>
           <div className="group-actions">
-            <button type="button" className="btn btn--sm" aria-label={t('list.startGroup', { name: title })} disabled={busy || targets.start.length === 0} onClick={() => act('start')}>
+            <button type="button" className="btn btn--sm" aria-label={t('list.startGroup', { name: title })} disabled={busy || actions.start === 0} onClick={() => act('start')}>
               <Play size={13} fill="currentColor" aria-hidden="true" />
               {t('menu.startAll')}
             </button>
-            <button type="button" className="btn btn--sm" aria-label={t('list.restartGroup', { name: title })} disabled={busy || targets.restart.length === 0} onClick={() => act('restart')}>
+            <button type="button" className="btn btn--sm" aria-label={t('list.restartGroup', { name: title })} disabled={busy || actions.restart === 0} onClick={() => act('restart')}>
               <RotateCw size={13} aria-hidden="true" />
               {t('menu.restartAll')}
             </button>
-            <button type="button" className="btn btn--sm" aria-label={t('list.stopGroup', { name: title })} disabled={busy || targets.stop.length === 0} onClick={() => act('stop')}>
+            <button type="button" className="btn btn--sm" aria-label={t('list.stopGroup', { name: title })} disabled={stopping || actions.stop === 0} onClick={() => act('stop')}>
               <Square size={12} fill="currentColor" aria-hidden="true" />
               {t('menu.stopAll')}
             </button>

@@ -2,6 +2,12 @@ import AppKit
 import ServiceManagement
 import UserNotifications
 
+extension Notification.Name {
+    /// Posted on the main thread when launch at login or the app icon style
+    /// changes, from the panel or the dashboard.
+    static let appSettingsChanged = Notification.Name("appSettingsChanged")
+}
+
 /// Launch at login through the system's login items.
 /// The setting is mirrored to the `launchAtLogin` preference, which
 /// `portside service install` and `portside doctor` read.
@@ -27,6 +33,7 @@ enum LoginItem {
             SMAppService.openSystemSettingsLoginItems()
         }
         _ = isEnabled
+        NotificationCenter.default.post(name: .appSettingsChanged, object: nil)
     }
 }
 
@@ -216,6 +223,7 @@ enum AppIconStyle: String, CaseIterable {
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: key)
             apply()
+            NotificationCenter.default.post(name: .appSettingsChanged, object: nil)
         }
     }
 

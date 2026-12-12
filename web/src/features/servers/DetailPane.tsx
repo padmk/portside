@@ -5,13 +5,13 @@ import type { DockerState, ServerView } from '../../api/types'
 import { useT } from '../../i18n'
 import { closeServer } from '../../state/route'
 import { pickContainer, setTab, showTerminalSearch, useUi, type DetailTab } from '../../state/ui'
-import { displayStatus, Lamp } from '../../ui/Lamp'
+import { Lamp } from '../../ui/Lamp'
 import { useNow } from '../../ui/hooks'
 import { isModKey, onTabKey } from '../../ui/keys'
-import { restartServer, useBusy } from './actions'
+import { restartServer, useActionBusy } from './actions'
 import { Address } from './Address'
 import { DetailsTab } from './DetailsTab'
-import { formatUptime, hasProcess, isUp } from './format'
+import { formatUptime } from './format'
 import { isDegraded, useServerNote } from './note'
 import { PortBanner } from './PortBanner'
 import { ProjectTile } from './ProjectTile'
@@ -38,10 +38,10 @@ interface Props {
 export function DetailPane({ server: v, servers, docker }: Props) {
   const t = useT()
   const ui = useUi()
-  const busy = useBusy(v.name)
+  const { busy } = useActionBusy(v.name)
   const now = useNow(1000)
-  const status = displayStatus(v)
-  const alive = hasProcess(v)
+  const status = v.display
+  const alive = v.hasProcess
   const note = useServerNote(v)
   const containers = containersOf(docker, v.name)
   const issues = containerIssues(v, containers)
@@ -159,7 +159,7 @@ export function DetailPane({ server: v, servers, docker }: Props) {
           <TerminalPane
             key={`${v.name}:${ui.terminalEpoch}`}
             source={api.terminalPath(v.name)}
-            interactive={isUp(v)}
+            interactive={v.isUp}
             filterLines={(pattern) => api.logMatches(v.name, pattern, 2)}
             searchSignal={ui.focusSearch}
             // A start under way (waiting for its dependencies) needs no hint to start it.

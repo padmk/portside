@@ -2,27 +2,35 @@ import AppKit
 import WebKit
 
 /// The dashboard in a native window. Links that leave the dashboard open in
-/// the default browser.
+/// the default browser. What the window shows is `DashboardModel`'s; this
+/// class runs its effects and turns WebKit's callbacks into its events, all
+/// through `webKit(_:_:)`, which tags each with its navigation.
 @MainActor
 final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     private let webView: WKWebView
-    private var base: URL?
-    /// The dashboard's own host (<label>.localhost), named with its sign-in
-    /// link; its session cookie is valid there only.
-    private var dashboardHost: String?
-    /// The sign-in link being opened, on 127.0.0.1; the daemon forwards it
-    /// to the dashboard host.
-    private var signInLink: URL?
-    /// The daemon whose dashboard is loaded; nil while the waiting page shows.
-    private var loadedBase: URL?
-    /// The client of that daemon, for signing in again.
-    private var api: APIClient?
-    private var lastSignIn = Date.distantPast
-    /// Sign-ins in a row that ended on the daemon's sign-in page again.
-    private var signInFailures = 0
-    private var signInRetry: DispatchWorkItem?
+    private(set) var model = DashboardModel()
+    /// The one sign-in request and the one timer under way, each with its
+    /// id; cancelled once the model no longer waits for that id.
+    private var signIn: (id: Int, task: Task<Void, Never>)?
+    private var timer: (id: Int, task: Task<Void, Never>)?
+    /// WebKit's navigations with the model's ids: the window's own, named
+    /// when it starts them, and those the page began, numbered when WebKit
+    /// reports their start.
+    private let navigations = NSMapTable<WKNavigation, NavigationTag>.weakToStrongObjects()
+    private var pageNavigations = 0
+    /// The navigation WebKit last reported started, which a response belongs
+    /// to where WebKit does not name its navigation (before macOS 27).
+    private var lastStarted: DashboardModel.NavigationID?
+    /// Events that arrive while effects run (a `refresh` answered at once)
+    /// wait their turn.
+    private var queued: [DashboardModel.Event] = []
+    private var reducing = false
+    /// Gets a sign-in link from the daemon; replaced in tests.
+    var requestSignIn: (APIClient, String) async throws -> APIClient.SignInLink = { try await $0.signInLink(next: $1) }
+    /// Starts a navigation of the window's own in the web view; replaced in tests.
+    lazy var startNavigation: (DashboardModel.Content) -> WKNavigation? = { [unowned self] in self.load($0) }
     var onClose: (() -> Void)?
-    /// Asked to load the dashboard again after a failed load.
+    /// Asked to follow the daemon again after a failed load (`daemonChanged`).
     var onRetry: (() -> Void)?
     /// A button on the status page: "start" or "edit-config".
     var onAction: ((String) -> Void)?
@@ -55,6 +63,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
             config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: name)
         }
         updateBridge()
+        // A change from the panel reaches the next page the dashboard loads.
+        NotificationCenter.default.addObserver(forName: .appSettingsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateBridge() }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -66,95 +78,95 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
         NSApp.activate()
     }
 
-    /// Whether the window shows the status page rather than the dashboard.
-    var showsStatus: Bool { loadedBase == nil }
-
-    /// Loads the dashboard, optionally at a route (the URL hash without its
-    /// `#`: `/<server>`, `/<server>/terminal` or `settings/agents`). The first
-    /// load goes through a one-time sign-in link so the page gets its session.
-    func load(api: APIClient, route: String?) {
-        if loadedBase == api.base, webView.url.map(isDashboard) == true {
-            if let route {
-                webView.evaluateJavaScript("location.hash = " + jsString("#" + route))
-            }
-            return
-        }
-        Task { @MainActor in
-            do {
-                self.open(try await api.signInLink(next: route.map { "/#" + $0 } ?? "/"), api: api)
-            } catch {
-                self.retryLater()
-            }
-        }
+    /// Shows the dashboard, optionally at a route (see `DashboardModel.Route`),
+    /// once the daemon answers, else the daemon's status. The first load
+    /// goes through a one-time sign-in link so the page gets its session.
+    func show(route: String?, status: Store.DaemonStatus, api: APIClient?) {
+        send(.opened(route: route, shownRoute: shownRoute(), status: status, api: api))
     }
 
-    private func open(_ link: APIClient.SignInLink, api: APIClient) {
-        cancelSignInRetry()
-        self.api = api
-        base = api.base
-        dashboardHost = link.dashboardHost
-        signInLink = link.url
-        loadedBase = api.base
-        updateBridge()
-        webView.load(URLRequest(url: link.url))
+    /// Follows the daemon's status while the window is visible.
+    func daemonChanged(_ status: Store.DaemonStatus, api: APIClient?) {
+        send(.daemonChanged(status, api: api, shownRoute: shownRoute()))
     }
 
     /// After the daemon restarted: a cold start gives the dashboard a new
     /// host, so the window signs in there again, on the route it shows. A
-    /// hidden window signs in when it opens next.
+    /// hidden window signs in when it shows next.
     func daemonRestarted(api: APIClient) {
-        guard loadedBase == api.base, let dashboardHost else { return }
-        guard window?.isVisible == true else {
-            loadedBase = nil
-            return
-        }
-        Task { @MainActor in
-            guard let link = try? await api.signInLink(next: self.shownRoute()) else { return }
-            if link.dashboardHost != dashboardHost { self.open(link, api: api) }
-        }
+        send(.daemonRestarted(api: api, shownRoute: shownRoute(), visible: window?.isVisible == true))
     }
 
-    /// The route the dashboard shows, as a sign-in link's `next`.
-    private func shownRoute() -> String {
-        guard let f = webView.url?.fragment, f.hasPrefix("/") else { return "/" }
-        return "/#" + f
+    /// The route the dashboard shows.
+    private func shownRoute() -> String? {
+        guard let f = webView.url?.fragment, f.hasPrefix("/") else { return nil }
+        return f
     }
 
-    /// The daemon answered with its page on how to open the dashboard, as
-    /// for a dashboard host from before a cold start: get a new link. When
-    /// sign-ins keep ending there, the window says so and tries again after
-    /// a wait that doubles from 20 seconds up to 5 minutes.
-    private func signInAgain() {
-        guard api != nil, signInRetry == nil else { return }
-        let wait = signInFailures == 0 ? 0 : min(20 * pow(2, Double(signInFailures - 1)), 300)
-        let left = wait - Date().timeIntervalSince(lastSignIn)
-        guard left > 0 else { return signInNow() }
-        webView.loadHTMLString(page(signInFailedBody(retryIn: left)), baseURL: nil)
-        let retry = DispatchWorkItem { [weak self] in
-            self?.signInRetry = nil
-            self?.signInNow()
-        }
-        signInRetry = retry
-        DispatchQueue.main.asyncAfter(deadline: .now() + left, execute: retry)
-    }
-
-    private func signInNow() {
-        cancelSignInRetry()
-        guard let api, loadedBase == api.base else { return }
-        lastSignIn = Date()
-        signInFailures += 1
-        Task { @MainActor in
-            guard let link = try? await api.signInLink(next: "/") else {
-                self.signInAgain()
-                return
+    private func send(_ event: DashboardModel.Event) {
+        queued.append(event)
+        guard !reducing else { return }
+        reducing = true
+        defer { reducing = false }
+        while !queued.isEmpty {
+            let effects = model.reduce(queued.removeFirst(), now: Date())
+            effects.forEach(run)
+            if let signIn, signIn.id != model.pendingRequest {
+                signIn.task.cancel()
+                self.signIn = nil
             }
-            self.open(link, api: api)
+            if let timer, timer.id != model.pendingTimer {
+                timer.task.cancel()
+                self.timer = nil
+            }
         }
     }
 
-    private func cancelSignInRetry() {
-        signInRetry?.cancel()
-        signInRetry = nil
+    private func run(_ effect: DashboardModel.Effect) {
+        switch effect {
+        case let .requestSignIn(id, api, next):
+            // The request this one replaces is cancelled here; one the model
+            // stops waiting for otherwise, after the event (see `send`).
+            signIn?.task.cancel()
+            let request = requestSignIn
+            signIn = (id, Task { @MainActor [weak self] in
+                // Replaced before it began: the daemon is not asked.
+                guard !Task.isCancelled else { return }
+                let link = try? await request(api, next)
+                // A cancelled request's answer names an id the model no longer waits for.
+                self?.send(.signInAnswered(request: id, link: link))
+            })
+        case let .navigate(id, content):
+            if let navigation = startNavigation(content) {
+                navigations.setObject(NavigationTag(.window(id)), forKey: navigation)
+            }
+        case .setHash(let route):
+            webView.evaluateJavaScript("location.hash = " + jsString("#" + route))
+        case let .startTimer(id, delay):
+            timer?.task.cancel()
+            timer = (id, Task { @MainActor [weak self] in
+                // A cancelled timer fires at once, with an id the model no longer waits for.
+                try? await Task.sleep(for: .seconds(delay))
+                self?.send(.timerFired(id))
+            })
+        case .refresh:
+            onRetry?()
+        case .perform(let action):
+            onAction?(action)
+        }
+    }
+
+    /// Loads what a navigation of the window's own shows.
+    private func load(_ content: DashboardModel.Content) -> WKNavigation? {
+        switch content {
+        case .dashboard(let url):
+            updateBridge()
+            return webView.load(URLRequest(url: url))
+        case .status(let status):
+            return webView.loadHTMLString(statusPage(status), baseURL: nil)
+        case .signInFailed(let seconds):
+            return webView.loadHTMLString(page(signInFailedBody(retryIn: seconds)), baseURL: nil)
+        }
     }
 
     private func signInFailedBody(retryIn seconds: TimeInterval) -> String {
@@ -162,14 +174,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
         let when = s >= 60 ? L.t("\((s + 59) / 60) min", "\((s + 59) / 60) min") : L.t("\(s) s", "\(s) s")
         return "<p>\(L.t("The dashboard could not sign in.", "Nie udało się zalogować do panelu."))</p>"
             + "<p class=note>\(L.t("Trying again in \(when).", "Ponowna próba za \(when)."))</p>"
-            + "<a class=button href=\"\(Self.actionScheme):\(Self.signInAction)\">\(L.t("Try Again", "Spróbuj ponownie"))</a>"
-    }
-
-    /// Shows what keeps the dashboard from loading, with the action that helps.
-    func showStatus(_ status: Store.DaemonStatus) {
-        cancelSignInRetry()
-        loadedBase = nil
-        webView.loadHTMLString(statusPage(status), baseURL: nil)
+            + "<a class=button href=\"\(Self.actionScheme):\(DashboardModel.signInAction)\">\(L.t("Try Again", "Spróbuj ponownie"))</a>"
     }
 
     private func jsString(_ s: String) -> String {
@@ -214,21 +219,68 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
     }
 
     static let actionScheme = "app-action"
-    /// The window's own action: sign in again now.
-    private static let signInAction = "sign-in"
 
-    func windowWillClose(_ notification: Notification) { onClose?() }
+    func windowWillClose(_ notification: Notification) {
+        send(.closed)
+        // A load the closed window does not keep is not finished.
+        if model.activeNavigation == nil, webView.isLoading { webView.stopLoading() }
+        onClose?()
+    }
+
+    // MARK: WebKit's callbacks
+
+    /// Where a WebKit callback says which navigation it is about.
+    private enum Source {
+        /// The callback names its navigation.
+        case navigation(WKNavigation?)
+        /// A response, which names its navigation from macOS 27 on.
+        case response(WKNavigationResponse)
+        /// A link in the document the web view shows.
+        case shownDocument
+    }
+
+    /// The only way a WebKit callback reaches the model: tagged with the
+    /// navigation it belongs to, which the model checks against the active
+    /// one. A callback about no navigation the window knows is dropped here.
+    private func webKit(_ source: Source, _ event: DashboardModel.WebEvent) {
+        let id: DashboardModel.NavigationID?
+        switch source {
+        case .navigation(let navigation?):
+            if let tag = navigations.object(forKey: navigation) {
+                id = tag.id
+            } else if case .started = event {
+                // One the page began (a link or a reload).
+                pageNavigations += 1
+                id = .page(pageNavigations)
+                navigations.setObject(NavigationTag(.page(pageNavigations)), forKey: navigation)
+            } else {
+                id = nil
+            }
+        case .navigation(nil):
+            id = nil
+        case .response(let response):
+            if #available(macOS 27, *), let navigation = response.mainFrameNavigation {
+                id = navigations.object(forKey: navigation)?.id
+            } else {
+                id = lastStarted
+            }
+        case .shownDocument:
+            id = model.shownNavigation
+        }
+        guard let id else { return }
+        if case .started = event { lastStarted = id }
+        send(.web(id, event))
+    }
 
     // Keep navigation inside the dashboard; everything else goes to the browser.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.allow) }
         if url.scheme == Self.actionScheme {
-            let name = url.absoluteString.dropFirst(Self.actionScheme.count + 1).description
-            if name == Self.signInAction { signInNow() } else { onAction?(name) }
+            webKit(.shownDocument, .action(url.absoluteString.dropFirst(Self.actionScheme.count + 1).description))
             return decisionHandler(.cancel)
         }
         // The sign-in link itself is on 127.0.0.1; the daemon forwards it.
-        if url.scheme == "about" || isDashboard(url) || (signInLink != nil && url == signInLink) {
+        if url.scheme == "about" || isDashboard(url) || url == model.session?.link {
             return decisionHandler(.allow)
         }
         openExternally(url)
@@ -244,11 +296,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
-        if response.isForMainFrame, loadedBase != nil, let http = response.response as? HTTPURLResponse {
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse {
             if http.value(forHTTPHeaderField: RequestSigner.header("Sign-In")) != nil {
-                signInAgain()
+                webKit(.response(response), .signInPageReceived(shownRoute: shownRoute()))
             } else if let url = http.url, isDashboard(url), http.statusCode < 400 {
-                signInFailures = 0
+                webKit(.response(response), .dashboardAnswered)
             }
         }
         decisionHandler(.allow)
@@ -259,21 +311,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
         return nil
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loadFailed(error) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { loadFailed(error) }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        webKit(.navigation(navigation), .started)
+    }
 
-    private func loadFailed(_ error: Error) {
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        webKit(.navigation(navigation), .committed)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loadFailed(navigation, error) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { loadFailed(navigation, error) }
+
+    private func loadFailed(_ failed: WKNavigation?, _ error: Error) {
         // A navigation the policy cancelled (a link opened elsewhere, an app action) is no failure.
         let e = error as NSError
         if e.code == NSURLErrorCancelled || (e.domain == "WebKitErrorDomain" && e.code == 102) { return }
-        retryLater()
-    }
-
-    private func retryLater() {
-        showStatus(.connecting)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.onRetry?()
-        }
+        webKit(.navigation(failed), .failed(shownRoute: shownRoute()))
     }
 
     /// The app's state the dashboard reads at document start: whether the app
@@ -289,15 +342,21 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, WKN
 
     /// Whether a bridge message comes from the dashboard's own page.
     fileprivate func fromDashboard(_ message: WKScriptMessage) -> Bool {
-        guard message.frameInfo.isMainFrame, let dashboardHost, let base else { return false }
+        guard message.frameInfo.isMainFrame, let session = model.session else { return false }
         let origin = message.frameInfo.securityOrigin
-        return origin.protocol == "http" && origin.host == dashboardHost && origin.port == base.port
+        return origin.protocol == "http" && origin.host == session.dashboardHost && origin.port == session.api.base.port
     }
 
     private func isDashboard(_ url: URL) -> Bool {
-        guard let base, let dashboardHost, url.port == base.port else { return false }
-        return url.host == dashboardHost
+        guard let session = model.session, url.port == session.api.base.port else { return false }
+        return url.host == session.dashboardHost
     }
+}
+
+/// A navigation's id, as the value of a map keyed by WebKit's navigations.
+private final class NavigationTag {
+    let id: DashboardModel.NavigationID
+    init(_ id: DashboardModel.NavigationID) { self.id = id }
 }
 
 /// What the app lets the dashboard change: launch at login and the Dock icon.
@@ -330,7 +389,6 @@ private final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
                 return replyHandler(nil, "expected an icon style")
             }
             AppIconStyle.current = style
-            owner.updateBridge()
             return replyHandler(AppIconStyle.current.rawValue, nil)
         }
         // Only a JavaScript boolean: numbers arrive as NSNumber too.
@@ -346,7 +404,6 @@ private final class AppBridge: NSObject, WKScriptMessageHandlerWithReply {
         }
         var failure: String?
         LoginItem.set(body.boolValue) { failure = $0 }
-        owner.updateBridge()
         if let failure { return replyHandler(nil, failure) }
         replyHandler(LoginItem.isEnabled, nil)
     }

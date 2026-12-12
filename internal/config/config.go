@@ -267,19 +267,35 @@ func (c *Config) Groups() []string {
 	return out
 }
 
-// Resolve expands names and group names into server names, keeping config order.
-func (c *Config) Resolve(targets []string) ([]string, error) {
+// Targets names configured servers for a bulk action: Names each a server
+// or a group (both, when a server and a group share the name, every member
+// of the group), Servers exact server names.
+type Targets struct {
+	Names, Servers []string
+}
+
+// Resolve expands t into server names, keeping config order; a name that
+// matches nothing is an error.
+func (c *Config) Resolve(t Targets) ([]string, error) {
 	want := map[string]bool{}
-	for _, t := range targets {
+	mark := func(match func(Server) bool) bool {
 		found := false
 		for _, s := range c.Servers {
-			if s.Name == t || s.Group == t {
+			if match(s) {
 				want[s.Name] = true
 				found = true
 			}
 		}
-		if !found {
-			return nil, fmt.Errorf("unknown server or group %q", t)
+		return found
+	}
+	for _, n := range t.Names {
+		if !mark(func(s Server) bool { return s.Name == n || s.Group == n }) {
+			return nil, fmt.Errorf("unknown server or group %q", n)
+		}
+	}
+	for _, n := range t.Servers {
+		if !mark(func(s Server) bool { return s.Name == n }) {
+			return nil, fmt.Errorf("unknown server %q", n)
 		}
 	}
 	var out []string

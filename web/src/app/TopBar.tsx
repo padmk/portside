@@ -12,7 +12,6 @@ import { countsOf } from '../features/overview/status'
 import { STATUS_GROUPS, type StatusGroupId } from '../features/overview/status'
 import { layoutFor, setFilter, setLayout, toggleStatusFilter, useOverviewState } from '../features/overview/overviewState'
 import { bulk, stopAll, stopDaemon } from '../features/servers/actions'
-import { hasProcess } from '../features/servers/format'
 import { containerIssues, containersOf, usesDocker } from '../features/containers/status'
 import type { Connection } from '../state/live'
 import { ComputersButton, RemotePill } from '../features/remote/RemotePill'
@@ -42,7 +41,7 @@ export function TopBar({ servers, docker, connection, remote, inDetail }: Props)
   // An engine that is off matters only to a server that needs it and is meant to run.
   const containerTrouble =
     docker?.status === 'unavailable'
-      ? servers.some((v) => usesDocker(v) && (v.wanted || hasProcess(v)))
+      ? servers.some((v) => usesDocker(v) && (v.wanted || v.hasProcess))
       : servers.some((v) => containerIssues(v, containersOf(docker, v.name)).length > 0)
 
   const pickStatus = (id: StatusGroupId) => {

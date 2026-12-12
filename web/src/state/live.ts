@@ -12,7 +12,22 @@ interface Live {
   connection: Connection
   /** The daemon-wide connection to another computer; every tab follows it. */
   remote: RemoteConnection | null
+  /**
+   * The version of the computer's daemon when its API is older than MIN_API: the dashboard shows
+   * that it needs updating instead of its state (null otherwise).
+   */
+  older: string | null
 }
+
+/**
+ * The oldest daemon API (`api` in its health and state) the dashboard reads and drives. An older
+ * daemon's state is never shown: its servers lack what the dashboard reads.
+ */
+const MIN_API = 1
+
+/** The version of a daemon too old for the dashboard, or null when it is not. */
+const olderThanNeeded = (s: Partial<State>): string | null =>
+  (s.daemon?.api ?? 0) >= MIN_API ? null : typeof s.daemon?.version === 'string' ? s.daemon.version : '?'
 
 /** The remote's port is forwarded to the same port here, so localhost:<port> opens it. */
 export const isMirrored = (r: RemoteConnection, port: number) => r.mirrors.some((m) => m.port === port && !m.local && m.state === 'mirrored')
@@ -59,6 +74,8 @@ function localUrls(v: ServerView, r: RemoteConnection): ServerView {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const listOf = (v: unknown, item: (x: unknown) => boolean) => v == null || (Array.isArray(v) && v.every(item))
 const isString = (v: unknown) => typeof v === 'string'
+const isBoolean = (v: unknown) => typeof v === 'boolean'
+const isNumber = (v: unknown) => typeof v === 'number'
 const optional = (test: (v: unknown) => boolean) => (v: unknown) => v == null || test(v)
 const strings = (v: unknown) => listOf(v, isString)
 
@@ -93,8 +110,17 @@ function fitsState(s: Record<string, unknown>): boolean {
         alias: optional(isString),
         note: optional(isString),
         port: optional((p) => typeof p === 'number'),
+        display: isString,
+        hasProcess: isBoolean,
+        isUp: isBoolean,
+        canStart: isBoolean,
+        canStop: isBoolean,
+        canRestart: isBoolean,
+        heldWhileRetrying: isBoolean,
       }),
     ) &&
+    (s.groupActions == null ||
+      (isObject(s.groupActions) && Object.values(s.groupActions).every((a) => fields(a, { start: isNumber, stop: isNumber, restart: isNumber })))) &&
     (docker == null || (isObject(docker) && listOf(docker.containers, (c) => fields(c, { name: isString }))))
   )
 }
@@ -102,20 +128,15 @@ function fitsState(s: Record<string, unknown>): boolean {
 /** A server name as the config allows it, so it is a valid host label. */
 const SERVER_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
-/**
- * A port forwarded from another computer is not held by a local process: the
- * server shows where the port comes from and starts plainly, which ends the forward.
- */
-const ownPort = (v: ServerView): ServerView => (v.forwardedFrom && v.external ? { ...v, external: undefined } : v)
-
-/** The daemon encodes empty lists as null. */
+/** The daemon encodes empty lists and maps as null. */
 function normalize(s: State, remote: RemoteConnection | null): State {
   const docker = s.docker ?? { status: 'connecting', engine: 'Docker', containers: [] }
-  const servers = (s.servers ?? []).map(ownPort)
+  const servers = s.servers ?? []
   return {
     ...s,
     servers: remote ? servers.map((v) => localUrls(v, remote)) : servers,
     groups: s.groups ?? [],
+    groupActions: s.groupActions ?? {},
     docker: { ...docker, containers: docker.containers ?? [] },
     remote,
   }
@@ -123,7 +144,7 @@ function normalize(s: State, remote: RemoteConnection | null): State {
 
 const normalizeRemote = (r: RemoteConnection): RemoteConnection => ({ ...r, mirrors: r.mirrors ?? [] })
 
-const store = createStore<Live>({ state: null, connection: 'connecting', remote: null })
+const store = createStore<Live>({ state: null, connection: 'connecting', remote: null, older: null })
 
 function publish(next: Partial<Live>) {
   store.set({ ...store.get(), ...next })
@@ -131,6 +152,8 @@ function publish(next: Partial<Live>) {
 
 /** The last state as the daemon sent it, before URLs are rewritten for the remote. */
 let raw: State | null = null
+/** The version of the shown computer's daemon while it is too old (Live.older). */
+let older: string | null = null
 
 let socket: WebSocket | null = null
 let retry = 0
@@ -153,9 +176,12 @@ const backoff = () => Math.min(10_000, 500 * 2 ** retry++)
 function enterRemote(next: RemoteConnection) {
   const remote = normalizeRemote(next)
   // Another computer's state never stands in for this one's, or for a different remote's.
-  if (store.get().remote?.peer.dnsName !== remote.peer.dnsName) raw = null
+  if (store.get().remote?.peer.dnsName !== remote.peer.dnsName) {
+    raw = null
+    older = null
+  }
   setMachine(remote.peer.dnsName)
-  publish({ remote, state: raw ? normalize(raw, remote) : null })
+  publish({ remote, state: raw ? normalize(raw, remote) : null, older })
 }
 
 function leaveRemote() {
@@ -163,7 +189,8 @@ function leaveRemote() {
   if (!was) return
   setMachine(null)
   raw = null
-  publish({ remote: null, state: null })
+  older = null
+  publish({ remote: null, state: null, older })
   toast(t('remote.disconnected', { name: was.peer.name }))
 }
 
@@ -217,8 +244,9 @@ async function openLocal() {
       usageSent = true
       if (document.hidden) sendUsage()
     }
-    raw = msg
-    publish({ state: normalize(msg, null), connection: 'open' })
+    older = olderThanNeeded(msg)
+    raw = older === null ? msg : null
+    publish({ state: raw ? normalize(raw, null) : null, older, connection: 'open' })
   }
   ws.onclose = () => {
     if (socket !== ws) return
@@ -251,9 +279,18 @@ function openPeer() {
     const remote = normalizeRemote(msg.remote)
     // Until the remote answers, a frame carries only the connection. The
     // other computer's daemon supplies the state, so one of another shape is
-    // dropped and the last one that fit stays.
-    if (msg.daemon && msg.servers !== undefined && fitsState(msg)) raw = msg as State
-    publish({ remote, state: raw ? normalize(raw, remote) : null, connection: 'open' })
+    // dropped and the last one that fit stays; one too old is not shown.
+    if (msg.daemon && msg.servers !== undefined) {
+      const tooOld = olderThanNeeded(msg)
+      if (tooOld !== null) {
+        raw = null
+        older = tooOld
+      } else if (fitsState(msg)) {
+        raw = msg as State
+        older = null
+      }
+    }
+    publish({ remote, state: raw ? normalize(raw, remote) : null, older, connection: 'open' })
   }
   ws.onclose = () => {
     if (socket !== ws) return
@@ -300,7 +337,7 @@ export function followLocal() {
  * unless the dashboard has switched computers since the request was made.
  */
 export function applyState(state: State) {
-  if (!isCurrent(state)) return
+  if (!isCurrent(state) || olderThanNeeded(state) !== null) return
   raw = state
   publish({ state: normalize(state, store.get().remote) })
 }

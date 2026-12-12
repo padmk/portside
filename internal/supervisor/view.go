@@ -1,9 +1,13 @@
 package supervisor
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -51,23 +55,27 @@ type View struct {
 	RestartPending bool       `json:"restartPending"`
 	// Retrying marks a pending restart that retry_after scheduled after the
 	// automatic restarts gave up, so the crash is still reported.
-	Retrying    bool            `json:"retrying,omitempty"`
-	ListenPorts []int           `json:"listenPorts,omitempty"`
-	Listening   bool            `json:"listening"`
-	External    *ports.Listener `json:"external,omitempty"`
-	Stale       bool            `json:"stale,omitempty"`
-	Removed     bool            `json:"removed,omitempty"`
-	Enabled     bool            `json:"enabled"`
-	DependsOn   []string        `json:"dependsOn,omitempty"`
-	Restart     string          `json:"restart"`
-	Restarts    int             `json:"restarts,omitempty"`
-	CPU         float64         `json:"cpu"`
-	Mem         int64           `json:"mem"`
-	CPUHistory  []float64       `json:"cpuHistory,omitempty"`
-	MemHistory  []int64         `json:"memHistory,omitempty"`
-	HasIcon     bool            `json:"hasIcon"`
-	Tail        []string        `json:"tail"` // last few plain output lines
-	Wanted      bool            `json:"wanted"`
+	Retrying bool `json:"retrying,omitempty"`
+	// StartFollows marks a stopping server that starts again once its
+	// process exits: the stop is a Restart's, or a start was asked for
+	// meanwhile. A Stop cancels that start.
+	StartFollows bool            `json:"startFollows,omitempty"`
+	ListenPorts  []int           `json:"listenPorts,omitempty"`
+	Listening    bool            `json:"listening"`
+	External     *ports.Listener `json:"external,omitempty"`
+	Stale        bool            `json:"stale,omitempty"`
+	Removed      bool            `json:"removed,omitempty"`
+	Enabled      bool            `json:"enabled"`
+	DependsOn    []string        `json:"dependsOn,omitempty"`
+	Restart      string          `json:"restart"`
+	Restarts     int             `json:"restarts,omitempty"`
+	CPU          float64         `json:"cpu"`
+	Mem          int64           `json:"mem"`
+	CPUHistory   []float64       `json:"cpuHistory,omitempty"`
+	MemHistory   []int64         `json:"memHistory,omitempty"`
+	HasIcon      bool            `json:"hasIcon"`
+	Tail         []string        `json:"tail"` // last few plain output lines
+	Wanted       bool            `json:"wanted"`
 	// Tool is the environment tool the live process runs under, such as
 	// direnv or mise ("custom" for a configured wrap).
 	Tool string `json:"tool,omitempty"`
@@ -92,6 +100,10 @@ type View struct {
 	NetworkWarning bool           `json:"networkWarning,omitempty"`
 	LAN            bool           `json:"lan,omitempty"`
 	Kind           string         `json:"kind,omitempty"`
+
+	// sent are the rules the daemon sent with a decoded view, which its
+	// methods answer with; nil for a view of this daemon's own.
+	sent *viewRules
 }
 
 // Health is whether a server should run and whether it is ready (running
@@ -143,56 +155,11 @@ const (
 	DisplayDone     Display = "done"     // a task that exited with code 0
 )
 
-// CanStop reports whether a stop has something to do: a process runs, or an
-// automatic restart is due (the dashboard's canStop in
-// web/src/features/servers/format.ts).
-func (v View) CanStop() bool {
-	switch v.Status {
-	case Running, Starting:
-		return true
-	case Crashed, Exited, Blocked:
-		return v.RestartPending
-	case Stopped, Stopping:
-	}
-	return false
-}
-
-// HasProcess reports whether the server has a process: it runs, starts or
-// stops (the dashboard's hasProcess in web/src/features/servers/format.ts).
-func (v View) HasProcess() bool {
-	switch v.Status {
-	case Running, Starting, Stopping:
-		return true
-	default:
-	}
-	return false
-}
-
-// GroupTargets returns the members of a group that a group action applies
-// to, in their order: "start" takes the enabled members without a process,
-// "stop" and "restart" the members CanStop reports for (the dashboard's
-// groupTargets in web/src/features/servers/actions.ts). Other verbs take
-// none.
-func GroupTargets(members []View, verb string) []View {
-	var out []View
-	for _, v := range members {
-		var ok bool
-		switch verb {
-		case "start":
-			ok = v.Enabled && !v.HasProcess()
-		case "stop", "restart":
-			ok = v.CanStop()
-		}
-		if ok {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-// Display is the state to show for the server, the rule the dashboard's
-// displayStatus and the menu bar app's Server.displayStatus mirror.
+// Display is the state to show for the server.
 func (v View) Display() Display {
+	if v.sent != nil {
+		return v.sent.Display
+	}
 	switch {
 	case v.Status == Stopped && v.External != nil:
 		return DisplayExternal
@@ -202,6 +169,233 @@ func (v View) Display() Display {
 		return DisplayDone
 	}
 	return Display(v.Status)
+}
+
+// HasProcess reports whether the server has a process: it runs, stops, or
+// starts with its process launched. A start waiting for its dependencies,
+// for the previous process group to end or in its preflight has none yet
+// (the starting phase), and neither has a task waiting for its run.
+func (v View) HasProcess() bool {
+	if v.sent != nil {
+		return v.sent.HasProcess
+	}
+	switch v.Status {
+	case Running, Stopping:
+		return true
+	case Starting:
+		return v.PID != 0
+	case Stopped, Crashed, Exited, Blocked:
+	}
+	return false
+}
+
+// IsUp reports whether the server's process runs and is not shutting down:
+// its address opens and its terminal takes input.
+func (v View) IsUp() bool {
+	if v.sent != nil {
+		return v.sent.IsUp
+	}
+	return v.HasProcess() && v.Status != Stopping
+}
+
+// CanStart reports whether a start has something to do: no process runs
+// and no start is under way. A start of a starting server, with or without
+// its process, joins the start under way; a stopping server is not offered
+// a start while it stops.
+func (v View) CanStart() bool {
+	if v.sent != nil {
+		return v.sent.CanStart
+	}
+	switch v.Status {
+	case Running, Starting, Stopping:
+		return false
+	case Stopped, Crashed, Exited, Blocked:
+	}
+	return true
+}
+
+// CanStop reports whether a stop has something to do: a process runs that
+// is not already stopping, a start is under way, or a start is to follow,
+// which the stop cancels: an automatic restart is due, or a stopping
+// server starts again once it exits (StartFollows).
+func (v View) CanStop() bool {
+	if v.sent != nil {
+		return v.sent.CanStop
+	}
+	switch v.Status {
+	case Running, Starting:
+		return true
+	case Stopping:
+		return v.StartFollows
+	case Stopped, Crashed, Exited, Blocked:
+	}
+	return v.RestartPending
+}
+
+// CanRestart reports whether a restart has something to do: as CanStop,
+// except for a stopping server, which a restart under way already starts
+// again or a Stop has ended.
+func (v View) CanRestart() bool {
+	if v.sent != nil {
+		return v.sent.CanRestart
+	}
+	return v.CanStop() && v.Status != Stopping
+}
+
+// HeldWhileRetrying reports whether another process holds the port of a
+// server waiting for its automatic restart or retry: taking the port over
+// is what starts it, since a plain start fails while the port is in use.
+func (v View) HeldWhileRetrying() bool {
+	if v.sent != nil {
+		return v.sent.HeldWhileRetrying
+	}
+	return v.RestartPending && v.External != nil && !v.HasProcess()
+}
+
+// GroupTargets returns the members of a group that a group action applies
+// to, in their order: "start" takes the enabled members CanStart reports
+// for, "stop" the members CanStop and "restart" those CanRestart reports
+// for. Other verbs take none. The daemon picks a bulk request's group
+// targets with it (Supervisor.GroupTargets) and sends how many each action
+// takes (GroupActions), so clients never pick them.
+func GroupTargets(members []View, verb string) []View {
+	var out []View
+	for _, v := range members {
+		var ok bool
+		switch verb {
+		case "start":
+			ok = v.Enabled && v.CanStart()
+		case "stop":
+			ok = v.CanStop()
+		case "restart":
+			ok = v.CanRestart()
+		}
+		if ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// GroupActions is how many members of a group each group action applies to
+// (GroupTargets); a client offers an action while its count is above 0.
+type GroupActions struct {
+	Start   int `json:"start"`
+	Stop    int `json:"stop"`
+	Restart int `json:"restart"`
+}
+
+// GroupActionsOf returns the GroupActions of every group the views hold,
+// by name; "" is the servers without a group.
+func GroupActionsOf(views []View) map[string]GroupActions {
+	out := map[string]GroupActions{}
+	for _, g := range groupsOf(views) {
+		members := membersOf(views, g)
+		out[g] = GroupActions{
+			Start:   len(GroupTargets(members, "start")),
+			Stop:    len(GroupTargets(members, "stop")),
+			Restart: len(GroupTargets(members, "restart")),
+		}
+	}
+	return out
+}
+
+// GroupTargets returns the names of the servers a group action with verb
+// applies to in each of groups ("" is the servers without a group), as
+// GroupTargets picks them from the current state, in that state's order.
+// A group no server is in is an error.
+func (s *Supervisor) GroupTargets(groups []string, verb string) ([]string, error) {
+	views := s.Snapshot(0)
+	known := groupsOf(views)
+	picked := map[string]bool{}
+	for _, g := range groups {
+		if !slices.Contains(known, g) {
+			if g == "" {
+				return nil, errors.New("no server is outside a group")
+			}
+			return nil, fmt.Errorf("unknown group %q", g)
+		}
+		for _, v := range GroupTargets(membersOf(views, g), verb) {
+			picked[v.Name] = true
+		}
+	}
+	var out []string
+	for _, v := range views {
+		if picked[v.Name] {
+			out = append(out, v.Name)
+		}
+	}
+	return out, nil
+}
+
+// groupsOf returns the groups the views are in, in order of appearance.
+func groupsOf(views []View) []string {
+	var out []string
+	for _, v := range views {
+		if !slices.Contains(out, v.Group) {
+			out = append(out, v.Group)
+		}
+	}
+	return out
+}
+
+// membersOf returns the views in group.
+func membersOf(views []View, group string) []View {
+	var out []View
+	for _, v := range views {
+		if v.Group == group {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// viewRules are the answers of View's rules, sent with each view so that
+// clients read them instead of deriving them again.
+type viewRules struct {
+	Display           Display `json:"display"`
+	HasProcess        bool    `json:"hasProcess"`
+	IsUp              bool    `json:"isUp"`
+	CanStart          bool    `json:"canStart"`
+	CanStop           bool    `json:"canStop"`
+	CanRestart        bool    `json:"canRestart"`
+	HeldWhileRetrying bool    `json:"heldWhileRetrying"`
+}
+
+// MarshalJSON encodes v with the answers of its rules (viewRules), so they
+// always agree with the fields they follow from; a decoded view keeps the
+// ones the daemon sent.
+func (v View) MarshalJSON() ([]byte, error) {
+	type fields View // without MarshalJSON, so encoding it does not recurse
+	return json.Marshal(struct {
+		fields
+		viewRules
+	}{fields(v), viewRules{
+		Display:           v.Display(),
+		HasProcess:        v.HasProcess(),
+		IsUp:              v.IsUp(),
+		CanStart:          v.CanStart(),
+		CanStop:           v.CanStop(),
+		CanRestart:        v.CanRestart(),
+		HeldWhileRetrying: v.HeldWhileRetrying(),
+	}})
+}
+
+// UnmarshalJSON decodes a view with the rules the daemon sent, which its
+// methods then answer with, so a client of another version than the daemon
+// shows what the daemon decides. Every daemon a client reads sends them
+// (server.MinAPI); one that does not is refused before its views are used.
+func (v *View) UnmarshalJSON(data []byte) error {
+	type fields View // without UnmarshalJSON, so decoding it does not recurse
+	if err := json.Unmarshal(data, (*fields)(v)); err != nil {
+		return err
+	}
+	var sent viewRules
+	if err := json.Unmarshal(data, &sent); err != nil {
+		return err
+	}
+	v.sent = &sent
+	return nil
 }
 
 // Snapshot returns all servers in configuration order. daemonPort is used to
@@ -238,6 +432,7 @@ func (s *Supervisor) Snapshot(daemonPort int) []View {
 			Listening:      p.listening,
 			RestartPending: p.pending() != nil,
 			Retrying:       p.pending() != nil && p.pending().kind == pendingRetry,
+			StartFollows:   p.startFollows(),
 			ListenPorts:    append([]int(nil), p.listenPorts...),
 			External:       p.external,
 			Stale:          p.stale(s.cfg, base, volatile),
@@ -256,7 +451,12 @@ func (s *Supervisor) Snapshot(daemonPort int) []View {
 			Oneshot:        c.Oneshot,
 			Done:           p.succeeded(),
 		}
-		v.ForwardedFrom = s.forwardedFromLocked(p)
+		// A forwarded port answers from the other computer, not from a
+		// local process the last sample may still name, and the rules
+		// follow.
+		if v.ForwardedFrom = s.forwardedFromLocked(p); v.ForwardedFrom != "" {
+			v.External = nil
+		}
 		v.Watch = c.Watch.Patterns()
 		if p.watch != nil && p.watch.over {
 			v.Note = joinNote(v.Note, watchNote(s.watchLimit))

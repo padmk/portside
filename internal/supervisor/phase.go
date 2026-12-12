@@ -16,8 +16,10 @@ type idle struct {
 }
 
 // starting: a start is under way and no process runs yet. It waits for
-// its dependencies, for the previous process group to end, or in its
-// preflight (the port, a takeover, the shell environment).
+// its dependencies, for the previous process group to end, in its
+// preflight (the port, a takeover, the shell environment), or, for a
+// restart whose stop has ended, for startRestart to launch it once the
+// servers restarted with it have stopped too.
 type starting struct {
 	req startRequest
 	// token is the request's startSeq: a newer request or a Stop changes
@@ -116,6 +118,13 @@ func (p *proc) next() *startRequest {
 		return ph.next
 	}
 	return nil
+}
+
+// startFollows reports whether p starts again once its stop under way
+// ends: the stop is a Restart's, or a start was asked for meanwhile.
+func (p *proc) startFollows() bool {
+	ph, ok := p.ph.(running)
+	return ok && ph.stop != nil && (ph.stop.restart || ph.next != nil)
 }
 
 // stopping returns the end of the live run under way, nil for none.

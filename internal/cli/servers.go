@@ -56,6 +56,14 @@ func cmdStatus(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The list shows what the daemon decides for each server, which a
+	// daemon too old for this build does not send.
+	if err := server.CheckAPI(st.Daemon); err != nil {
+		if e.conn != nil {
+			return fmt.Errorf("%s: %w", e.conn.Peer.Name, err)
+		}
+		return err
+	}
 	if *asJSON {
 		return printJSON(e, st.Servers)
 	}
@@ -121,7 +129,7 @@ func cmdStatus(e *env, args []string) error {
 			note = strings.TrimSpace(e.paint(yellow, "may be reachable from the network") + " " + note)
 		}
 		fmt.Fprintf(e.out, "  %s %-*s  %-9s %s  %-16s %s\n",
-			e.statusDot(s), nameW, plain(s.Name), viewfmt.StatusWord(s), port, usage, note)
+			e.statusDot(s), nameW, plain(s.Name), s.Display(), port, usage, note)
 	}
 	if exposed > 0 {
 		fmt.Fprintf(e.out, "\n%s\n", e.paint(dim, "May be reachable from the network: unless a firewall blocks it, other devices on the network\ncan connect. Bind the server to 127.0.0.1, or set lan = true in its config if that is intended."))
@@ -133,19 +141,18 @@ func cmdStatus(e *env, args []string) error {
 }
 
 func (e *env) statusDot(s supervisor.View) string {
-	switch {
-	case s.Status == supervisor.Running && s.Unready:
+	switch s.Display() {
+	case supervisor.DisplayUnready:
 		return e.paint(yellow, "●")
-	case s.Status == supervisor.Running:
+	case supervisor.Display(supervisor.Running):
 		return e.paint(green, "●")
-	case s.Done:
+	case supervisor.DisplayDone:
 		return e.paint(green, "○")
-	case s.Status == supervisor.Starting || s.Status == supervisor.Stopping:
+	case supervisor.Display(supervisor.Starting), supervisor.Display(supervisor.Stopping):
 		return e.paint(yellow, "◐")
-	case s.Status == supervisor.Crashed || s.Status == supervisor.Blocked:
+	case supervisor.Display(supervisor.Crashed), supervisor.Display(supervisor.Blocked):
 		return e.paint(red, "●")
-	}
-	if s.External != nil {
+	case supervisor.DisplayExternal:
 		return e.paint(blue, "○")
 	}
 	return e.paint(dim, "○")
@@ -197,7 +204,15 @@ func bulk(e *env, action string, args []string, allowWait bool) error {
 	if allowWait && *wait {
 		return waitAndReport(e, c, names, *all)
 	}
-	return cmdStatus(e, nil)
+	// The action ran: a daemon too old to list the servers for gets a note
+	// instead of the list, not a failure.
+	var older *server.OlderAPIError
+	if err := cmdStatus(e, nil); errors.As(err, &older) {
+		fmt.Fprintf(e.errOut, "note: %v\n", err)
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 func waitAndReport(e *env, c *client.Client, names []string, all bool) error {

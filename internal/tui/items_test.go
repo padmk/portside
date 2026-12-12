@@ -177,7 +177,7 @@ func TestKillOnAManagedPortAsksToStopTheServer(t *testing.T) {
 	l := ports.Listener{Server: "api", Managed: true}
 	l.Port, l.PID, l.Command = 3102, 42, "python3"
 	cmd := m.listenerAct("kill", ports.Item(l), l, false)
-	if len(m.ops) != 0 {
+	if len(m.ops)+len(m.stops) != 0 {
 		t.Fatalf("kill on a managed port stopped at once: %v", m.ops)
 	}
 	c, ok := cmd().(ui.ConfirmMsg)
@@ -189,8 +189,8 @@ func TestKillOnAManagedPortAsksToStopTheServer(t *testing.T) {
 		t.Fatalf("the confirmation runs %+v", again)
 	}
 	m.listenerAct(again.ID, again.Item, l, true)
-	if _, ok := m.ops[ui.ServerItem("api")]; !ok {
-		t.Errorf("the confirmed kill does not stop api: %v", m.ops)
+	if _, ok := m.stops[ui.ServerItem("api")]; !ok {
+		t.Errorf("the confirmed kill does not stop api: %v", m.stops)
 	}
 }
 

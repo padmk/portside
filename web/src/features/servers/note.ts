@@ -2,8 +2,6 @@ import type { ServerView } from '../../api/types'
 import { useT } from '../../i18n'
 import { translateNote } from '../../i18n/notes'
 import { usePrefs } from '../../state/prefs'
-import { displayStatus } from '../../ui/Lamp'
-import { hasProcess } from './format'
 
 /**
  * The line that explains a server's state beyond its status name: the
@@ -13,10 +11,10 @@ import { hasProcess } from './format'
 export function useServerNote(v: ServerView): string {
   const t = useT()
   const { locale } = usePrefs()
-  const status = displayStatus(v)
+  const status = v.display
   if (v.note && v.note.toLowerCase() !== status) return translateNote(locale, v.note)
   if (status === 'crashed' && v.exitCode !== undefined) return translateNote(locale, `exited with code ${v.exitCode}`)
-  if (v.forwardedFrom && !hasProcess(v)) return t('banner.forwardedFrom', { port: v.port, computer: v.forwardedFrom })
+  if (v.forwardedFrom && !v.hasProcess) return t('banner.forwardedFrom', { port: v.port, computer: v.forwardedFrom })
   return ''
 }
 

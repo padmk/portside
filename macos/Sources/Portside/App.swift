@@ -88,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--render-panel=") }) {
             let path = String(arg.dropFirst("--render-panel=".count))
             Task { @MainActor in
-                for _ in 0..<60 where self.store.connection != .connected || self.store.servers.isEmpty {
+                for _ in 0..<60 where !self.store.connected || self.store.servers.isEmpty {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
                 // Project icons load after the servers; give them a moment.
@@ -140,17 +140,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    /// The dashboard route to open once the daemon answers.
-    private var pendingTarget: String?
-
-    /// Opens the dashboard at a route (see DashboardWindowController.load).
+    /// Opens the dashboard at a route (see `DashboardModel.Route`).
     private func openDashboard(route: String?) {
         popover.performClose(nil)
         if dashboard == nil {
             let wc = DashboardWindowController()
-            wc.onClose = { [weak self] in
+            wc.onClose = {
                 // No window left: back to a menu bar app without a Dock icon.
-                self?.pendingTarget = nil
                 NSApp.setActivationPolicy(.accessory)
             }
             wc.onRetry = { [weak self] in self?.refreshDashboard() }
@@ -166,29 +162,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.setActivationPolicy(.regular)
         AppIconStyle.apply()
         dashboard?.present()
-        pendingTarget = route
-        if let api = store.api {
-            dashboard?.load(api: api, route: pendingTarget)
-            pendingTarget = nil
-        } else {
-            dashboard?.showStatus(store.daemonStatus)
-        }
+        dashboard?.show(route: route, status: store.daemonStatus, api: store.api)
     }
 
-    /// Follows the daemon in an open dashboard window: loads the dashboard
-    /// once the daemon answers, and shows a stopped daemon or a config error
-    /// with what fixes it. While the daemon is only away for a moment the
-    /// dashboard reconnects on its own.
+    /// Follows the daemon in a visible dashboard window (see `DashboardModel`).
     private func refreshDashboard() {
         guard let dashboard, dashboard.window?.isVisible == true else { return }
-        let status = store.daemonStatus
-        if let api = store.api {
-            // Keeps a loaded dashboard unless the daemon moved to another port.
-            dashboard.load(api: api, route: pendingTarget)
-            pendingTarget = nil
-        } else if dashboard.showsStatus || status.needsUser {
-            dashboard.showStatus(status)
-        }
+        dashboard.daemonChanged(store.daemonStatus, api: store.api)
     }
 
     /// Opens a server of this computer. While the dashboard shows another

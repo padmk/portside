@@ -1,17 +1,30 @@
 import { api, ApiError, isCurrent } from '../../api/client'
-import type { BulkAction, OpenTarget, ServerView, State } from '../../api/types'
+import type { BulkAction, BulkTarget, GroupActions, OpenTarget, ServerView, State } from '../../api/types'
 import { applyState, currentState } from '../../state/live'
 import { isSelected, selectServer } from '../../state/route'
 import { createStore, useStore } from '../../state/store'
 import { toast, toastError } from '../../state/toasts'
 import { openDialog, resetTerminal } from '../../state/ui'
 import { t } from '../../i18n'
-import { canStop, hasProcess } from './format'
 
 /** The keys whose request is in flight. */
 const busy = createStore<ReadonlySet<string>>(new Set())
 
 export const useBusy = (key: string): boolean => useStore(busy).has(key)
+
+/**
+ * The key a Stop on key (a server's name or a bulk key) is in flight under. It is apart from the
+ * other requests on key: a Stop the daemon offers (canStop) cancels a start or restart still in
+ * flight, so their request must not hold it up.
+ */
+const stopKey = (key: string) => `stop:${key}`
+
+/** Whether a request on key is in flight (busy, a Stop among them) and whether a Stop is (stopping). */
+export function useActionBusy(key: string): { busy: boolean; stopping: boolean } {
+  const keys = useStore(busy)
+  const stopping = keys.has(stopKey(key))
+  return { busy: stopping || keys.has(key), stopping }
+}
 
 /** Runs one request per key at a time and reports failures as toasts. */
 export async function run<T>(key: string, fn: () => Promise<T>): Promise<T | undefined> {
@@ -31,37 +44,41 @@ export async function run<T>(key: string, fn: () => Promise<T>): Promise<T | und
 }
 
 export const startServer = (name: string, takeover = false) => run(name, () => api.start(name, takeover))
-export const stopServer = (name: string) => run(name, () => api.stop(name))
+export const stopServer = (name: string) => run(stopKey(name), () => api.stop(name))
 export const restartServer = (name: string, takeover = false) => run(name, () => api.restart(name, takeover))
 
 export function toggleServer(v: ServerView) {
-  if (v.status === 'stopping') return
-  return canStop(v) ? stopServer(v.name) : startServer(v.name)
+  if (v.canStop) return stopServer(v.name)
+  if (v.status !== 'stopping') return startServer(v.name)
 }
 
-export async function bulk(key: string, action: BulkAction, target: { names: string[] } | { all: true }) {
-  const res = await run(`bulk:${key}`, () => api.bulk(action, target))
+export async function bulk(key: string, action: BulkAction, target: BulkTarget) {
+  const busyKey = `bulk:${key}`
+  const res = await run(action === 'stop' ? stopKey(busyKey) : busyKey, () => api.bulk(action, target))
   const failed = res?.results.filter((r) => r.error) ?? []
   for (const f of failed) toast(`${f.name}: ${f.error}`, 'error')
 }
 
-/** The busy key of a group's bulk actions; servers without a group share one. */
-export const groupKey = (group: string | null | undefined) => group || '\0'
+/** The busy key of a group's actions (null for the servers without a group), for useActionBusy. */
+export const groupBusyKey = (group: string | null) => `bulk:${group ?? '\0'}`
 
-/** The members of a group each bulk action applies to; the daemon orders them by dependencies. */
-export function groupTargets(servers: ServerView[]): Record<BulkAction, string[]> {
-  const names = (pick: (v: ServerView) => boolean) => servers.filter(pick).map((v) => v.name)
-  return {
-    // A server that is starting (waiting for its dependencies) is under way already.
-    start: names((v) => v.enabled && !hasProcess(v) && v.status !== 'starting'),
-    stop: names(canStop),
-    restart: names(canStop),
-  }
-}
+/**
+ * Runs a group's action (null: the servers without a group); the daemon picks the members it
+ * applies to and orders them by dependencies.
+ */
+export const groupAction = (group: string | null, action: BulkAction) => bulk(group ?? '\0', action, { groups: [group ?? ''] })
+
+const noGroupActions: GroupActions = { start: 0, stop: 0, restart: 0 }
+
+/**
+ * How many members of a group (null: the servers without one) each group action applies to, from
+ * the state's groupActions as the daemon sent them.
+ */
+export const groupActionsOf = (all: State['groupActions'], group: string | null): GroupActions => all[group ?? ''] ?? noGroupActions
 
 /** Stops every server, after a confirmation when more than one would stop. */
 export function stopAll(servers: ServerView[]) {
-  if (servers.filter(canStop).length > 1) openDialog({ kind: 'stopAll' })
+  if (servers.filter((v) => v.canStop).length > 1) openDialog({ kind: 'stopAll' })
   else void bulk('all', 'stop', { all: true })
 }
 
@@ -75,11 +92,11 @@ export async function saveConfig(save: () => Promise<State>): Promise<State> {
   const was = new Set(currentState()?.servers.filter((v) => v.stale).map((v) => v.name))
   const after = await save()
   applyState(after)
-  const names = after.servers.filter((v) => v.stale && hasProcess(v) && !was.has(v.name)).map((v) => v.name)
+  const names = after.servers.filter((v) => v.stale && v.hasProcess && !was.has(v.name)).map((v) => v.name)
   if (names.length === 0 || !isCurrent(after)) return after
   toast(t('stale.toast', { n: names.length }), 'info', {
     label: t('action.restart'),
-    run: () => void bulk('stale', 'restart', { names }),
+    run: () => void bulk('stale', 'restart', { servers: names }),
   })
   return after
 }
@@ -96,7 +113,7 @@ export const setEnabled = (name: string, enabled: boolean) =>
 
 /** Stops a temporary server, which removes it. */
 export const removeTemporary = (name: string) =>
-  run(name, async () => {
+  run(stopKey(name), async () => {
     await api.stop(name)
     if (isSelected(name)) selectServer(null)
   })

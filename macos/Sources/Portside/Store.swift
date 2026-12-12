@@ -2,16 +2,13 @@ import AppKit
 import Foundation
 import Observation
 
-/// Live daemon state for the menu bar and window, fed by the events WebSocket.
+/// Live daemon state for the menu bar and window, fed by the events
+/// WebSocket. What the app knows about the daemon is `DaemonModel`'s; this
+/// class runs the model's effects (the connection loop's steps and daemon
+/// commands) and feeds their results back as events.
 @MainActor
 @Observable
 final class Store {
-    enum Connection: Equatable {
-        case connecting
-        case connected
-        case offline(String)
-    }
-
     /// The daemon as the dashboard window presents it.
     enum DaemonStatus: Equatable {
         case connected
@@ -29,38 +26,24 @@ final class Store {
         }
     }
 
-    private(set) var connection: Connection = .connecting
+    private(set) var daemon = DaemonModel()
     private(set) var servers: [Server] = []
-    /// Project icons by server name, fetched once per run for servers that have one.
+    /// Project icons by server name, fetched once for servers that have one.
     private(set) var icons: [String: NSImage] = [:]
-    @ObservationIgnored private var iconsRequested: Set<String> = []
+    @ObservationIgnored private var iconRequests: [String: IconRequest] = [:]
     private(set) var groups: [String] = []
+    /// What each group's actions apply to, as the daemon sent it.
+    private(set) var groupActions: [String: GroupActions] = [:]
     /// Containers that need attention, by server.
     private(set) var containerIssues: [String: [Container]] = [:]
-    /// From the daemon's state, or from `daemon info` when the config keeps a daemon from starting.
-    private(set) var configError: String?
     private(set) var configPath: String?
     private(set) var stateDir: String?
     /// Mirrors the config's notify setting.
     private(set) var notifyOnCrash = true
-    private(set) var daemonVersion: String?
     private(set) var bundledVersion: String?
-    /// Why the automatic upgrade of an older daemon failed; the version banner shows it.
-    private(set) var upgradeError: String?
-    /// The daemon is a newer release than this app, so the app, not the daemon, needs updating.
-    private(set) var daemonNewer = false
-    /// Daemon versions this launch already tried to upgrade, so a refused upgrade is not repeated.
-    @ObservationIgnored private var upgradeTried: Set<String> = []
-    /// The other computer the dashboard shows, if any.
-    private(set) var remote: RemoteInfo?
-    private var baseURL: URL?
-    private var token: String?
+    /// The other computer the dashboard shows, as the last state said.
+    private var stateRemote: RemoteInfo?
     var lastError: String?
-    /// True while the daemon is stopped on purpose; the app then waits instead of starting it.
-    private(set) var daemonStopped = false
-    /// True while a daemon answers but cannot prove itself to this app or
-    /// refuses its requests, such as one older than the app; a restart replaces it.
-    private(set) var daemonRefused = false
 
     /// Called once per crash the daemon gave up on.
     var onCrash: ((Server) -> Void)?
@@ -78,8 +61,6 @@ final class Store {
     /// before (a restart or an upgrade): after a cold start the dashboard has
     /// a new host, so the dashboard window signs in again.
     var onDaemonRestart: (() -> Void)?
-    /// The epoch of the daemon the events connection last reached.
-    private var connectedEpoch: String?
 
     private var task: URLSessionWebSocketTask?
     /// Whether the connected daemon takes `{"usage": bool}`; such a daemon
@@ -90,12 +71,14 @@ final class Store {
     var showsUsage = false {
         didSet { if showsUsage != oldValue { sendUsage() } }
     }
-    private var loop: Task<Void, Never>?
-    /// Daemon commands running while the connection loop is paused for them;
-    /// the loop resumes once the last one ends.
-    private var pausedFor = 0
-    /// Daemon commands of pauseLoop, run in the order the user gave them.
-    private let daemonCommands = SerialJobs()
+    /// The connection loop's step under way.
+    @ObservationIgnored private var step: Task<Void, Never>?
+    /// Daemon commands, run in the order the user gave them, each after the
+    /// loop's step it ended.
+    @ObservationIgnored private let daemonCommands = SerialJobs()
+    /// Events that arrive while effects run wait their turn.
+    @ObservationIgnored private var queued: [DaemonModel.Event] = []
+    @ObservationIgnored private var reducing = false
     /// The last crash reported per server (exit time and note).
     private var notifiedCrash: [String: String] = [:]
     /// Containers with an issue per server, as last seen.
@@ -105,11 +88,6 @@ final class Store {
     private var knownDevices: [String: String] = [:]
     /// False until the first state arrives; problems that already exist then are not announced.
     private var seeded = false
-    /// Set by Start: the next check starts a daemon even after a deliberate stop.
-    private var startRequested = false
-    /// The config file's modification date when a start failed on it; the
-    /// app starts no daemon again until the file changes.
-    private var failedConfigDate: Date?
 
     struct Summary: Equatable {
         var running = 0
@@ -129,140 +107,143 @@ final class Store {
     var summary: Summary {
         let servers = servers.filter { $0.oneshot != true }
         var s = Summary(containerIssues: containerIssues.count, total: servers.count)
-        if connection != .connected { s.offline = true }
-        for v in self.servers where v.oneshot == true && (v.status == "crashed" || v.status == "blocked") {
+        if !connected { s.offline = true }
+        for v in self.servers where v.oneshot == true && (v.display == .crashed || v.display == .blocked) {
             s.crashed += 1
         }
         for v in servers {
-            switch v.displayStatus {
-            case "running": s.running += 1
-            case "unready": s.unready += 1
-            case "starting", "stopping": s.starting += 1
-            case "crashed", "blocked": s.crashed += 1
-            case "external": s.external += 1
-            default: break
+            switch v.display {
+            case .running: s.running += 1
+            case .unready: s.unready += 1
+            case .starting, .stopping: s.starting += 1
+            case .crashed, .blocked: s.crashed += 1
+            case .external: s.external += 1
+            case .stopped, .exited, .done, .unknown: break
             }
         }
         return s
     }
 
-    var daemonStatus: DaemonStatus {
-        switch connection {
-        case .connected: return .connected
-        case .connecting: return .connecting
-        case .offline(let msg):
-            if daemonStopped { return .stopped }
-            if let configError { return .configError(configError) }
-            return .unreachable(msg)
-        }
-    }
+    var connected: Bool { daemon.session != nil }
 
-    /// The daemon runs a different build than the one bundled with the app.
-    var versionDiffers: Bool {
-        guard let d = daemonVersion, let b = bundledVersion else { return false }
-        return Self.plainVersion(d) != Self.plainVersion(b)
-    }
+    var daemonStatus: DaemonStatus { daemon.status }
 
-    private static func plainVersion(_ v: String) -> String {
-        v.hasPrefix("v") ? String(v.dropFirst()) : v
-    }
+    /// The banner about the daemon, at most one.
+    var banner: DaemonModel.Banner? { daemon.banner(bundledVersion: bundledVersion) }
 
     /// The API of the connected daemon; nil while none is connected.
-    var api: APIClient? {
-        guard connection == .connected, let baseURL else { return nil }
-        return APIClient(base: baseURL, token: token)
-    }
+    var api: APIClient? { daemon.api }
+
+    /// The other computer the dashboard shows, while the daemon is connected.
+    var remote: RemoteInfo? { connected ? stateRemote : nil }
 
     /// The server's port carries the other computer's server, forwarded here.
     func forwardedFrom(_ v: Server) -> String? {
         if let from = v.forwardedFrom { return from }
-        guard !v.isAlive, let remote, remote.mirrors(v.port) else { return nil }
+        guard !v.hasProcess, let remote, remote.mirrors(v.port) else { return nil }
         return remote.peer.name
     }
 
     func start() {
-        loop?.cancel()
-        loop = Task { [weak self] in await self?.run() }
+        Task { bundledVersion = await DaemonCLI.bundledVersion() }
+        send(.launched)
     }
 
-    private func run() async {
-        if bundledVersion == nil { bundledVersion = await DaemonCLI.bundledVersion() }
-        var delay: UInt64 = 500_000_000
-        while !Task.isCancelled {
-            var wait = delay
-            do {
-                var info = try await DaemonCLI.info(start: false)
-                // A Stop or Restart cancels this loop; a Start meanwhile is
-                // for the loop that resumes after it.
-                if Task.isCancelled { return }
-                if info.running == true {
-                    startRequested = false // already running: nothing left to start
-                } else if shouldStart(info) {
-                    startRequested = false
-                    info = try await DaemonCLI.info(start: true)
-                    failedConfigDate = info.configError != nil ? Self.modificationDate(info.config) : nil
-                }
-                if Task.isCancelled { return }
-                adopt(info)
-                if info.running == true, let url = info.url.flatMap(URL.init(string:)) {
-                    baseURL = url
-                    token = info.token
-                    // Known even when the events connection is refused, so the restart banner can show it.
-                    if let v = info.version { daemonVersion = v }
-                    daemonNewer = info.newer == true
-                    if info.verified == false { throw DaemonError.unverified }
-                    if info.outdated == true, let v = info.version, upgradeTried.insert(v).inserted {
-                        await upgradeOutdated()
-                        continue
-                    }
-                    do {
-                        try await listen(url)
-                    } catch {
-                        // A connection that worked starts the next attempt from the shortest delay.
-                        if connection == .connected { delay = 500_000_000 }
-                        throw error
-                    }
-                } else {
-                    // Wait for an explicit start, an external one or a config edit.
-                    wait = 2_000_000_000
-                }
-            } catch {
-                if Task.isCancelled { return }
-                daemonRefused = (error as? DaemonError)?.needsRestart ?? false
-                setOffline(error.localizedDescription, clear: false)
-                wait = delay
-                delay = min(delay * 2, 8_000_000_000)
-            }
-            try? await Task.sleep(nanoseconds: wait)
+    private func send(_ event: DaemonModel.Event) {
+        queued.append(event)
+        guard !reducing else { return }
+        reducing = true
+        defer { reducing = false }
+        while !queued.isEmpty {
+            daemon.reduce(queued.removeFirst()).forEach(run)
         }
-    }
-
-    /// Replaces a daemon older than the bundled helper with it in place, as
-    /// after `brew upgrade`; its servers keep running. The helper refuses
-    /// rather than restarting the servers when that is not possible, and the
-    /// version banner then offers a restart with the reason.
-    private func upgradeOutdated() async {
-        upgradeError = nil
-        if connection != .connected { connection = .connecting }
         notifyChange()
-        do {
-            _ = try await DaemonCLI.run(["daemon", "restart", "--in-place"])
-        } catch {
-            if !Task.isCancelled {
-                let msg = error.localizedDescription
-                upgradeError = msg.hasPrefix("error: ") ? String(msg.dropFirst("error: ".count)) : msg
+    }
+
+    private func run(_ effect: DaemonModel.Effect) {
+        switch effect {
+        case let .query(id, start, wait):
+            runStep { [weak self] in
+                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                if Task.isCancelled { return }
+                do {
+                    let info = try await DaemonCLI.info(start: start)
+                    // A Stop or Restart cancels the step; a Start meanwhile
+                    // is for the step after it.
+                    if Task.isCancelled { return }
+                    self?.answer(id, info)
+                } catch {
+                    if Task.isCancelled { return }
+                    self?.send(.connectionFailed(step: id, refused: false, message: error.localizedDescription))
+                }
             }
+        case .upgrade(let id):
+            runStep { [weak self] in
+                let failure = await Self.upgradeOutdated()
+                if Task.isCancelled { return }
+                self?.send(.upgradeFinished(step: id, error: failure))
+            }
+        case let .listen(id, api):
+            runStep { [weak self] in
+                do {
+                    try await self?.listen(api, step: id)
+                } catch {
+                    if Task.isCancelled { return }
+                    self?.send(.connectionFailed(step: id, refused: (error as? DaemonError)?.needsRestart ?? false,
+                                                 message: error.localizedDescription))
+                }
+            }
+        case let .command(id, args):
+            task?.cancel(with: .goingAway, reason: nil)
+            let running = step
+            running?.cancel()
+            step = nil
+            // The loop's step (and any `daemon info` that could start a
+            // daemon) and the command before this one finish first, so
+            // neither races the command.
+            daemonCommands.add(after: running) { [self] in
+                do { _ = try await DaemonCLI.run(args) } catch { lastError = error.localizedDescription }
+                send(.commandFinished(id))
+            }
+        case .applyState(let state):
+            apply(state)
+        case .clearServers:
+            servers = []
+            containerIssues = [:]
+            stateRemote = nil
+        case .daemonRestarted:
+            onDaemonRestart?()
         }
     }
 
-    /// Whether to start a daemon that is not running: not after a deliberate
-    /// stop, and not again for a config that already failed, unless the user
-    /// asked for it.
-    private func shouldStart(_ info: DaemonInfo) -> Bool {
-        if startRequested { return true }
-        if info.stopped == true { return false }
-        if info.configError != nil, let failed = failedConfigDate, failed == Self.modificationDate(info.config) { return false }
-        return true
+    /// Runs the loop's next step once the one before it has ended, so two
+    /// never overlap; a step replaced before it ended is cancelled.
+    private func runStep(_ body: @escaping @MainActor () async -> Void) {
+        let previous = step
+        previous?.cancel()
+        step = Task { @MainActor in
+            await previous?.value
+            await body()
+        }
+    }
+
+    /// Feeds what `daemon info` said to the model, with the token and the
+    /// config file's date read for it.
+    private func answer(_ id: Int, _ info: DaemonInfo) {
+        guard daemon.awaitedStep == id else { return }
+        if let c = info.config { configPath = c }
+        if let s = info.stateDir { stateDir = s }
+        guard info.running == true else {
+            send(.infoAnswered(step: id, .notRunning(stopped: info.stopped == true, configError: info.configError,
+                                                     configDate: Self.modificationDate(info.config))))
+            return
+        }
+        guard let url = info.url.flatMap(URL.init(string:)) else {
+            send(.connectionFailed(step: id, refused: false, message: "daemon info named no address"))
+            return
+        }
+        send(.infoAnswered(step: id, .running(.init(api: APIClient(base: url, token: info.token), verified: info.verified != false,
+                                                    version: info.version, outdated: info.outdated == true, newer: info.newer == true))))
     }
 
     private static func modificationDate(_ path: String?) -> Date? {
@@ -270,34 +251,26 @@ final class Store {
         return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 
-    /// Takes what `daemon info` says about a daemon that is not running.
-    private func adopt(_ info: DaemonInfo) {
-        if let c = info.config { configPath = c }
-        if let s = info.stateDir { stateDir = s }
-        guard info.running != true else { return }
-        daemonRefused = false
-        daemonStopped = info.stopped == true
-        configError = info.configError
-        setOffline(daemonStopped ? "stopped" : (info.configError ?? L.t("The daemon is not running.", "Demon nie działa.")), clear: true)
-    }
-
-    /// Marks the daemon unreachable. Servers stay (dimmed) while it may come
-    /// back; `clear` drops them once it is known not to run.
-    private func setOffline(_ msg: String, clear: Bool) {
-        connection = .offline(msg)
-        baseURL = nil
-        remote = nil
-        if clear {
-            servers = []
-            containerIssues = [:]
+    /// Replaces a daemon older than the bundled helper with it in place, as
+    /// after `brew upgrade`; its servers keep running. The helper refuses
+    /// rather than restarting the servers when that is not possible, and the
+    /// version banner then offers a restart with the reason, which this returns.
+    private static func upgradeOutdated() async -> String? {
+        do {
+            _ = try await DaemonCLI.run(["daemon", "restart", "--in-place"])
+            return nil
+        } catch {
+            let msg = error.localizedDescription
+            return msg.hasPrefix("error: ") ? String(msg.dropFirst("error: ".count)) : msg
         }
-        notifyChange()
     }
 
-    /// Follows the daemon's events. The daemon proves itself before the
-    /// signed upgrade and again in its reply; an upgrade refused for an old
-    /// epoch (the daemon restarted) is tried once more after a new handshake.
-    private func listen(_ base: URL) async throws {
+    /// Follows the daemon's events until the connection ends (it throws) or
+    /// the step is cancelled (it returns). The daemon proves itself before
+    /// the signed upgrade and again in its reply; an upgrade refused for an
+    /// old epoch (the daemon restarted) is tried once more after a new handshake.
+    private func listen(_ api: APIClient, step id: Int) async throws {
+        let base = api.base, token = api.token
         var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         comps.scheme = "ws"
         comps.path = "/api/events"
@@ -307,7 +280,7 @@ final class Store {
         var retried = false
         while true {
             let epoch = try await DaemonHandshake.shared.epoch(base: base, token: token)
-            // Cancelled during the handshake: no socket may open for a loop that ended.
+            // Cancelled during the handshake: no socket may open for a step that ended.
             if Task.isCancelled { return }
             var req = URLRequest(url: comps.url!)
             guard let challenge = RequestSigner.sign(&req, token: token, epoch: epoch) else { throw DaemonError.unverified }
@@ -333,12 +306,7 @@ final class Store {
                 await DaemonHandshake.shared.forget(base)
                 throw DaemonError.unverified
             }
-            // Told once the state is in, when the dashboard can be reached.
-            var restarted = connectedEpoch != nil && connectedEpoch != epoch
-            connectedEpoch = epoch
             while true {
-                // A Stop or Restart cancels the loop: a state that arrives after
-                // that must not mark the daemon connected again.
                 if Task.isCancelled { return }
                 let data: Data
                 switch msg {
@@ -347,11 +315,7 @@ final class Store {
                 @unknown default: data = Data()
                 }
                 if let state = try? JSONDecoder().decode(DaemonState.self, from: data) {
-                    apply(state)
-                    if restarted {
-                        restarted = false
-                        onDaemonRestart?()
-                    }
+                    send(.stateReceived(step: id, epoch: epoch, state))
                 }
                 if Task.isCancelled { return }
                 msg = try await Self.receive(ws)
@@ -379,17 +343,12 @@ final class Store {
             takesUsage = true
             if showsUsage { sendUsage() }
         }
-        connection = .connected
-        daemonStopped = false
-        daemonRefused = false
-        daemonVersion = state.daemon.version
-        if !versionDiffers { upgradeError = nil }
-        configError = state.config.error
         configPath = state.config.path
         notifyOnCrash = state.config.notify ?? true
         groups = state.groups ?? []
+        groupActions = state.groupActions ?? [:]
         servers = state.servers
-        remote = state.remote
+        stateRemote = state.remote
         loadIcons()
         var issues: [String: [Container]] = [:]
         for c in state.docker?.containers ?? [] {
@@ -397,7 +356,6 @@ final class Store {
         }
         containerIssues = issues
         announce(state.servers, issues, state.paired ?? [])
-        notifyChange()
     }
 
     /// Notifies once per crash the daemon gave up on (not while it restarts
@@ -406,7 +364,7 @@ final class Store {
     /// so batched updates miss none.
     private func announce(_ list: [Server], _ issues: [String: [Container]], _ devices: [PairedDevice]) {
         let notify = seeded && notifyOnCrash
-        for v in list where v.status == "crashed" && !v.waitsForRestart {
+        for v in list where v.display == .crashed && !v.waitsForRestart {
             let key = (v.exitedAt ?? "") + "|" + (v.note ?? "")
             if notifiedCrash[v.name] != key {
                 notifiedCrash[v.name] = key
@@ -453,6 +411,10 @@ final class Store {
         /// nil for the ungrouped servers.
         let group: String?
         let servers: [Server]
+        /// How many members each of the group's actions applies to, as the
+        /// daemon picks them; none for the ungrouped section, which has no
+        /// group actions.
+        let actions: GroupActions
     }
 
     /// Servers grouped as the dashboard shows them: groups first, ungrouped last.
@@ -460,23 +422,47 @@ final class Store {
         var out: [Section] = []
         for g in groups {
             let members = servers.filter { $0.group == g }
-            if !members.isEmpty { out.append(Section(id: "group:" + g, group: g, servers: members)) }
+            if !members.isEmpty { out.append(Section(id: "group:" + g, group: g, servers: members, actions: groupActions[g] ?? .none)) }
         }
-        let rest = servers.filter { ($0.group ?? "").isEmpty }
-        if !rest.isEmpty { out.append(Section(id: "ungrouped", group: nil, servers: rest)) }
+        // Ungrouped, and servers of a group no longer in the config (one still stopping after its removal).
+        let rest = servers.filter { !groups.contains($0.group ?? "") }
+        if !rest.isEmpty { out.append(Section(id: "ungrouped", group: nil, servers: rest, actions: .none)) }
         return out
     }
 
+    /// An icon fetch: the epoch of the daemon asked and, after a failure, when it failed.
+    private struct IconRequest {
+        let epoch: String
+        var failedAt: Date?
+    }
+
+    private static let iconRetryDelay: TimeInterval = 60
+
     /// Fetches the icons of local servers that have one and are not loaded
-    /// yet; a server whose icon fails keeps its initials tile.
+    /// yet; a server whose icon fails keeps its initials tile until a later
+    /// state asks again, a minute after the failure or from another daemon.
     private func loadIcons() {
-        guard remote == nil, let api else { return }
-        for v in servers where v.hasIcon == true && !iconsRequested.contains(v.name) {
-            iconsRequested.insert(v.name)
-            let name = v.name
+        guard stateRemote == nil, let session = daemon.session else { return }
+        let now = Date()
+        for v in servers where v.hasIcon == true && icons[v.name] == nil {
+            if let r = iconRequests[v.name], r.epoch == session.epoch {
+                guard let failed = r.failedAt, now.timeIntervalSince(failed) >= Self.iconRetryDelay else { continue }
+            }
+            let name = v.name, epoch = session.epoch, api = session.api
+            iconRequests[name] = IconRequest(epoch: epoch)
             Task { [weak self] in
-                guard let data = try? await api.get("api/servers/\(name)/icon"), let image = NSImage(data: data) else { return }
-                self?.icons[name] = image
+                let image = (try? await api.get("api/servers/\(name)/icon")).flatMap(NSImage.init(data:))
+                guard let self else { return }
+                // Only for the daemon asked, while the dashboard shows this computer.
+                let current = self.daemon.session?.epoch == epoch && self.stateRemote == nil
+                if current, let image {
+                    self.icons[name] = image
+                } else if current {
+                    self.iconRequests[name]?.failedAt = Date()
+                } else if self.iconRequests[name]?.epoch == epoch {
+                    // Dropped: the next state asks again.
+                    self.iconRequests[name] = nil
+                }
             }
         }
     }
@@ -486,9 +472,9 @@ final class Store {
     /// The connected daemon's API, or nil after saying that none is running.
     private func requireAPI() -> APIClient? {
         if let api { return api }
-        lastError = daemonStopped
+        lastError = daemon.phase == .stopped
             ? L.t("The daemon is stopped. Start it first.", "Demon jest zatrzymany. Najpierw go uruchom.")
-            : L.t("The daemon is not running.", "Demon nie działa.")
+            : DaemonModel.notRunningMessage
         return nil
     }
 
@@ -503,12 +489,14 @@ final class Store {
         }
     }
 
-    func bulk(_ action: String, names: [String]? = nil) {
+    /// Runs an action on a group's members, which the daemon picks, or on
+    /// every server.
+    func bulk(_ action: String, group: String? = nil) {
         guard let api = requireAPI() else { return }
         Task {
             do {
                 var body: [String: Any] = ["action": action]
-                if let names { body["names"] = names } else { body["all"] = true }
+                if let group { body["groups"] = [group] } else { body["all"] = true }
                 let data = try await api.post("api/bulk", body: body)
                 // The request succeeds as a whole; individual servers can still fail.
                 let results = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["results"] as? [[String: Any]] ?? []
@@ -523,10 +511,12 @@ final class Store {
         }
     }
 
-    /// Ends the connection to another computer, so the dashboard shows this one.
-    /// Returns once this app's state no longer shows the remote.
+    /// Ends the connection to another computer, so the dashboard shows this
+    /// one. True once this app's state no longer shows the remote; false
+    /// after saying why not.
     func disconnectRemote() async -> Bool {
         guard let api = requireAPI() else { return false }
+        let peer = remote?.peer.name
         do {
             try await api.post("api/remote/disconnect", body: [:])
         } catch {
@@ -535,6 +525,11 @@ final class Store {
         }
         for _ in 0..<20 where remote != nil {
             try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard remote == nil else {
+            let name = peer ?? remote?.peer.name ?? ""
+            lastError = L.t("The dashboard still shows \(name).", "Panel nadal pokazuje \(name).")
+            return false
         }
         return true
     }
@@ -576,49 +571,9 @@ final class Store {
         }
     }
 
-    /// Stops the connection loop, runs a daemon command, then resumes the loop.
-    /// Commands run one at a time, in the order the user gave them.
-    private func pauseLoop(while command: [String], before: () -> Void) {
-        task?.cancel(with: .goingAway, reason: nil)
-        let running = loop
-        loop?.cancel()
-        pausedFor += 1
-        before()
-        // The connection loop (and any `daemon info` that could start a
-        // daemon) and the command before this one finish first, so neither
-        // races the command.
-        daemonCommands.add(after: running) { [self] in
-            do { _ = try await DaemonCLI.run(command) } catch { lastError = error.localizedDescription }
-            pausedFor -= 1
-            if pausedFor == 0 { start() }
-        }
-    }
+    func restartDaemon() { send(.userRestart) }
 
-    func restartDaemon() {
-        pauseLoop(while: ["daemon", "restart"]) {
-            upgradeError = nil
-            connection = .connecting
-            baseURL = nil
-            notifyChange()
-        }
-    }
+    func stopDaemon() { send(.userStop) }
 
-    func stopDaemon() {
-        pauseLoop(while: ["daemon", "stop"]) {
-            startRequested = false // a later Stop withdraws a Start still waiting for the loop
-            daemonStopped = true
-            setOffline("stopped", clear: true)
-        }
-    }
-
-    func startDaemon() {
-        daemonStopped = false
-        startRequested = true
-        failedConfigDate = nil
-        connection = .connecting
-        notifyChange()
-        // During a stop or restart the loop resumes after it, and then
-        // starts the daemon for this request.
-        if pausedFor == 0 { start() }
-    }
+    func startDaemon() { send(.userStart) }
 }

@@ -53,6 +53,11 @@ func TestForwardedPortIsNotExternal(t *testing.T) {
 	}
 
 	s.SetForwarded(func(p int) (string, bool) { return "devbox", p == port })
+	// Before the next sample clears the holder it found, the view and the
+	// rules it carries already follow the forward.
+	if v := view(); v.External != nil || v.ForwardedFrom != "devbox" || v.Display() != Display(Stopped) {
+		t.Errorf("forwarded before a sample: External = %v, ForwardedFrom = %q, Display = %s", v.External, v.ForwardedFrom, v.Display())
+	}
 	s.check(context.Background(), map[string]int{}, true)
 	v := view()
 	if v.External != nil || v.ForwardedFrom != "devbox" || v.Status != Stopped {

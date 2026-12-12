@@ -19,8 +19,8 @@ import (
 //	idle      evRequest        starting
 //	starting  evRequest        starting (the newer request)
 //	running   evRequest        running, with next when the run is ending
-//	idle      evStop           idle (stopped)
-//	starting  evStop           idle (stopped)
+//	idle      evStop           idle (stopped), or starting for a restart
+//	starting  evStop           idle (stopped), or starting for a restart
 //	running   evStop           running, stopping (effTerminate)
 //	starting  evLaunched       running
 //	starting  evLaunchFailed   idle (blocked or crashed), a retry pending
@@ -28,8 +28,9 @@ import (
 //	running   evReady          running, ready
 //	running   evOverMemory     running, stopping (effTerminate)
 //	running   evRestartRun     running, stopping with next (effTerminate)
-//	running   evEnded          idle, a restart or retry pending, or
-//	                           starting with next (effLaunch)
+//	running   evEnded          idle, a restart or retry pending, starting
+//	                           with next (effLaunch), or starting for a
+//	                           restart's start (startRestart launches it)
 //	idle      evPending        idle, a restart or retry pending
 //	idle      evPendingDue     starting (effLaunch)
 //	idle      evCancelPending  idle
@@ -47,8 +48,10 @@ type evRequest struct {
 	after bool
 }
 
-// evStop is a Stop, or the daemon's shutdown.
-type evStop struct{}
+// evStop is a Stop, or the daemon's shutdown; restart marks a restart's
+// stop, after which the server waits in the starting phase for the
+// restart's start.
+type evStop struct{ restart bool }
 
 // evLaunched is the process of the start under way, started.
 type evLaunched struct{ run *run }
@@ -174,7 +177,7 @@ func (s *Supervisor) transitionLocked(p *proc, ev event) []effect {
 	case evRequest:
 		s.requestLocked(p, ev)
 	case evStop:
-		return s.stopLocked(p)
+		return s.stopLocked(p, ev.restart)
 	case evLaunched:
 		if _, ok := p.ph.(starting); ok {
 			p.ph = running{run: ev.run}
@@ -247,8 +250,11 @@ func (s *Supervisor) requestLocked(p *proc, ev evRequest) {
 // stopLocked ends what p does: a start under way is dropped, and a live
 // process group is ended (effTerminate) unless an end is already under
 // way, which a stop for memory_limit then becomes, so the server ends up
-// stopped rather than crashed.
-func (s *Supervisor) stopLocked(p *proc) []effect {
+// stopped rather than crashed. restart marks a restart's stop: without a
+// live run the server waits in the starting phase for the restart's start
+// at once, with one once the run has ended (endedLocked); a plain Stop
+// leaves no start to follow.
+func (s *Supervisor) stopLocked(p *proc, restart bool) []effect {
 	p.startSeq++ // a start still in its preflight goes no further
 	var effs []effect
 	switch ph := p.ph.(type) {
@@ -262,17 +268,18 @@ func (s *Supervisor) stopLocked(p *proc) []effect {
 		p.ph = idle{status: Stopped}
 	case running:
 		ph.next = nil
-		if ph.stop == nil || ph.stop.cause != stopAsked {
-			if ph.stop != nil {
-				p.note = ""
-			}
-			ph.stop = &stopRequest{cause: stopAsked}
+		if ph.stop != nil && ph.stop.cause != stopAsked {
+			p.note = ""
 		}
+		ph.stop = &stopRequest{cause: stopAsked, restart: restart}
 		p.ph = ph
 		if !s.groupStoppingLocked(p) {
 			ending := s.beginEndingLocked(p, false)
 			effs = append(effs, effTerminate{pid: ph.run.pid, done: ph.run.done, grace: p.running.Stop, ending: ending})
 		}
+	}
+	if restart && p.live() == nil && !s.closing {
+		p.ph = starting{req: startRequest{trigger: triggerStart, at: time.Now()}, token: p.startSeq}
 	}
 	s.changedLocked()
 	s.saveLocked()
@@ -313,13 +320,16 @@ func (s *Supervisor) endedLocked(p *proc, ev evEnded) []effect {
 	}
 	status := Stopped
 	var restartIn time.Duration
-	again, done := false, false
+	again, done, restarting := false, false, false
 	switch {
 	case asked:
 		p.note = ""
 		fmt.Fprintf(p.logs, "\r\n\x1b[2m── %s  stopped ──\x1b[0m\r\n", stamp)
 		// Started again while it was stopping, with no Stop since.
 		again = stopAskedLocked(p) && ph.next != nil && !p.removed && !s.closing
+		// A restart's stop, with no Start or Stop since: its start is
+		// startRestart's to launch.
+		restarting = !again && stopAskedLocked(p) && ph.stop.restart && !p.removed && !s.closing
 	case overMemory != "" && ph.next != nil && !p.removed && !s.closing:
 		// Started again while the memory limit stopped it.
 		p.note = ""
@@ -373,6 +383,10 @@ func (s *Supervisor) endedLocked(p *proc, ev evEnded) []effect {
 		}
 		p.ph = starting{req: req, token: p.startSeq}
 		return []effect{effLaunch{p: p, deps: s.depsLocked(p), opt: StartOptions{trigger: req.trigger, Since: req.at}, token: p.startSeq}}
+	}
+	if restarting {
+		p.ph = starting{req: startRequest{trigger: triggerStart, at: time.Now()}, token: p.startSeq}
+		return nil
 	}
 	p.ph = idle{status: status}
 	if done {

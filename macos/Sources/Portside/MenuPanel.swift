@@ -75,24 +75,31 @@ enum L {
         return "\(n) " + plural(n, one: "nie odpowiada", few: "nie odpowiadają", many: "nie odpowiada")
     }
 
+    /// "1 zadanie", "3 zadania", "5 zadań".
+    static func taskCount(_ n: Int) -> String {
+        guard polish else { return n == 1 ? "1 task" : "\(n) tasks" }
+        return "\(n) " + plural(n, one: "zadanie", few: "zadania", many: "zadań")
+    }
+
     /// "1 startuje", "3 startują", "5 startuje".
     static func startingCount(_ n: Int) -> String {
         guard polish else { return "\(n) starting" }
         return "\(n) " + plural(n, one: "startuje", few: "startują", many: "startuje")
     }
 
-    static func status(_ s: String) -> String {
+    static func status(_ s: DisplayStatus) -> String {
         switch s {
-        case "running": return t("running", "działa")
-        case "unready": return t("not responding", "nie odpowiada")
-        case "starting": return t("starting", "startuje")
-        case "stopping": return t("stopping", "zatrzymuje się")
-        case "crashed": return t("crashed", "awaria")
-        case "blocked": return t("blocked", "zablokowany")
-        case "exited": return t("exited", "zakończony")
-        case "done": return t("done", "wykonane")
-        case "external": return t("external", "zewnętrzny")
-        default: return t("stopped", "zatrzymany")
+        case .running: return t("running", "działa")
+        case .unready: return t("not responding", "nie odpowiada")
+        case .starting: return t("starting", "startuje")
+        case .stopping: return t("stopping", "zatrzymuje się")
+        case .crashed: return t("crashed", "awaria")
+        case .blocked: return t("blocked", "zablokowany")
+        case .exited: return t("exited", "zakończony")
+        case .done: return t("done", "wykonane")
+        case .external: return t("external", "zewnętrzny")
+        case .stopped: return t("stopped", "zatrzymany")
+        case .unknown(let raw): return raw
         }
     }
 }
@@ -140,15 +147,15 @@ struct ProjectTile: View {
 }
 
 struct Lamp: View {
-    let status: String
+    let status: DisplayStatus
 
     var body: some View {
         let size: CGFloat = 9
         Group {
             switch status {
-            case "running":
+            case .running:
                 Circle().fill(Color.green)
-            case "starting", "stopping":
+            case .starting, .stopping:
                 // The pulse animates only this opacity. A repeating
                 // withAnimation would also repeat every layout change made
                 // in the same update, such as the rows of a list that
@@ -157,15 +164,15 @@ struct Lamp: View {
                     .phaseAnimator([1.0, 0.45]) { lamp, opacity in
                         lamp.opacity(opacity)
                     } animation: { _ in .easeInOut(duration: 0.9) }
-            case "unready":
+            case .unready:
                 Circle().fill(Color.orange)
-            case "crashed", "blocked":
+            case .crashed, .blocked:
                 Circle().fill(Color.red)
-            case "external":
+            case .external:
                 Circle().strokeBorder(Color.blue, lineWidth: 1.6)
-            case "done":
+            case .done:
                 Circle().strokeBorder(Color.green, lineWidth: 1.6)
-            default:
+            case .stopped, .exited, .unknown:
                 Circle().strokeBorder(Color.secondary.opacity(0.7), lineWidth: 1.4)
             }
         }
@@ -196,6 +203,13 @@ struct MenuPanel: View {
         .onAppear {
             launchAtLogin = LoginItem.isEnabled
             iconStyle = AppIconStyle.current
+            // The panel outlives its popover, which closes without an end of hover.
+            hovered = nil
+        }
+        .onDisappear { hovered = nil }
+        .onReceive(NotificationCenter.default.publisher(for: .appSettingsChanged)) { _ in
+            launchAtLogin = LoginItem.isEnabled
+            iconStyle = AppIconStyle.current
         }
     }
 
@@ -220,16 +234,18 @@ struct MenuPanel: View {
 
     private var summaryText: String {
         let s = store.summary
-        switch store.connection {
+        switch store.daemon.phase {
         case .connecting: return L.t("Connecting...", "Łączenie...")
-        case .offline:
-            if store.daemonStopped { return L.t("Daemon stopped", "Demon zatrzymany") }
-            if store.configError != nil { return L.t("Config error", "Błąd konfiguracji") }
-            return L.t("Daemon not reachable", "Brak połączenia z demonem")
+        case .stopped: return L.t("Daemon stopped", "Demon zatrzymany")
+        case .notRunning(configError: _?): return L.t("Config error", "Błąd konfiguracji")
+        case .notRunning(configError: nil), .refused, .unreachable: return L.t("Daemon not reachable", "Brak połączenia z demonem")
         case .connected: break
         }
-        if s.total == 0 { return L.t("No servers yet", "Brak serwerów") }
-        var parts = [L.t("\(s.running) of \(s.total) running", "\(s.running) z \(s.total) działa")]
+        if store.servers.isEmpty { return L.t("No servers yet", "Brak serwerów") }
+        // Tasks only (oneshot): no servers to count as running.
+        var parts = [s.total > 0
+            ? L.t("\(s.running) of \(s.total) running", "\(s.running) z \(s.total) działa")
+            : L.taskCount(store.servers.count)]
         if s.crashed > 0 { parts.append(L.crashedCount(s.crashed)) }
         if s.containerIssues > 0 { parts.append(L.containerIssueCount(s.containerIssues)) }
         if s.unready > 0 { parts.append(L.unreadyCount(s.unready)) }
@@ -242,9 +258,9 @@ struct MenuPanel: View {
             Button(L.t("Open Dashboard", "Otwórz panel")) { actions.openDashboard(nil) }
             Divider()
             Button(L.t("Start All", "Uruchom wszystkie")) { store.bulk("start") }
-                .disabled(store.connection != .connected)
+                .disabled(!store.connected)
             Button(L.t("Stop All", "Zatrzymaj wszystkie")) { store.bulk("stop") }
-                .disabled(store.connection != .connected || store.summary.running + store.summary.starting == 0)
+                .disabled(!store.connected || !store.servers.contains(where: \.canStop))
             Divider()
             Button(L.t("Edit Configuration", "Edytuj konfigurację")) { store.open("config") }
             Button(L.t("Show Logs Folder", "Pokaż folder logów")) { store.open("logs") }
@@ -254,13 +270,11 @@ struct MenuPanel: View {
                     get: { launchAtLogin },
                     set: { on in
                         LoginItem.set(on) { err in store.lastError = err }
-                        launchAtLogin = LoginItem.isEnabled
                     }))
                 Picker(L.t("App Icon", "Ikona aplikacji"), selection: Binding(
                     get: { iconStyle },
                     set: { style in
                         AppIconStyle.current = style
-                        iconStyle = style
                     })) {
                     ForEach(AppIconStyle.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
@@ -268,7 +282,7 @@ struct MenuPanel: View {
                 Button(L.t("Connect Coding Agents...", "Podłącz agentów kodujących...")) { actions.connectAgents() }
             }
             Divider()
-            if store.daemonStopped {
+            if store.daemon.phase == .stopped {
                 Button(L.t("Start Daemon", "Uruchom demona")) { store.startDaemon() }
             } else {
                 Button(L.t("Restart Daemon", "Uruchom ponownie demona")) { store.restartDaemon() }
@@ -291,42 +305,43 @@ struct MenuPanel: View {
     // MARK: banners
 
     @ViewBuilder private var banners: some View {
-        if case .offline(let msg) = store.connection, !store.daemonStopped, !store.daemonRefused, store.configError == nil {
-            banner(icon: "bolt.horizontal.circle", text: L.t("Starting the daemon... ", "Uruchamianie demona... ") + msg, tint: .orange)
-        }
+        if let b = store.banner { daemonBanner(b) }
         if let remote = store.remote {
             banner(icon: "desktopcomputer", text: L.t("Dashboard shows \(remote.peer.name)", "Panel pokazuje \(remote.peer.name)"), tint: .purple,
                    button: (L.t("Disconnect", "Rozłącz"), { Task { _ = await store.disconnectRemote() } }))
         }
-        if store.daemonStopped {
+        if let err = store.lastError {
+            banner(icon: "xmark.octagon", text: err, tint: .red, button: (L.t("Dismiss", "Zamknij"), { store.lastError = nil }))
+        }
+    }
+
+    @ViewBuilder private func daemonBanner(_ b: DaemonModel.Banner) -> some View {
+        switch b {
+        case .starting(let msg):
+            banner(icon: "bolt.horizontal.circle", text: L.t("Starting the daemon... ", "Uruchamianie demona... ") + msg, tint: .orange)
+        case .stopped:
             banner(icon: "pause.circle", text: L.t("The daemon is stopped. Servers are not running.", "Demon jest zatrzymany. Serwery nie działają."), tint: .secondary,
                    button: (L.t("Start", "Uruchom"), { store.startDaemon() }))
-        }
-        if let err = store.configError {
+        case .configError(let err):
             banner(icon: "exclamationmark.triangle", text: L.t("Config error: ", "Błąd konfiguracji: ") + err, tint: .red,
                    button: (L.t("Edit", "Edytuj"), { store.open("config") }))
-        }
-        if store.daemonRefused {
-            let running = store.daemonVersion.map { " (\($0))" } ?? ""
+        case .refused(let version):
+            let running = version.map { " (\($0))" } ?? ""
             banner(icon: "arrow.triangle.2.circlepath",
-                   text: L.t("The daemon\(running) does not accept this app's requests. Restarting replaces a daemon older than this app.",
-                             "Demon\(running) nie przyjmuje żądań tej aplikacji. Ponowne uruchomienie zastąpi demona starszego niż ta aplikacja."), tint: .blue,
+                   text: L.t("The daemon\(running) cannot work with this app. Restarting replaces a daemon older than this app.",
+                             "Demon\(running) nie może współpracować z tą aplikacją. Ponowne uruchomienie zastąpi demona starszego niż ta aplikacja."), tint: .blue,
                    button: (L.t("Restart", "Uruchom ponownie"), { store.restartDaemon() }))
-        }
-        if store.connection == .connected, store.versionDiffers, store.daemonNewer, let running = store.daemonVersion {
+        case .newer(let running):
             // Restarting from this app would be a downgrade, which the daemon refuses.
             banner(icon: "arrow.up.circle",
                    text: L.t("The daemon runs version \(running), newer than this app. Update the app, for example: brew upgrade --cask portside",
                              "Demon działa w wersji \(running), nowszej niż ta aplikacja. Zaktualizuj aplikację, na przykład: brew upgrade --cask portside"),
                    tint: .blue, button: nil)
-        } else if store.connection == .connected, store.versionDiffers, let running = store.daemonVersion {
+        case let .differs(running, failure):
             banner(icon: "arrow.triangle.2.circlepath",
                    text: L.t("The daemon runs version \(running), which differs from this app.", "Demon działa w wersji \(running), innej niż ta aplikacja.")
-                       + (store.upgradeError.map { L.t(" Updating it failed: ", " Nie udało się go zaktualizować: ") + $0 } ?? ""), tint: .blue,
+                       + (failure.map { L.t(" Updating it failed: ", " Nie udało się go zaktualizować: ") + $0 } ?? ""), tint: .blue,
                    button: (L.t("Restart", "Uruchom ponownie"), { store.restartDaemon() }))
-        }
-        if let err = store.lastError {
-            banner(icon: "xmark.octagon", text: err, tint: .red, button: (L.t("Dismiss", "Zamknij"), { store.lastError = nil }))
         }
     }
 
@@ -347,7 +362,7 @@ struct MenuPanel: View {
     // MARK: server list
 
     @ViewBuilder private var content: some View {
-        if store.connection == .connected && store.servers.isEmpty {
+        if store.connected && store.servers.isEmpty {
             VStack(spacing: 8) {
                 Text(L.t("No servers yet", "Brak serwerów")).font(.system(size: 13, weight: .medium))
                 Text(L.t("Add projects in the dashboard, or run `portside scan --add`.",
@@ -358,12 +373,16 @@ struct MenuPanel: View {
             .frame(maxWidth: .infinity)
             .padding(24)
         } else if !store.servers.isEmpty {
+            // The scroll view is as tall as its rows up to the cap, measured
+            // from the rows themselves; a lazy stack would only estimate the
+            // rows it has not drawn, and the popover sizes from the first
+            // measurement.
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(store.sections, id: \.id) { section in
                         // Ungrouped servers get a header only when groups exist above them.
                         if section.group != nil || store.sections.count > 1 {
-                            sectionHeader(section.group, section.servers)
+                            sectionHeader(section)
                         }
                         ForEach(section.servers) { server in
                             row(server)
@@ -372,41 +391,32 @@ struct MenuPanel: View {
                 }
                 .padding(.vertical, 6)
             }
-            .frame(height: listHeight)
+            .frame(maxHeight: 520)
             // Without a daemon the last known rows stay for orientation, without actions.
-            .disabled(store.connection != .connected)
-            .opacity(store.connection == .connected ? 1 : 0.45)
+            .disabled(!store.connected)
+            .opacity(store.connected ? 1 : 0.45)
         }
     }
 
-    /// Fits the list to its rows up to a cap; a ScrollView in a popover has no
-    /// natural height of its own.
-    private var listHeight: CGFloat {
-        let sections = store.sections
-        let headers = sections.filter { $0.group != nil || sections.count > 1 }.count
-        let rows = store.servers.count
-        return min(CGFloat(rows) * 38 + CGFloat(headers) * 29 + 12, 520)
-    }
-
-    private func sectionHeader(_ group: String?, _ servers: [Server]) -> some View {
+    private func sectionHeader(_ section: Store.Section) -> some View {
         // Servers only, as the dashboard counts them: tasks run to completion.
-        let counted = servers.filter { $0.oneshot != true }
-        let running = counted.filter { $0.status == "running" }.count
-        let title = group ?? L.t("Other", "Pozostałe")
+        let counted = section.servers.filter { $0.oneshot != true }
+        let running = counted.filter { $0.display == .running }.count
+        let title = section.group ?? L.t("Other", "Pozostałe")
         return HStack(spacing: 6) {
             Text(title.uppercased()).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-            Text(verbatim: "\(running)/\(counted.count)").font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.tertiary)
+            if !counted.isEmpty {
+                Text(verbatim: "\(running)/\(counted.count)").font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.tertiary)
+            }
             Spacer()
-            if let group {
-                // Stop while any member has a process, also one still starting.
-                let stops = servers.contains(where: \.isAlive)
-                Button {
-                    store.bulk(stops ? "stop" : "start", names: [group])
-                } label: {
-                    Image(systemName: stops ? "stop.fill" : "play.fill").font(.system(size: 9))
+            if let group = section.group {
+                // Stop while a stop has something to do for any member, else
+                // Start while a start has, as the daemon counts them.
+                if section.actions.stop > 0 {
+                    groupButton("stop.fill", L.t("Stop group", "Zatrzymaj grupę")) { store.bulk("stop", group: group) }
+                } else if section.actions.start > 0 {
+                    groupButton("play.fill", L.t("Start group", "Uruchom grupę")) { store.bulk("start", group: group) }
                 }
-                .buttonStyle(.borderless)
-                .help(stops ? L.t("Stop group", "Zatrzymaj grupę") : L.t("Start group", "Uruchom grupę"))
             }
         }
         .padding(.horizontal, 14)
@@ -414,9 +424,17 @@ struct MenuPanel: View {
         .padding(.bottom, 3)
     }
 
+    private func groupButton(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 9))
+        }
+        .buttonStyle(.borderless)
+        .help(help)
+    }
+
     private func row(_ v: Server) -> some View {
-        let status = v.displayStatus
-        let isHovered = hovered == v.name && store.connection == .connected
+        let status = v.display
+        let isHovered = hovered == v.name && store.connected
         let issues = store.containerIssues[v.name] ?? []
         return HStack(spacing: 9) {
             Lamp(status: status)
@@ -425,7 +443,7 @@ struct MenuPanel: View {
                 Text(v.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Text(issues.isEmpty ? detail(v) : issues.map { "\($0.shortName) \($0.problem)" }.joined(separator: ", "))
                     .font(.system(size: 10.5))
-                    .foregroundStyle(status == "crashed" || !issues.isEmpty ? Color.red : status == "unready" ? Color.orange : Color.secondary)
+                    .foregroundStyle(status == .crashed || !issues.isEmpty ? Color.red : status == .unready ? Color.orange : Color.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
@@ -441,7 +459,7 @@ struct MenuPanel: View {
         .background(isHovered ? Color.primary.opacity(0.07) : Color.clear)
         .contentShape(Rectangle())
         .onHover { hovered = $0 ? v.name : (hovered == v.name ? nil : hovered) }
-        .onTapGesture { if store.connection == .connected { actions.openDashboard(v.name) } }
+        .onTapGesture { if store.connected { actions.openDashboard(v.name) } }
         .contextMenu { contextMenu(v) }
         .help(v.dirDisplay)
     }
@@ -450,38 +468,43 @@ struct MenuPanel: View {
         if let from = store.forwardedFrom(v) {
             return L.t("port forwarded from \(from)", "port przekierowany z \(from)")
         }
-        switch v.displayStatus {
-        case "external":
+        switch v.display {
+        case .external:
             if let cmd = v.external?.command { return L.t("port held by \(cmd)", "port zajmuje \(cmd)") }
-            return L.status("external")
-        case "crashed", "blocked", "unready":
-            return v.note.map(L.note) ?? L.status(v.displayStatus)
-        case "running":
-            var parts = [L.status("running")]
+            return L.status(.external)
+        case .crashed, .blocked, .unready, .starting, .exited:
+            return v.note.map(L.note) ?? L.status(v.display)
+        case .running:
+            var parts = [L.status(.running)]
             if v.mem > 0 { parts.append(String(format: "%.0f MB", Double(v.mem) / 1_048_576)) }
             if v.stale == true { parts.append(L.t("restart to apply config", "zmieniona konfiguracja")) }
             if v.networkWarning == true { parts.append(L.t("may be reachable from the network", "może być dostępny z sieci")) }
             return parts.joined(separator: " · ")
-        default:
-            return L.status(v.displayStatus)
+        case .stopping, .stopped, .done, .unknown:
+            return L.status(v.display)
         }
     }
 
     @ViewBuilder private func rowButtons(_ v: Server) -> some View {
         HStack(spacing: 2) {
-            if v.status == "running", let url = v.url {
+            if v.isUp, let url = v.url {
                 iconButton("arrow.up.right.square", L.t("Open in browser", "Otwórz w przeglądarce")) { actions.openURL(url) }
             }
-            if v.isAlive {
-                iconButton("arrow.clockwise", L.t("Restart", "Uruchom ponownie")) { store.perform("restart", v.name) }
-                iconButton("stop.fill", L.t("Stop", "Zatrzymaj")) { store.perform("stop", v.name) }
-            } else if v.external != nil, store.forwardedFrom(v) == nil {
-                iconButton("arrow.right.circle", L.t("Stop the other process and start", "Zatrzymaj proces zajmujący port i uruchom")) {
-                    store.perform("start", v.name, takeover: true)
+            if v.canStop, !v.heldWhileRetrying {
+                if v.canRestart {
+                    iconButton("arrow.clockwise", L.t("Restart", "Uruchom ponownie")) { store.perform("restart", v.name) }
                 }
-            } else {
-                iconButton("play.fill", L.t("Start", "Uruchom")) { store.perform("start", v.name) }
+                iconButton("stop.fill", L.t("Stop", "Zatrzymaj")) { store.perform("stop", v.name) }
+            } else if v.canStart || v.heldWhileRetrying {
+                if v.external != nil, store.forwardedFrom(v) == nil {
+                    iconButton("arrow.right.circle", L.t("Stop the other process and start", "Zatrzymaj proces zajmujący port i uruchom")) {
+                        store.perform("start", v.name, takeover: true)
+                    }
+                } else {
+                    iconButton("play.fill", L.t("Start", "Uruchom")) { store.perform("start", v.name) }
+                }
             }
+            // Otherwise it is stopping: nothing to do until it has stopped.
             iconButton("terminal", L.t("Show logs", "Pokaż logi")) { actions.openLogs(v.name) }
         }
     }
@@ -506,15 +529,22 @@ struct MenuPanel: View {
             Button(L.t("Copy URL", "Kopiuj adres")) { actions.copy(url) }
         }
         Divider()
-        if v.isAlive {
-            Button(L.t("Restart", "Uruchom ponownie")) { store.perform("restart", v.name) }
+        if v.canStop {
+            if v.canRestart {
+                Button(L.t("Restart", "Uruchom ponownie")) { store.perform("restart", v.name) }
+            }
             Button(L.t("Stop", "Zatrzymaj")) { store.perform("stop", v.name) }
-        } else {
+            if v.heldWhileRetrying, store.forwardedFrom(v) == nil {
+                Button(L.t("Stop the Other Process and Start", "Zatrzymaj proces zajmujący port i uruchom")) { store.perform("start", v.name, takeover: true) }
+            }
+        } else if v.canStart {
             Button(L.t("Start", "Uruchom")) { store.perform("start", v.name) }
             // The daemon frees a forwarded port itself; only a foreign holder needs a takeover.
             if v.external != nil, store.forwardedFrom(v) == nil {
                 Button(L.t("Stop the Other Process and Start", "Zatrzymaj proces zajmujący port i uruchom")) { store.perform("start", v.name, takeover: true) }
             }
+        } else {
+            Button(L.t("Stopping...", "Zatrzymywanie...")) {}.disabled(true)
         }
         Divider()
         Button(L.t("Show Logs", "Pokaż logi")) { actions.openLogs(v.name) }
@@ -544,7 +574,7 @@ struct MenuPanel: View {
     private var totals: String {
         let cpu = store.servers.reduce(0) { $0 + $1.cpu }
         let mem = store.servers.reduce(Int64(0)) { $0 + $1.mem }
-        guard store.connection == .connected, mem > 0 else { return "" }
+        guard store.connected, mem > 0 else { return "" }
         let memText = mem >= 1 << 30 ? String(format: "%.1f GB", Double(mem) / 1_073_741_824) : String(format: "%.0f MB", Double(mem) / 1_048_576)
         return String(format: "CPU %.0f%% · ", cpu) + memText
     }

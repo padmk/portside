@@ -28,10 +28,10 @@ import { buildSections, setLayout } from '../overview/overviewState'
 import { openContainers } from '../../state/route'
 import { closeDialog, openAddServer, openDialog } from '../../state/ui'
 import { Dialog } from '../../ui/Dialog'
-import { bulk, groupKey, groupTargets, restartServer, startServer, stopAll, stopServer } from '../servers/actions'
+import { bulk, groupAction, groupActionsOf, restartServer, startServer, stopAll, stopServer } from '../servers/actions'
 import { viewLogs } from '../servers/StateActions'
 import { disconnectRemote } from '../remote/actions'
-import { bareUrl, canStop, hasProcess, isUp } from '../servers/format'
+import { bareUrl } from '../servers/format'
 import { fuzzy } from './fuzzy'
 import './palette.css'
 
@@ -73,24 +73,24 @@ function buildCommands(state: State, t: Translate, locale: string): Command[] {
   ]
   for (const v of state.servers) {
     const hint = v.group ?? ''
-    if (canStop(v)) {
+    if (v.canStop) {
       cmds.push({ id: `stop:${v.name}`, label: t('palette.stop', { name: v.name }), hint, icon: <Square size={14} />, run: () => void stopServer(v.name) })
-      cmds.push({ id: `restart:${v.name}`, label: t('palette.restart', { name: v.name }), hint, icon: <RotateCw size={14} />, run: () => void restartServer(v.name) })
-    } else if (!hasProcess(v)) {
+      if (v.canRestart) cmds.push({ id: `restart:${v.name}`, label: t('palette.restart', { name: v.name }), hint, icon: <RotateCw size={14} />, run: () => void restartServer(v.name) })
+    } else if (v.canStart) {
       cmds.push({ id: `start:${v.name}`, label: t('palette.start', { name: v.name }), hint, icon: <Play size={15} />, run: () => void startServer(v.name) })
     }
     cmds.push({ id: `open:${v.name}`, label: t('palette.open', { name: v.name }), hint, icon: <SquareTerminal size={15} />, run: () => viewLogs(v.name) })
-    if (v.url && isUp(v)) {
+    if (v.url && v.isUp) {
       cmds.push({ id: `browse:${v.name}`, label: t('palette.browse', { name: v.name }), hint: v.alias ? bareUrl(v.alias) : '', icon: <ExternalLink size={14} />, run: () => window.open(v.url, '_blank', 'noreferrer') })
     }
   }
   for (const s of buildSections(state.servers, state.groups, '', null)) {
     if (s.group === null) continue
     const name = s.group
-    const targets = groupTargets(s.all)
+    const actions = groupActionsOf(state.groupActions, name)
     const group = (action: BulkAction, label: Key, icon: ReactNode) => {
-      if (targets[action].length === 0) return
-      cmds.push({ id: `${action}Group:${name}`, label: t(label, { name }), icon, bulk: true, run: () => void bulk(groupKey(name), action, { names: targets[action] }) })
+      if (actions[action] === 0) return
+      cmds.push({ id: `${action}Group:${name}`, label: t(label, { name }), icon, bulk: true, run: () => void groupAction(name, action) })
     }
     group('start', 'palette.startGroup', <Play size={15} />)
     group('restart', 'palette.restartGroup', <RotateCw size={14} />)

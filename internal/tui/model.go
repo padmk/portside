@@ -94,9 +94,11 @@ type model struct {
 	// other than normal and gets its keys; -1 for the command line.
 	modeOwner int
 
-	// ops holds the operation in progress on each item; opSeq numbers
-	// them.
+	// ops holds the operation in progress on each item and stops the
+	// servers' stops, apart from it: a Stop the daemon offers (CanStop)
+	// cancels a start or restart still in progress. opSeq numbers them.
 	ops   map[ui.Selection]op
+	stops map[ui.Selection]op
 	opSeq int
 	// stateFilter is the display state the servers list is filtered to.
 	stateFilter string
@@ -152,6 +154,7 @@ func newModel(c *client.Client, stream *live.Stream, session ui.Session, p prefs
 		right:     right,
 		modeOwner: -1,
 		ops:       map[ui.Selection]op{},
+		stops:     map[ui.Selection]op{},
 	}
 	m.sys.Local = c
 	m.restyle()

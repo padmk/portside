@@ -82,9 +82,12 @@ func (s *Server) routes() {
 
 // Health identifies the daemon to clients probing the port.
 type Health struct {
-	App       string    `json:"app"`
-	Name      string    `json:"name"`
-	Version   string    `json:"version"`
+	App     string `json:"app"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	// API is the API version the daemon serves (APIVersion); 0 from a
+	// daemon older than API versions.
+	API       int       `json:"api"`
 	PID       int       `json:"pid"`
 	Port      int       `json:"port"`
 	StartedAt time.Time `json:"startedAt"`
@@ -97,7 +100,7 @@ type Health struct {
 }
 
 func (s *Server) healthInfo() Health {
-	return Health{App: app.ID, Name: app.Name, Version: app.Version, PID: os.Getpid(), Port: s.opt.Port, StartedAt: s.started,
+	return Health{App: app.ID, Name: app.Name, Version: app.Version, API: APIVersion, PID: os.Getpid(), Port: s.opt.Port, StartedAt: s.started,
 		SampleIntervalMs:     int(supervisor.SampleInterval / time.Millisecond),
 		IdleSampleIntervalMs: int(supervisor.IdleSampleInterval / time.Millisecond)}
 }
@@ -113,7 +116,11 @@ type State struct {
 	Config   ConfigInfo        `json:"config"`
 	Servers  []supervisor.View `json:"servers"`
 	Groups   []string          `json:"groups"`
-	Docker   docker.State      `json:"docker"`
+	// GroupActions is, for each group the servers are in ("" for those
+	// without one), how many members each group action applies to, so
+	// clients offer a group's actions without picking its members.
+	GroupActions map[string]supervisor.GroupActions `json:"groupActions"`
+	Docker       docker.State                       `json:"docker"`
 	// Remote is the connection to another device, null when there is none.
 	Remote *remote.Info `json:"remote"`
 	// Paired lists the devices paired with this computer and whether each is
@@ -155,11 +162,12 @@ func (s *Server) snapshot(r *http.Request) State {
 			Revision:    s.configRevision(),
 			Notify:      cfg.Notify,
 		},
-		Servers: views,
-		Groups:  cfg.Groups(),
-		Docker:  s.dockerState(views),
-		Remote:  s.opt.Remote.Info(),
-		Paired:  paired,
+		Servers:      views,
+		Groups:       cfg.Groups(),
+		GroupActions: supervisor.GroupActionsOf(views),
+		Docker:       s.dockerState(views),
+		Remote:       s.opt.Remote.Info(),
+		Paired:       paired,
 	}
 }
 
@@ -401,9 +409,15 @@ func (s *Server) ensure(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.view(name))
 }
 
+// bulkBody is a bulk action's request: its targets are every server
+// (All), or the servers that Names and Servers name (see config.Targets)
+// together with the members of Groups the action applies to
+// (Supervisor.GroupTargets).
 type bulkBody struct {
 	Action   string   `json:"action"`
-	Names    []string `json:"names"` // server or group names
+	Names    []string `json:"names"`   // each a server or a group
+	Servers  []string `json:"servers"` // exact server names
+	Groups   []string `json:"groups"`  // group names, "" for the servers without one
 	All      bool     `json:"all"`
 	Takeover bool     `json:"takeover"`
 }
@@ -429,9 +443,21 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var err error
-		if names, err = s.resolve(cfg, body.Names); err != nil {
+		if names, err = s.resolve(cfg, config.Targets{Names: body.Names, Servers: body.Servers}); err != nil {
 			fail(w, http.StatusNotFound, err)
 			return
+		}
+		if len(body.Groups) > 0 {
+			members, err := s.sup.GroupTargets(body.Groups, body.Action)
+			if err != nil {
+				fail(w, http.StatusNotFound, err)
+				return
+			}
+			for _, n := range members {
+				if !slices.Contains(names, n) {
+					names = append(names, n)
+				}
+			}
 		}
 	}
 	res := make([]bulkResult, len(names))
@@ -459,35 +485,8 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 	case "stop":
 		parallel(s.sup.Dismiss)
 	case "restart":
-		// Stop everything first, then start in dependency order, so a
-		// dependent never comes up against a dependency about to go down.
-		// Each start follows its own stop only: a Stop or Start asked for
-		// meanwhile wins.
-		stops := make([]supervisor.RestartStop, len(names))
-		var stopsMu sync.Mutex
-		parallel(func(n string) error { //nolint:contextcheck // a stop and the hooks it runs outlive the request, as with Stop
-			st, err := s.sup.StopForRestart(n)
-			stopsMu.Lock()
-			stops[slices.Index(names, n)] = st
-			stopsMu.Unlock()
-			return err
-		})
-		// Taken after the stops, which settle tasks: a stop is not a run
-		// of this request.
-		opt.Since = time.Now()
-		idx := map[string]int{}
-		for i, n := range names {
-			idx[n] = i
-		}
-		for _, n := range cfg.WithDeps(names) {
-			i, selected := idx[n]
-			if !selected {
-				continue
-			}
-			if res[i].Error != "" {
-				continue // its stop failed
-			}
-			if err := s.sup.StartAfterStop(n, opt, stops[i]); err != nil { //nolint:contextcheck // a start and the hooks it runs outlive the request, as with Start
+		for i, err := range s.sup.RestartTogether(names, opt) { //nolint:contextcheck // the stops, starts and the hooks they run outlive the request, as with Stop and Start
+			if err != nil {
 				res[i].Error = err.Error()
 			}
 		}
@@ -498,25 +497,26 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"results": res})
 }
 
-// resolve expands server and group names like Config.Resolve, and also
-// accepts temporary servers, which come after the configured ones.
-func (s *Server) resolve(cfg *config.Config, targets []string) ([]string, error) {
-	var configured, temporary []string
-	for _, t := range targets {
-		if s.sup.IsTemporary(t) {
-			if !slices.Contains(temporary, t) {
-				temporary = append(temporary, t)
+// resolve expands t like Config.Resolve, and also accepts temporary
+// servers by their exact name (in Names or Servers), which come after the
+// configured ones.
+func (s *Server) resolve(cfg *config.Config, t config.Targets) ([]string, error) {
+	var temporary []string
+	configured := func(names []string) []string {
+		var out []string
+		for _, n := range names {
+			if !s.sup.IsTemporary(n) {
+				out = append(out, n)
+			} else if !slices.Contains(temporary, n) {
+				temporary = append(temporary, n)
 			}
-		} else {
-			configured = append(configured, t)
 		}
+		return out
 	}
-	var names []string
-	if len(configured) > 0 {
-		var err error
-		if names, err = cfg.Resolve(configured); err != nil {
-			return nil, err
-		}
+	t.Names, t.Servers = configured(t.Names), configured(t.Servers)
+	names, err := cfg.Resolve(t)
+	if err != nil {
+		return nil, err
 	}
 	return append(names, temporary...), nil
 }

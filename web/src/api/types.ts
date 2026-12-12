@@ -1,5 +1,12 @@
 export type Status = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed' | 'exited' | 'blocked'
 
+/**
+ * The status a server is displayed with: its status, or `external` for a stopped server whose port
+ * another process holds, `unready` for a running one that stopped answering on its port or health
+ * path, `done` for a task whose last run succeeded.
+ */
+export type DisplayStatus = Status | 'unready' | 'done' | 'external'
+
 export type RestartPolicy = 'no' | 'on-failure' | 'always'
 
 export interface Listener {
@@ -70,6 +77,8 @@ export interface ServerView {
   restartPending?: boolean
   /** The pending restart is a retry after `retry_after`, scheduled once the automatic restarts gave up. */
   retrying?: boolean
+  /** A stopping server starts again once its process exits: the stop is a restart's, or a start was asked for meanwhile. */
+  startFollows?: boolean
   /** Ports the process tree listens on, when they differ from the configured port. */
   listenPorts?: number[]
   /** A copy of the configured server `origin` running in the checkout `worktree`; not in the config file. */
@@ -84,12 +93,37 @@ export interface ServerView {
   lan?: boolean
   /** The tool its command starts, such as vite or django, while networkWarning is set; picks the fix. */
   kind?: string
+  // The daemon's rules for the server (View in internal/supervisor/view.go); every daemon the
+  // dashboard reads sends them (MIN_API in state/live.ts).
+  /** The status to show. */
+  display: DisplayStatus
+  /** A process runs, stops, or starts with its process launched; a start still waiting has none. */
+  hasProcess: boolean
+  /** The process runs and is not shutting down: its address opens and its terminal takes input. */
+  isUp: boolean
+  /** A start has something to do: no process runs and no start is under way. */
+  canStart: boolean
+  /** A stop has something to do: a process runs that is not stopping, a start is under way, or a start is to follow, which the stop cancels. */
+  canStop: boolean
+  /** A restart has something to do: as canStop, except for a stopping server. */
+  canRestart: boolean
+  /** Another process holds the port while the server waits for its automatic restart or retry: taking the port over starts it. */
+  heldWhileRetrying: boolean
+}
+
+/** How many members of a group each group action applies to, as the daemon picks them. */
+export interface GroupActions {
+  start: number
+  stop: number
+  restart: number
 }
 
 export interface Health {
   app: string
   name: string
   version: string
+  /** The API version the daemon serves; absent from a daemon older than API versions. */
+  api?: number
   pid: number
   port: number
   startedAt: string
@@ -117,6 +151,8 @@ export interface State {
   config: ConfigInfo
   servers: ServerView[]
   groups: string[]
+  /** For each group the servers are in ('' for those without one), what its actions apply to. */
+  groupActions: Record<string, GroupActions>
   docker: DockerState
   /** Set while this computer shows another computer's dashboard. */
   remote?: RemoteConnection | null
@@ -344,6 +380,12 @@ export interface AgentResult {
 }
 
 export type BulkAction = 'start' | 'stop' | 'restart'
+
+/**
+ * What a bulk action applies to: every server, exact servers, or groups ('' the servers without
+ * one), whose members the daemon picks.
+ */
+export type BulkTarget = { all: true } | { servers: string[] } | { groups: string[] }
 
 export interface BulkResult {
   name: string

@@ -1,5 +1,4 @@
-import type { ServerView } from '../../api/types'
-import { displayStatus, type DisplayStatus } from '../../ui/Lamp'
+import type { DisplayStatus, ServerView } from '../../api/types'
 
 export type StatusGroupId = 'running' | 'unready' | 'starting' | 'crashed' | 'external' | 'stopped'
 
@@ -13,7 +12,7 @@ export const STATUS_GROUPS: { id: StatusGroupId; members: DisplayStatus[]; lamp:
 ]
 
 export const groupOf = (v: ServerView): StatusGroupId =>
-  STATUS_GROUPS.find((g) => g.members.includes(displayStatus(v)))?.id ?? 'stopped'
+  STATUS_GROUPS.find((g) => g.members.includes(v.display))?.id ?? 'stopped'
 
 export function countsOf(servers: ServerView[]): Record<StatusGroupId, number> {
   const out = { running: 0, unready: 0, starting: 0, crashed: 0, external: 0, stopped: 0 }

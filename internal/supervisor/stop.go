@@ -10,28 +10,29 @@ import (
 // Stop ends a server gracefully: Ctrl-C to its process group, then SIGTERM,
 // then SIGKILL. It returns when the process has exited.
 func (s *Supervisor) Stop(name string) error {
-	_, err := s.StopForRestart(name)
+	_, err := s.stop(name, false)
 	return err
 }
 
-// StopForRestart is Stop that also returns the stop it made, which
-// StartAfterStop follows with the restart's start.
-func (s *Supervisor) StopForRestart(name string) (RestartStop, error) {
+// stop ends name's run and returns once it has ended. With restart it is a
+// restart's stop: the server then waits in the starting phase for
+// startRestart to launch the restart's start with the stop it returns.
+func (s *Supervisor) stop(name string, restart bool) (restartStop, error) {
 	s.mu.Lock()
 	p, ok := s.procs[name]
 	if !ok {
 		s.mu.Unlock()
-		return RestartStop{}, fmt.Errorf("unknown server %q", name)
+		return restartStop{}, fmt.Errorf("unknown server %q", name)
 	}
 	// The servers and the state are already handed to the new daemon,
 	// which would not see this stop; like a start, it waits for the end.
 	if s.closing && s.handoff {
 		s.mu.Unlock()
-		return RestartStop{}, errors.New("the daemon is upgrading in place; try again in a moment")
+		return restartStop{}, errors.New("the daemon is upgrading in place; try again in a moment")
 	}
 	p.retries = 0
-	effs := s.transitionLocked(p, evStop{})
-	st := RestartStop{p: p, seq: p.startSeq}
+	effs := s.transitionLocked(p, evStop{restart: restart})
+	st := restartStop{p: p, seq: p.startSeq}
 	// Without an end of its own to wait for, a stop waits for the one
 	// under way: a second Ctrl-C would make tools such as docker compose
 	// abort their own graceful shutdown. That is also one still ending the
@@ -48,9 +49,11 @@ func (s *Supervisor) StopForRestart(name string) (RestartStop, error) {
 	return st, nil
 }
 
-// RestartStop is a stop that a restart follows with its start: the server,
-// with the startSeq the stop left it, which a later Start or Stop changes.
-type RestartStop struct {
+// restartStop is a restart's stop, which startRestart follows with its
+// start: the server, with the startSeq the stop left it, which is the
+// token of the start it waits with and which a later Start or Stop
+// changes.
+type restartStop struct {
 	p   *proc
 	seq int
 }
@@ -62,6 +65,10 @@ type RestartStop struct {
 type stopRequest struct {
 	cause stopCause
 	note  string // why memory_limit stopped it
+	// restart marks a restart's stop: once the run has ended, the server
+	// waits in the starting phase for the restart's start. A Stop
+	// meanwhile clears it.
+	restart bool
 }
 
 type stopCause int

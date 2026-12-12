@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,29 @@ import (
 // snapshots written and the writes that timed out.
 func eventsDaemon(t *testing.T, snapshots int, size int) (c *client.Client, written, failed *atomic.Int32) {
 	t.Helper()
+	written, failed = new(atomic.Int32), new(atomic.Int32)
+	c = fakeDaemon(t, func(r *http.Request, ws *websocket.Conn) {
+		pad := strings.Repeat("x", size)
+		for i := range snapshots {
+			data, _ := json.Marshal(server.State{Daemon: server.Health{Version: "test", API: server.APIVersion}, Groups: []string{strconv.Itoa(i), pad}})
+			ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+			err := ws.Write(ctx, websocket.MessageText, data)
+			cancel()
+			if err != nil {
+				failed.Add(1)
+				return
+			}
+			written.Add(1)
+		}
+		<-r.Context().Done()
+	})
+	return c, written, failed
+}
+
+// fakeDaemon answers the handshake as the daemon does and serves each
+// /api/events connection with events.
+func fakeDaemon(t *testing.T, events func(r *http.Request, ws *websocket.Conn)) *client.Client {
+	t.Helper()
 	state := t.TempDir()
 	t.Setenv(app.Env("STATE_DIR"), state)
 	token := signing.RandomHex(32)
@@ -37,7 +61,6 @@ func eventsDaemon(t *testing.T, snapshots int, size int) (c *client.Client, writ
 		t.Fatal(err)
 	}
 	epoch := signing.NewEpoch()
-	written, failed = new(atomic.Int32), new(atomic.Int32)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/health":
@@ -55,19 +78,7 @@ func eventsDaemon(t *testing.T, snapshots int, size int) (c *client.Client, writ
 				return
 			}
 			defer ws.CloseNow()
-			pad := strings.Repeat("x", size)
-			for i := range snapshots {
-				data, _ := json.Marshal(server.State{Groups: []string{strconv.Itoa(i), pad}})
-				ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
-				err := ws.Write(ctx, websocket.MessageText, data)
-				cancel()
-				if err != nil {
-					failed.Add(1)
-					return
-				}
-				written.Add(1)
-			}
-			<-r.Context().Done()
+			events(r, ws)
 		default:
 			http.NotFound(w, r)
 		}
@@ -75,7 +86,63 @@ func eventsDaemon(t *testing.T, snapshots int, size int) (c *client.Client, writ
 	t.Cleanup(srv.Close)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	n, _ := strconv.Atoi(port)
-	return client.New(n), written, failed
+	return client.New(n)
+}
+
+// The stream drives only a daemon whose API this build reads: a frame
+// without a state (another computer that has not answered yet) is passed
+// over, and a daemon below server.MinAPI is a failed connection whose
+// error says how to update it, its state never shown.
+func TestStreamRefusesADaemonBelowTheMinimumAPI(t *testing.T) {
+	for _, api := range []int{0, server.APIVersion} {
+		t.Run(strconv.Itoa(api), func(t *testing.T) {
+			c := fakeDaemon(t, func(r *http.Request, ws *websocket.Conn) {
+				for _, frame := range []string{`{"remote":{"status":"connecting"}}`,
+					`{"daemon":{"version":"0.12.1","api":` + strconv.Itoa(api) + `},"servers":[{"name":"web","status":"running"}]}`} {
+					if ws.Write(r.Context(), websocket.MessageText, []byte(frame)) != nil {
+						return
+					}
+				}
+				<-r.Context().Done()
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			got := make(chan tea.Msg, 16)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				live.Run(ctx, c, func(msg tea.Msg) { got <- msg })
+			}()
+			defer func() { cancel(); <-done }()
+			// An older daemon's: the failure. A current one's: connected,
+			// then its state.
+			want := 2
+			if api == 0 {
+				want = 1
+			}
+			var first []tea.Msg
+			for len(first) < want {
+				select {
+				case msg := <-got:
+					first = append(first, msg)
+				case <-ctx.Done():
+					t.Fatalf("messages %#v", first)
+				}
+			}
+			conn, ok := first[0].(ui.ConnMsg)
+			if api == 0 {
+				var older *server.OlderAPIError
+				if !ok || conn.Connected || !errors.As(conn.Err, &older) || older.Version != "0.12.1" {
+					t.Fatalf("an older daemon gave %#v", first)
+				}
+				return
+			}
+			st, isState := first[1].(ui.StateMsg)
+			if !ok || !conn.Connected || !isState || st.State.Daemon.Version != "0.12.1" || len(st.State.Servers) != 1 {
+				t.Fatalf("a current daemon gave %#v", first)
+			}
+		})
+	}
 }
 
 // While the program reads no messages (the UI suspended for an attached

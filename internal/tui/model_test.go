@@ -34,14 +34,16 @@ func testModel(t *testing.T) *model {
 	m.env.Now = func() time.Time { return now }
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m.Update(ui.ConnMsg{Connected: true})
-	m.Update(ui.StateMsg{State: &server.State{Groups: []string{"shop"}, Servers: []supervisor.View{
+	servers := []supervisor.View{
 		{Name: "web", Group: "shop", Enabled: true, Status: supervisor.Running},
 		{Name: "api", Group: "shop", Enabled: true, Status: supervisor.Running},
 		{Name: "worker", Group: "shop", Enabled: true, Status: supervisor.Crashed},
 		{Name: "mailer", Group: "shop", Status: supervisor.Stopped},
 		{Name: "blog", Enabled: true, Status: supervisor.Stopped},
 		{Name: "chatty", Enabled: true, Status: supervisor.Running},
-	}}})
+	}
+	// The group actions as the daemon sends them with the state.
+	m.Update(ui.StateMsg{State: &server.State{Groups: []string{"shop"}, Servers: servers, GroupActions: supervisor.GroupActionsOf(servers)}})
 	return m
 }
 
@@ -278,13 +280,25 @@ func TestOperationsDoNotOverlap(t *testing.T) {
 		t.Fatalf("restart web: ops %v, pending %v", m.ops, m.env.Pending)
 	}
 	m.act("restart", web)
-	m.act("restart", ui.GroupItem("shop"))
 	if m.opSeq != first {
-		t.Fatalf("a second restart and a group restart over web started operations (%d)", m.opSeq)
+		t.Fatalf("a second restart of web started an operation (%d)", m.opSeq)
 	}
-	if m.notice == nil || m.notice.Text != "web is already restarting" {
+	if m.notice == nil || m.notice.Text != "restart web: already restarting" {
 		t.Errorf("notice %+v", m.notice)
 	}
+	// A group's operation is its header's: the daemon picks the members,
+	// and the same group verb is not sent twice while one is in progress.
+	shop := ui.GroupItem("shop")
+	m.act("restart", shop)
+	group := m.opSeq
+	if group != first+1 || m.ops[shop].id != group {
+		t.Fatalf("restart group shop: ops %v", m.ops)
+	}
+	m.act("restart", shop)
+	if m.opSeq != group || m.notice == nil || m.notice.Text != "group shop is already restarting" {
+		t.Errorf("a second group restart: operations %d, notice %+v", m.opSeq, m.notice)
+	}
+	m.Update(ui.OpDoneMsg{ID: group, Items: []ui.Selection{shop}})
 	// The first completes and a second restart follows; a late reply of
 	// the first must not clear the second's mark.
 	m.Update(ui.OpDoneMsg{ID: first, Items: []ui.Selection{web}})
@@ -293,6 +307,34 @@ func TestOperationsDoNotOverlap(t *testing.T) {
 	m.Update(ui.OpDoneMsg{ID: first, Items: []ui.Selection{web}})
 	if m.ops[web].id != second || m.env.Pending[web] == "" {
 		t.Errorf("a stale completion cleared operation %d: ops %v", second, m.ops)
+	}
+}
+
+// A Stop the daemon offers goes through a restart still in progress, as
+// it cancels the restart's start, and is tracked apart from it: the item
+// shows the stop until it completes, and a second Stop or Restart waits.
+func TestStopGoesThroughARestartInProgress(t *testing.T) {
+	m := testModel(t)
+	web := ui.ServerItem("web")
+	m.act("restart", web)
+	restart := m.opSeq
+	m.act("stop", web)
+	stop := m.opSeq
+	if stop != restart+1 || m.stops[web].id != stop || m.env.Pending[web] != "stopping" {
+		t.Fatalf("stop during a restart: ops %v, stops %v, pending %v", m.ops, m.stops, m.env.Pending)
+	}
+	m.act("stop", web)
+	m.act("restart", web)
+	if m.opSeq != stop {
+		t.Errorf("a second stop or a restart of web started operations (%d)", m.opSeq)
+	}
+	m.Update(ui.OpDoneMsg{ID: restart, Items: []ui.Selection{web}})
+	if m.env.Pending[web] != "stopping" {
+		t.Errorf("the restart's completion cleared the stop's mark: pending %v", m.env.Pending)
+	}
+	m.Update(ui.OpDoneMsg{ID: stop, Items: []ui.Selection{web}})
+	if _, busy := m.inProgress("restart", web); busy || m.env.Pending[web] != "" {
+		t.Errorf("after both completed: ops %v, stops %v, pending %v", m.ops, m.stops, m.env.Pending)
 	}
 }
 

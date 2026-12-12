@@ -1,6 +1,5 @@
-import type { ContainerView, DockerState, ServerView } from '../../api/types'
+import type { ContainerView, DisplayStatus, DockerState, ServerView } from '../../api/types'
 import type { Key } from '../../i18n'
-import type { DisplayStatus } from '../../ui/Lamp'
 
 /** An exited container that failed rather than finished or was stopped; the daemon decides. */
 export const failed = (c: ContainerView) => !!c.failed

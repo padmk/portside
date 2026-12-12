@@ -2,56 +2,99 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/docker"
+	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/share"
 	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/supervisor"
 	"github.com/padmk/portside/internal/tailnet"
 )
 
-// A Stop given while a bulk restart waits for a server to exit wins: the
-// server stays stopped.
-func TestStopDuringBulkRestartWins(t *testing.T) {
+// bulkServer serves the API on 7999 for the servers of cfg; post sends a
+// signed request and returns the status code.
+func bulkServer(t *testing.T, cfg *config.Config) (sup *supervisor.Supervisor, post func(path, body string) int) {
+	t.Helper()
+	sup, call := apiServer(t, cfg)
+	post = func(path, body string) int {
+		code, _ := call(http.MethodPost, path, body)
+		return code
+	}
+	return sup, post
+}
+
+// apiServer serves the API on 7999 for the servers of cfg; call sends a
+// signed request and returns the status code and the body.
+func apiServer(t *testing.T, cfg *config.Config) (sup *supervisor.Supervisor, call func(method, path, body string) (int, []byte)) {
+	t.Helper()
 	state := t.TempDir()
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
-		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second,
-		Cmd: `trap 'sleep 1; exit 0' INT; echo up; while :; do sleep 0.1; done`,
-	}}}
-	sup := supervisor.New(cfg, state)
-	defer sup.Shutdown()
+	sup = supervisor.New(cfg, state)
+	t.Cleanup(sup.Shutdown)
 	token := signing.RandomHex(32)
-	s := New(Options{Supervisor: sup, Share: share.New(7999, state, tailnet.Preloaded(&tailnet.Status{})), StateDir: state, Token: token, Port: 7999})
-	post := func(path, body string) int {
-		r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader([]byte(body)))
+	// A container monitor that never runs and no connection to another
+	// computer, which the state reports.
+	idle := docker.NewMonitor(containerTestHost{}, time.Second, func() string { return "" })
+	ts := tailnet.Preloaded(&tailnet.Status{})
+	s := New(Options{Supervisor: sup, Share: share.New(7999, state, ts), Docker: idle, Remote: remote.New(7999, state, ts), StateDir: state, Token: token, Port: 7999})
+	call = func(method, path, body string) (int, []byte) {
+		r := httptest.NewRequest(method, path, bytes.NewReader([]byte(body)))
 		r.Host = "127.0.0.1:7999"
 		signing.Sign(r.Header, token, r.Method, r.RequestURI, []byte(body), s.epoch)
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, r)
-		return w.Code
+		return w.Code, w.Body.Bytes()
 	}
-	view := func() supervisor.View { return sup.Snapshot(7999)[0] }
-	waitFor := func(what string, ok func(supervisor.View) bool) {
-		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); !ok(view()); time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: %+v", what, view())
-			}
+	return sup, call
+}
+
+// viewNamed returns the server named name in sup's snapshot.
+func viewNamed(t *testing.T, sup *supervisor.Supervisor, name string) supervisor.View {
+	t.Helper()
+	for _, v := range sup.Snapshot(7999) {
+		if v.Name == name {
+			return v
 		}
 	}
+	t.Fatalf("no server %s", name)
+	return supervisor.View{}
+}
+
+// waitView waits until ok holds for the server named name.
+func waitView(t *testing.T, sup *supervisor.Supervisor, name, what string, ok func(supervisor.View) bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !ok(viewNamed(t, sup, name)); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %+v", what, viewNamed(t, sup, name))
+		}
+	}
+}
+
+// A Stop given while a bulk restart waits for a server to exit wins: the
+// server stays stopped.
+func TestStopDuringBulkRestartWins(t *testing.T) {
+	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
+		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second,
+		Cmd: `trap 'sleep 1; exit 0' INT; echo up; while :; do sleep 0.1; done`,
+	}}}
+	sup, post := bulkServer(t, cfg)
 	if err := sup.Start("web", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor("running", func(v supervisor.View) bool { return v.PID != 0 })
+	waitView(t, sup, "web", "running", func(v supervisor.View) bool { return v.PID != 0 })
 	time.Sleep(300 * time.Millisecond) // the trap is set
-	first := view().PID
+	first := viewNamed(t, sup, "web").PID
 	done := make(chan int, 1)
 	go func() { done <- post("/api/bulk", `{"action":"restart","names":["web"]}`) }()
-	waitFor("stopping", func(v supervisor.View) bool { return v.Status == supervisor.Stopping })
+	waitView(t, sup, "web", "stopping", func(v supervisor.View) bool { return v.Status == supervisor.Stopping })
 	if code := post("/api/servers/web/stop", "{}"); code != http.StatusOK {
 		t.Fatalf("stop: %d", code)
 	}
@@ -59,7 +102,159 @@ func TestStopDuringBulkRestartWins(t *testing.T) {
 		t.Fatalf("bulk restart: %d", code)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if v := view(); v.Status != supervisor.Stopped || v.Wanted || (v.PID != 0 && v.PID != first) {
+	if v := viewNamed(t, sup, "web"); v.Status != supervisor.Stopped || v.Wanted || (v.PID != 0 && v.PID != first) {
 		t.Fatalf("after the restart and the stop: %s, wanted %v, pid %d", v.Status, v.Wanted, v.PID)
+	}
+}
+
+// running reports which of sup's servers have a process or a start under
+// way.
+func running(sup *supervisor.Supervisor) map[string]bool {
+	out := map[string]bool{}
+	for _, v := range sup.Snapshot(7999) {
+		out[v.Name] = v.Status != supervisor.Stopped
+	}
+	return out
+}
+
+// Exact servers and names: a server named like a group is only that server
+// in servers, and names match both.
+func TestBulkTargetsByKind(t *testing.T) {
+	server := func(name, group string) config.Server {
+		return config.Server{Name: name, Group: group, Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second, Cmd: "sleep 60"}
+	}
+	// The server api is in the group shop, and the group api holds db.
+	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{server("api", "shop"), server("db", "api"), server("cache", "api")}}
+	sup, post := bulkServer(t, cfg)
+	startAll := func() {
+		t.Helper()
+		for _, sv := range cfg.Servers {
+			if err := sup.Start(sv.Name, supervisor.StartOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			waitView(t, sup, sv.Name, "running", func(v supervisor.View) bool { return v.PID != 0 })
+		}
+	}
+	startAll()
+	if code := post("/api/bulk", `{"action":"stop","servers":["api"]}`); code != http.StatusOK {
+		t.Fatalf("stop servers [api]: %d", code)
+	}
+	if r := running(sup); r["api"] || !r["db"] || !r["cache"] {
+		t.Errorf("stop of the server api: still running %v, want db and cache only", r)
+	}
+	startAll()
+	if code := post("/api/bulk", `{"action":"stop","names":["api"]}`); code != http.StatusOK {
+		t.Fatalf("stop names [api]: %d", code)
+	}
+	if r := running(sup); r["api"] || r["db"] || r["cache"] {
+		t.Errorf("stop of the name api: still running %v, want none", r)
+	}
+	if code := post("/api/bulk", `{"action":"stop","servers":["shop"]}`); code != http.StatusNotFound {
+		t.Errorf("stop servers [shop]: %d, want 404", code)
+	}
+}
+
+// A group in a bulk request takes the members its action applies to
+// (supervisor.GroupTargets), which the daemon picks from its own state: a
+// start leaves a disabled member out, a stop and a restart take the members
+// with something to stop or restart, a server named like the group is not a
+// member, and "" is the servers without a group. A request naming a group
+// that matches nothing fails before anything happens.
+func TestBulkGroupsTakeGroupTargets(t *testing.T) {
+	server := func(name, group string, enabled bool) config.Server {
+		return config.Server{Name: name, Group: group, Dir: t.TempDir(), Enabled: enabled, Restart: config.RestartNo, Stop: time.Second, Cmd: "sleep 60"}
+	}
+	// The group shop holds the server api and the disabled web; the group
+	// api, named like shop's server, holds db; blog has no group.
+	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{
+		server("api", "shop", true), server("web", "shop", false), server("db", "api", true), server("blog", "", true),
+	}}
+	sup, call := apiServer(t, cfg)
+	bulk := func(body string) {
+		t.Helper()
+		if code, out := call(http.MethodPost, "/api/bulk", body); code != http.StatusOK {
+			t.Fatalf("%s: %d %s", body, code, out)
+		}
+	}
+	// want waits for the servers named to run and checks that no other
+	// server has a process or a start under way.
+	want := func(what string, names ...string) {
+		t.Helper()
+		for _, n := range names {
+			waitView(t, sup, n, what+": "+n+" running", func(v supervisor.View) bool { return v.PID != 0 })
+		}
+		time.Sleep(100 * time.Millisecond) // a start the request should not have made is under way by now
+		r := running(sup)
+		for _, sv := range cfg.Servers {
+			if r[sv.Name] != slices.Contains(names, sv.Name) {
+				t.Errorf("%s: running %v, want exactly %v", what, r, names)
+				return
+			}
+		}
+	}
+
+	bulk(`{"action":"start","groups":["shop"]}`)
+	want("start of the group shop", "api")
+	bulk(`{"action":"start","groups":["api"]}`)
+	want("start of the group api", "api", "db")
+	bulk(`{"action":"stop","groups":["shop"]}`)
+	want("stop of the group shop", "db")
+	bulk(`{"action":"restart","groups":["shop"]}`)
+	want("restart of the group shop with nothing running", "db")
+	bulk(`{"action":"start","groups":[""]}`)
+	want("start of the servers without a group", "db", "blog")
+
+	for _, body := range []string{
+		`{"action":"start","groups":["nope"]}`,
+		`{"action":"start","groups":["shop","nope"]}`,
+		`{"action":"start","groups":["db"]}`,
+	} {
+		if code, _ := call(http.MethodPost, "/api/bulk", body); code != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", body, code)
+		}
+	}
+	want("after the requests naming an unknown group", "db", "blog")
+
+	// The state tells how many members each group action applies to.
+	code, out := call(http.MethodGet, "/api/state", "")
+	var st State
+	if err := json.Unmarshal(out, &st); code != http.StatusOK || err != nil {
+		t.Fatalf("state: %d %v", code, err)
+	}
+	wantActions := map[string]supervisor.GroupActions{"shop": {Start: 1}, "api": {Stop: 1, Restart: 1}, "": {Stop: 1, Restart: 1}}
+	if !maps.Equal(st.GroupActions, wantActions) {
+		t.Errorf("groupActions %+v, want %+v", st.GroupActions, wantActions)
+	}
+}
+
+// The daemon reports its API version in the health reply and with every
+// state, and its own clients accept it.
+func TestAPIVersionReported(t *testing.T) {
+	_, call := apiServer(t, &config.Config{Shell: "sh", Port: 7999})
+	for _, path := range []string{"/api/health", "/api/state"} {
+		code, out := call(http.MethodGet, path, "")
+		var reply struct {
+			API    *int `json:"api"`
+			Daemon struct {
+				API *int `json:"api"`
+			} `json:"daemon"`
+		}
+		if err := json.Unmarshal(out, &reply); code != http.StatusOK || err != nil {
+			t.Fatalf("%s: %d %v", path, code, err)
+		}
+		got := reply.API
+		if path == "/api/state" {
+			got = reply.Daemon.API
+		}
+		if got == nil || *got != APIVersion {
+			t.Errorf("%s reports API %v, want %d: %s", path, got, APIVersion, out)
+		}
+	}
+	if err := CheckAPI(Health{API: APIVersion}); err != nil || MinAPI > APIVersion {
+		t.Errorf("this daemon's API %d is refused (MinAPI %d): %v", APIVersion, MinAPI, err)
+	}
+	var older *OlderAPIError
+	if err := CheckAPI(Health{Version: "0.12.1"}); !errors.As(err, &older) || older.Version != "0.12.1" {
+		t.Errorf("a daemon without an API version: %v, want an OlderAPIError", err)
 	}
 }

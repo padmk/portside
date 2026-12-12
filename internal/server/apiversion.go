@@ -1,0 +1,41 @@
+package server
+
+import (
+	"fmt"
+
+	"github.com/padmk/portside/internal/app"
+)
+
+// APIVersion is the version of the API this daemon serves, sent as `api` in
+// GET /api/health and in every state's `daemon`. Raise it when clients
+// built before a change would misread the state or the requests they send
+// would mean something else; each client refuses to drive a daemon below
+// the version it needs.
+//
+// 1: every view carries its rules, the state carries `groupActions`, and
+// a bulk request's `groups` take the members GroupTargets picks.
+const APIVersion = 1
+
+// MinAPI is the oldest API version the command-line tool and the terminal
+// UI of this build read and drive.
+const MinAPI = 1
+
+// OlderAPIError is a daemon whose API is older than MinAPI.
+type OlderAPIError struct {
+	Version string
+	API     int
+}
+
+func (e *OlderAPIError) Error() string {
+	return fmt.Sprintf("the daemon runs version %s, too old for this %s (%s); `%s daemon restart` on its computer updates it",
+		e.Version, app.ID, app.Version, app.ID)
+}
+
+// CheckAPI returns an *OlderAPIError for a daemon whose API is older than
+// MinAPI (one from before API versions reports none, 0).
+func CheckAPI(h Health) error {
+	if h.API < MinAPI {
+		return &OlderAPIError{Version: h.Version, API: h.API}
+	}
+	return nil
+}

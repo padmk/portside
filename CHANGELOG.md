@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+- **Fixed, macOS app:** a project icon that failed to load is fetched again a minute later or from a restarted daemon; the dashboard window, when a load of the page it shows fails, comes back on that page instead of the overview; opening a server of this computer while the dashboard shows another one says so when the disconnect does not take, instead of opening the other computer's server; Launch at Login and the app icon chosen in the panel are what the dashboard's Settings read after a reload.
+- **Fixed, macOS app:** the dashboard window opens again on the page it was closed on, without reloading it, and a hidden window no longer reloads after an upgrade in place; after a daemon restart, a sign-in that fails is tried again instead of leaving the page signed out, and Show Logs given meanwhile opens that server; a late failure of an earlier load no longer replaces the dashboard with "Waiting for the daemon".
+- **Fixed, macOS app:** a group's Start in the panel no longer starts its disabled servers, as in the dashboard, and the group's running count no longer counts servers that stopped answering.
+- **Fixed, macOS app:** the panel shows one banner about the daemon at a time: Stop while the daemon refuses the app no longer leaves the refused banner next to the stopped one, and Start no longer keeps the config error or refused banner from before while the daemon starts.
 - **Fixed, macOS app:** a group in the panel whose servers are all still starting offers Stop, as it does once one of them runs.
+- **Fixed, macOS app:** the panel offers Stop wherever a stop has something to do, as the dashboard does: also for a server that crashed and waits for its automatic restart, and Stop All also when every running server has stopped answering. A server still stopping no longer offers Stop again.
+- **Fixed, macOS app:** the dashboard window no longer replaces the stopped-daemon or config-error page with a sign-in error whose Try Again does nothing, and keeps the server or settings page it was opened for when the first sign-in has to be retried.
+- **Fixed, macOS app:** the panel no longer reports a stopped daemon, or keeps the refused-connection banner, once a daemon runs again or a restart is under way.
+- **Fixed, macOS app:** a server of a group removed from the config stays in the panel while it stops; a config with only tasks no longer reads "No servers yet"; a starting or exited server shows its note (such as what it waits for); a row is no longer highlighted when the panel opens again.
+- **API:** every server in `/api/state`, `/api/events` and `status --json` carries what the daemon decides for it: `display`, `hasProcess`, `isUp`, `canStart`, `canStop`, `canRestart` and `heldWhileRetrying` ([fields](docs/linux-server.md#reading-state-from-scripts)), which the dashboard reads instead of working them out itself.
+- **Fixed, stops and restarts:** a server stopping for a restart (also one given from the CLI) offers Stop in the dashboard, the terminal UI and the panel, also through its group's Stop, since a Stop then keeps it stopped; it no longer offers Restart again.
+- **Fixed, other computers:** a server whose port starts forwarding from another computer no longer shows as external, or loses Stop while it waits for a retry, until the next port check.
+- **CLI:** `status` shows `unready` for a running server that stopped answering, as the dashboard and the terminal UI do.
+- **Fixed, terminal UI:** a server still waiting for its dependencies no longer offers to attach to a terminal it does not have yet.
 
 ## 0.12.2
 

@@ -3,11 +3,11 @@ import type { ServerView } from '../../api/types'
 import { useT } from '../../i18n'
 import { useLive } from '../../state/live'
 import { selectServer } from '../../state/route'
-import { displayStatus, Lamp } from '../../ui/Lamp'
+import { Lamp } from '../../ui/Lamp'
 import { Sparkline } from '../../ui/charts'
 import { Address } from '../servers/Address'
 import { Charts } from '../servers/Charts'
-import { formatAgo, formatBytes, formatCpu, formatUptime, hasProcess } from '../servers/format'
+import { formatAgo, formatBytes, formatCpu, formatUptime } from '../servers/format'
 import { isDegraded, useServerNote } from '../servers/note'
 import { ProjectTile } from '../servers/ProjectTile'
 import { ServerBadges } from '../servers/ServerBadges'
@@ -29,8 +29,8 @@ interface Props {
 
 export function ServerCard({ server: v, density, now, cursor }: Props) {
   const t = useT()
-  const status = displayStatus(v)
-  const alive = hasProcess(v)
+  const status = v.display
+  const alive = v.hasProcess
   const cpu = v.cpuHistory ?? []
   const mem = v.memHistory ?? []
 

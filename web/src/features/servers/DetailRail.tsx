@@ -1,7 +1,7 @@
 import type { ServerView } from '../../api/types'
 import { useT } from '../../i18n'
 import { selectServer } from '../../state/route'
-import { displayStatus, Lamp } from '../../ui/Lamp'
+import { Lamp } from '../../ui/Lamp'
 import { buildSections } from '../overview/overviewState'
 
 interface Props {
@@ -22,7 +22,7 @@ export function DetailRail({ servers, groups, selected }: Props) {
           {titled && <h2 className="rail-title">{s.group ?? t('list.ungrouped')}</h2>}
           <ul>
             {s.shown.map((v) => {
-              const status = displayStatus(v)
+              const status = v.display
               return (
                 <li key={v.name}>
                   <button type="button" className="rail-item" aria-current={v.name === selected ? 'page' : undefined} onClick={() => selectServer(v.name)}>

@@ -58,10 +58,28 @@ func (m *model) members(group string) []supervisor.View {
 	return out
 }
 
+// groupCount is how many members of group the daemon applies a group verb
+// to (server.State.GroupActions); 0 for other verbs.
+func (m *model) groupCount(verb, group string) int {
+	if m.env.State == nil {
+		return 0
+	}
+	a := m.env.State.GroupActions[group]
+	switch verb {
+	case "start":
+		return a.Start
+	case "stop":
+		return a.Stop
+	case "restart":
+		return a.Restart
+	}
+	return 0
+}
+
 // toggleVerb is what space does on a group: stop when a member can stop,
 // else start.
 func (m *model) toggleVerb(group string) string {
-	if len(supervisor.GroupTargets(m.members(group), "stop")) > 0 {
+	if m.groupCount("stop", group) > 0 {
 		return "stop"
 	}
 	return "start"
@@ -91,15 +109,22 @@ func (m *model) off(id string, t ui.Selection) string {
 	if !ok {
 		return "no server named " + t.Name
 	}
-	if o, busy := m.ops[t]; busy {
-		switch id {
-		case "toggle", "start", "stop", "restart", "toggle-enabled", "delete":
+	switch id {
+	case "toggle", "start", "stop", "restart", "toggle-enabled", "delete":
+		verb := id
+		if id == "toggle" {
+			verb = "start"
+			if v.CanStop() {
+				verb = "stop"
+			}
+		}
+		if o, busy := m.inProgress(verb, t); busy {
 			return "already " + o.verb
 		}
 	}
 	switch id {
 	case "start":
-		if v.HasProcess() {
+		if !v.CanStart() {
 			return "already " + string(v.Display())
 		}
 	case "stop":
@@ -107,7 +132,7 @@ func (m *model) off(id string, t ui.Selection) string {
 			return "not running"
 		}
 	case "restart":
-		if !v.CanStop() && !v.Enabled {
+		if !v.CanRestart() && !v.Enabled {
 			return "disabled; S starts it anyway"
 		}
 	case "attach":
@@ -142,9 +167,9 @@ func (m *model) off(id string, t ui.Selection) string {
 }
 
 // groupOff is why a group verb does nothing on a group: no member it
-// applies to (supervisor.GroupTargets).
+// applies to (groupCount).
 func (m *model) groupOff(verb, group string) string {
-	if len(supervisor.GroupTargets(m.members(group), verb)) > 0 {
+	if m.groupCount(verb, group) > 0 {
 		return ""
 	}
 	return map[string]string{"start": "nothing to start", "stop": "nothing running", "restart": "nothing running to restart"}[verb]
@@ -208,63 +233,95 @@ func (m *model) act(id string, t ui.Selection) tea.Cmd {
 	return nil
 }
 
+// inProgress returns the operation on item that holds up a server's verb:
+// for a stop only a stop under way, so a Stop the daemon offers also
+// cancels a start or restart still in progress; for any other verb (also
+// one on a container or a port), any operation.
+func (m *model) inProgress(verb string, item ui.Selection) (op, bool) {
+	if o, ok := m.stops[item]; ok {
+		return o, true
+	}
+	if verb == "stop" {
+		return op{}, false
+	}
+	o, ok := m.ops[item]
+	return o, ok
+}
+
 // busy is the notice for an item whose operation is still in progress.
-func (m *model) busy(items []ui.Selection) tea.Cmd {
+func (m *model) busy(items []ui.Selection) tea.Cmd { return m.busyFor("", items) }
+
+// busyFor is busy for a server's verb, which a stop in progress holds up
+// and, unless verb is a stop, any other operation (inProgress).
+func (m *model) busyFor(verb string, items []ui.Selection) tea.Cmd {
 	for _, it := range items {
-		if o, ok := m.ops[it]; ok {
-			return m.warn(it.Name + " is already " + o.verb)
+		if o, ok := m.inProgress(verb, it); ok {
+			name := it.Name
+			if it.Kind == ui.SelectGroup {
+				name = ui.GroupLabel(it.Name)
+			}
+			return m.warn(name + " is already " + o.verb)
 		}
 	}
 	return nil
 }
 
-// begin records an operation on items and returns its id.
+// begin records an operation on items and returns its id; a stop is
+// tracked apart from the others (inProgress).
 func (m *model) begin(verb string, items []ui.Selection) int {
 	m.opSeq++
+	ops := m.ops
+	if verb == "stop" {
+		ops = m.stops
+	}
 	for _, it := range items {
-		m.ops[it] = op{id: m.opSeq, verb: act.Progressive(verb)}
+		ops[it] = op{id: m.opSeq, verb: act.Progressive(verb)}
 		m.env.Pending[it] = act.Progressive(verb)
 	}
 	return m.opSeq
 }
 
 // serverOp starts, stops or restarts one server unless an operation on it
-// is in progress.
+// that holds up verb is in progress.
 func (m *model) serverOp(verb, name string) tea.Cmd {
 	items := []ui.Selection{ui.ServerItem(name)}
-	if cmd := m.busy(items); cmd != nil {
+	if cmd := m.busyFor(verb, items); cmd != nil {
 		return cmd
 	}
 	id := m.begin(verb, items)
 	return tea.Batch(act.Server(m.env.Client, id, verb, name), m.spin())
 }
 
-// groupOp runs a group verb on the members it applies to
-// (supervisor.GroupTargets); none gets a notice instead of a request.
+// groupOp asks the daemon to run a group verb on the group, which applies
+// it to the members it picks; a group the daemon says it does nothing for
+// gets a notice instead of a request. The operation is the group header's,
+// so the same group verb is not sent twice while one is in progress.
 func (m *model) groupOp(verb, group string) tea.Cmd {
-	targets := supervisor.GroupTargets(m.members(group), verb)
-	if len(targets) == 0 {
+	if m.groupCount(verb, group) == 0 {
 		what := map[string]string{"start": "to start", "stop": "to stop", "restart": "running to restart"}[verb]
 		return m.show(ui.NoticeMsg{Text: "nothing " + what + " in " + ui.GroupLabel(group), Level: ui.LevelInfo}, noticeTime)
 	}
-	names := make([]string, len(targets))
-	items := make([]ui.Selection, len(targets))
-	for i, v := range targets {
-		names[i], items[i] = v.Name, ui.ServerItem(v.Name)
-	}
-	if cmd := m.busy(items); cmd != nil {
+	items := []ui.Selection{ui.GroupItem(group)}
+	if cmd := m.busyFor(verb, items); cmd != nil {
 		return cmd
 	}
 	id := m.begin(verb, items)
-	return tea.Batch(act.Group(m.env.Client, id, verb, group, names), m.spin())
+	return tea.Batch(act.Group(m.env.Client, id, verb, group), m.spin())
 }
 
 // finish ends an operation: only items still marked with its id are
-// cleared, so a later operation's mark stays.
+// cleared, so a later operation's mark stays, and an item keeps showing
+// the stop or other operation still in progress on it.
 func (m *model) finish(msg ui.OpDoneMsg) tea.Cmd {
 	for _, it := range msg.Items {
-		if o, ok := m.ops[it]; ok && o.id == msg.ID {
-			delete(m.ops, it)
+		for _, ops := range []map[ui.Selection]op{m.ops, m.stops} {
+			if o, ok := ops[it]; ok && o.id == msg.ID {
+				delete(ops, it)
+			}
+		}
+		if o, ok := m.inProgress("", it); ok {
+			m.env.Pending[it] = o.verb
+		} else {
 			delete(m.env.Pending, it)
 		}
 	}
@@ -290,14 +347,14 @@ func (m *model) warn(text string) tea.Cmd {
 // groupLabel is a group action's label with how many members it applies
 // to: "Restart group (2)".
 func (m *model) groupLabel(verb, group string) string {
-	n := len(supervisor.GroupTargets(m.members(group), verb))
+	n := m.groupCount(verb, group)
 	return fmt.Sprintf("%s group (%d)", strings.ToUpper(verb[:1])+verb[1:], n)
 }
 
 // groupLabelNamed is groupLabel with the group's name: "Restart group shop
 // (2)".
 func (m *model) groupLabelNamed(verb, group string) string {
-	n := len(supervisor.GroupTargets(m.members(group), verb))
+	n := m.groupCount(verb, group)
 	name := group
 	if name == "" {
 		name = "(ungrouped)"
@@ -443,7 +500,7 @@ func (m *model) hintShort(a keymap.Action) string {
 	default:
 		return a.Short
 	}
-	return fmt.Sprintf("%s group (%d)", verb, len(supervisor.GroupTargets(m.members(t.Name), verb)))
+	return fmt.Sprintf("%s group (%d)", verb, m.groupCount(verb, t.Name))
 }
 
 // hintOff is why the footer leaves action a out: the rule the menus mark

@@ -60,7 +60,7 @@ func (s *Stream) Run(ctx context.Context, c *client.Client, send func(tea.Msg)) 
 			// A snapshot holds every server with its usage history and log
 			// tail, far over the library's 32 KiB default.
 			conn.SetReadLimit(snapshotLimit)
-			send(ui.ConnMsg{Connected: true})
+			connected := false
 			for {
 				var kind websocket.MessageType
 				var data []byte
@@ -74,6 +74,21 @@ func (s *Stream) Run(ctx context.Context, c *client.Client, send func(tea.Msg)) 
 				var state server.State
 				if err = json.Unmarshal(data, &state); err != nil {
 					break
+				}
+				// Until another computer answers, a frame relayed from
+				// it carries only the connection, and no state.
+				if state.Daemon.Version == "" {
+					continue
+				}
+				// A daemon too old for this build is not driven: the
+				// connection counts as failed with the error saying how
+				// to update it, and its state is never shown.
+				if err = server.CheckAPI(state.Daemon); err != nil {
+					break
+				}
+				if !connected {
+					connected = true
+					send(ui.ConnMsg{Connected: true})
 				}
 				delay = time.Second
 				send(ui.StateMsg{State: &state})

@@ -3,6 +3,8 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -391,4 +393,133 @@ func TestDueRestartIsAnnounced(t *testing.T) {
 		t.Fatal("the port of the restart in its preflight does not count as wanted")
 	}
 	h.gate.open(false)
+}
+
+// While a Restart waits for a slow process to exit, a Stop still has
+// something to do (it cancels the restart's start) and another Restart
+// does not; once a Stop came, neither has.
+func TestRestartStopOffersStop(t *testing.T) {
+	h := fakeHarness(t, config.RestartNo, false)
+	if err := h.s.Start(h.name, StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "running", func() bool { return h.live() != nil })
+	p := h.live()
+	h.w.mu.Lock()
+	p.slow = true
+	h.w.mu.Unlock()
+	view := func() View {
+		for _, v := range h.s.Snapshot(7878) {
+			if v.Name == h.name {
+				return v
+			}
+		}
+		t.Fatal("no view")
+		return View{}
+	}
+	h.call(func() { _ = h.s.Restart(h.name, StartOptions{}) })
+	waitFor(t, "stopping", func() bool { st, _, _ := h.state(); return st == Stopping })
+	if v := view(); !v.CanStop() || v.CanRestart() {
+		t.Errorf("during a restart's stop: CanStop %v, CanRestart %v; want true, false", v.CanStop(), v.CanRestart())
+	}
+	h.call(func() { _ = h.s.Stop(h.name) })
+	waitFor(t, "the stop", func() bool { return !view().CanStop() })
+	if v := view(); v.Status != Stopping || v.CanRestart() {
+		t.Errorf("after the Stop: status %s, CanRestart %v; want stopping, false", v.Status, v.CanRestart())
+	}
+	h.w.mu.Lock()
+	h.w.exitLocked(p, 130, true)
+	h.w.mu.Unlock()
+	h.calls.Wait()
+}
+
+// restartPair is a harness with two servers, web in h.dir and api in the
+// returned directory, both running; api's leader is slow to stop.
+func restartPair(t *testing.T) (h *harness, apiDir string) {
+	h = newHarness(t)
+	h.name = modelServer
+	apiDir = filepath.Join(h.dir, "api")
+	if err := os.Mkdir(apiDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server := func(name, dir string) config.Server {
+		return config.Server{Name: name, Cmd: "fake", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Hour, ReadyAfter: time.Nanosecond}
+	}
+	h.s = h.newSupervisor(&config.Config{Shell: "sh", Servers: []config.Server{server(h.name, h.dir), server("api", apiDir)}})
+	t.Cleanup(h.cleanup)
+	for _, name := range []string{h.name, "api"} {
+		if err := h.s.Start(name, StartOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "both running", func() bool { return h.live() != nil && h.liveIn(apiDir) != nil })
+	h.w.mu.Lock()
+	h.w.liveLocked(apiDir).slow = true
+	h.w.mu.Unlock()
+	return h, apiDir
+}
+
+func (h *harness) liveIn(dir string) *fakeProc {
+	h.w.mu.Lock()
+	defer h.w.mu.Unlock()
+	return h.w.liveLocked(dir)
+}
+
+func (h *harness) launchesIn(dir string) int {
+	h.w.mu.Lock()
+	defer h.w.mu.Unlock()
+	return h.w.launches[dir]
+}
+
+// releaseIn lets the slow leader in dir exit.
+func (h *harness) releaseIn(dir string) {
+	h.w.mu.Lock()
+	defer h.w.mu.Unlock()
+	if p := h.w.liveLocked(dir); p != nil {
+		h.w.exitLocked(p, 130, true)
+	}
+}
+
+// A server of a bulk restart that stopped before a slower one is still
+// restarting while it waits for the others: it stays wanted and offers
+// Stop, and then starts with them.
+func TestBulkRestartKeepsStopWhileOthersStop(t *testing.T) {
+	h, apiDir := restartPair(t)
+	h.call(func() { _ = h.s.RestartTogether([]string{h.name, "api"}, StartOptions{Since: time.Now()}) })
+	waitFor(t, "web's stop", func() bool { return h.live() == nil && viewOf(h.s, h.name).PID == 0 })
+	h.quiet(30 * time.Millisecond)
+	if v := viewOf(h.s, h.name); !v.CanStop() || !v.Wanted || v.CanStart() {
+		t.Errorf("web stopped while api stops: status %s, CanStop %v, wanted %v, CanStart %v; want a restart under way", v.Status, v.CanStop(), v.Wanted, v.CanStart())
+	}
+	if n := h.launchesIn(h.dir); n != 1 {
+		t.Errorf("web started again (%d launches) before api stopped", n)
+	}
+	h.releaseIn(apiDir)
+	h.calls.Wait()
+	waitFor(t, "both started again", func() bool { return h.launchesIn(h.dir) == 2 && h.launchesIn(apiDir) == 2 })
+}
+
+// A Stop of a server whose bulk restart waits for a slower server cancels
+// its start: it stays stopped while the others start again.
+func TestStopCancelsAWaitingBulkRestart(t *testing.T) {
+	h, apiDir := restartPair(t)
+	h.call(func() { _ = h.s.RestartTogether([]string{h.name, "api"}, StartOptions{Since: time.Now()}) })
+	waitFor(t, "web's stop", func() bool { return h.live() == nil && viewOf(h.s, h.name).PID == 0 })
+	h.quiet(30 * time.Millisecond)
+	if !viewOf(h.s, h.name).CanStop() {
+		t.Fatal("web waiting for its restart's start offers no Stop")
+	}
+	if err := h.s.Stop(h.name); err != nil {
+		t.Fatal(err)
+	}
+	if v := viewOf(h.s, h.name); v.Status != Stopped || v.Wanted || v.CanStop() {
+		t.Errorf("after the Stop: status %s, wanted %v, CanStop %v; want stopped", v.Status, v.Wanted, v.CanStop())
+	}
+	h.releaseIn(apiDir)
+	h.calls.Wait()
+	waitFor(t, "api started again", func() bool { return h.launchesIn(apiDir) == 2 })
+	h.quiet(50 * time.Millisecond)
+	if v, n := viewOf(h.s, h.name), h.launchesIn(h.dir); n != 1 || v.Status != Stopped || v.Wanted {
+		t.Errorf("web after the restart: status %s, wanted %v, %d launches; want stopped, 1 launch", v.Status, v.Wanted, n)
+	}
 }

@@ -60,13 +60,11 @@ func Server(c *client.Client, id int, verb, name string) tea.Cmd {
 	}
 }
 
-// Group runs start, stop or restart on the named members of a group in one
-// bulk request as operation id; the daemon orders them by dependencies.
-func Group(c *client.Client, id int, verb, group string, names []string) tea.Cmd {
-	items := make([]ui.Selection, len(names))
-	for i, n := range names {
-		items[i] = ui.ServerItem(n)
-	}
+// Group runs start, stop or restart on a group ("" the ungrouped servers)
+// in one bulk request as operation id on the group's header; the daemon
+// picks the members it applies to and orders them by dependencies.
+func Group(c *client.Client, id int, verb, group string) tea.Cmd {
+	items := []ui.Selection{ui.GroupItem(group)}
 	label := verb + " " + ui.GroupLabel(group)
 	return func() tea.Msg {
 		var result struct {
@@ -77,8 +75,8 @@ func Group(c *client.Client, id int, verb, group string, names []string) tea.Cmd
 		}
 		body := struct {
 			Action string   `json:"action"`
-			Names  []string `json:"names"`
-		}{verb, names}
+			Groups []string `json:"groups"`
+		}{Action: verb, Groups: []string{group}}
 		err := request(c, http.MethodPost, "/api/bulk", body, &result)
 		var errs []string
 		for _, r := range result.Results {
@@ -222,7 +220,7 @@ func ConfirmDelete(env *ui.Env, v supervisor.View) tea.Cmd {
 		return notice(ui.LevelWarn, v.Name+" is a temporary copy, not in the config; stop it to remove it.")
 	}
 	body := "Remove " + v.Name + " from the config?"
-	if v.HasProcess() {
+	if v.CanStop() {
 		body += " It is stopped first."
 	}
 	return msg(ui.ConfirmMsg{

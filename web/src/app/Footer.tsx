@@ -2,11 +2,11 @@ import type { RemoteConnection, State } from '../api/types'
 import { useT } from '../i18n'
 import type { Connection } from '../state/live'
 import { Lamp } from '../ui/Lamp'
-import { formatBytes, formatCpu, hasProcess } from '../features/servers/format'
+import { formatBytes, formatCpu } from '../features/servers/format'
 
 export function Footer({ state, connection, remote }: { state: State; connection: Connection; remote: RemoteConnection | null }) {
   const t = useT()
-  const alive = state.servers.filter(hasProcess)
+  const alive = state.servers.filter((v) => v.hasProcess)
   const cpu = alive.reduce((n, s) => n + s.cpu, 0)
   const mem = alive.reduce((n, s) => n + s.mem, 0)
   return (

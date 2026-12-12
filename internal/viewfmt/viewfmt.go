@@ -84,19 +84,6 @@ func StateNote(s supervisor.View) string {
 	return note
 }
 
-// StatusWord is the status a list prints: the status, "external" when
-// another process holds a stopped server's port, or "done".
-func StatusWord(s supervisor.View) string {
-	w := string(s.Status)
-	if s.Status == supervisor.Stopped && s.External != nil {
-		w = "external"
-	}
-	if s.Done {
-		w = "done"
-	}
-	return w
-}
-
 // HumanBytes formats a memory size in KB, MB or GB.
 func HumanBytes(n int64) string {
 	switch {

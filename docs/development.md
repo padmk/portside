@@ -13,7 +13,7 @@ make hooks          # run .githooks/pre-commit before every commit in this clone
 make notices        # regenerate THIRD_PARTY_NOTICES.txt
 make snapshot       # release archives in ./dist (goreleaser)
 make app            # macOS app in dist/macos/Portside.app (scripts/build-macos-app.sh)
-swift test --package-path macos   # macOS app tests (daemon command order, cancelled helper calls)
+swift test --package-path macos   # macOS app tests (daemon command order, cancelled helper calls, the daemon connection and the dashboard window lifecycle with their model tests)
 make app-install    # build the app, install it in /Applications and upgrade the running daemon in place
 make install        # copy bin/portside to ~/.local/bin
 ```
@@ -30,6 +30,12 @@ On a Mac that runs Portside from Homebrew, keep that install for daily work and 
 - Anything else runs isolated with `PORTSIDE_CONFIG` and `PORTSIDE_STATE_DIR` in a temporary directory and a free `port`.
 
 Do not run `make app-install` or `make install` there: the first replaces the app in `/Applications` and upgrades the running daemon to your build, the second puts another `portside` in `~/.local/bin` that can shadow the one Homebrew installed. Update the installed copy with `brew upgrade --cask portside`; the reopened app upgrades the daemon in place.
+
+## API versions
+
+A client can be another version than the daemon it talks to: the app until it upgrades the daemon, the CLI and terminal UI after `brew upgrade`, the dashboard showing another computer. Clients never work out what an older daemon means; each one needs a minimum API version and refuses to show or drive a daemon below it, saying to update that daemon. The daemon's version is `APIVersion` in `internal/server/apiversion.go`, sent as `api` in `/api/health` and every state; the minimums are `MinAPI` there (the CLI's `status` and the terminal UI), `Health.minimumAPI` in `macos/Sources/Portside/Daemon.swift` and `MIN_API` in `web/src/state/live.ts`.
+
+When a change would make an older client misread the state or make a request mean something else, raise `APIVersion` and say on its comment what changed; raise a client's minimum only when that client starts relying on the change, and delete what it did for older daemons. Clients read what the daemon decides (a view's rules, `groupActions`) and send what the user asked for (a bulk request's `groups`), so the rules stay in `internal/supervisor/view.go` alone.
 
 ## Linters and hooks
 

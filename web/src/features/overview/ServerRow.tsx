@@ -3,10 +3,10 @@ import type { ServerView } from '../../api/types'
 import { useT } from '../../i18n'
 import { useLive } from '../../state/live'
 import { selectServer } from '../../state/route'
-import { displayStatus, Lamp } from '../../ui/Lamp'
+import { Lamp } from '../../ui/Lamp'
 import { Sparkline } from '../../ui/charts'
-import { restartServer, startServer, stopServer, useBusy } from '../servers/actions'
-import { bareUrl, canStop, formatBytes, formatCpu, formatUptime, hasProcess, heldWhileRetrying, isUp } from '../servers/format'
+import { restartServer, startServer, stopServer, useActionBusy } from '../servers/actions'
+import { bareUrl, formatBytes, formatCpu, formatUptime } from '../servers/format'
 import { useProtectedReason } from '../servers/holder'
 import { isDegraded, useServerNote } from '../servers/note'
 import { ProjectTile } from '../servers/ProjectTile'
@@ -23,12 +23,12 @@ interface Props {
 /** The dense row for the list layout: everything on one line, actions at the end. */
 export function ServerRow({ server: v, now, cursor }: Props) {
   const t = useT()
-  const busy = useBusy(v.name)
-  const status = displayStatus(v)
-  const alive = hasProcess(v)
-  // A stopping server keeps its buttons (disabled); one whose port is held while it waits for a retry is taken over.
-  const controls = (canStop(v) || v.status === 'stopping') && !heldWhileRetrying(v)
-  const reachable = isUp(v)
+  const { busy, stopping } = useActionBusy(v.name)
+  const status = v.display
+  const alive = v.hasProcess
+  // A stopping server keeps its buttons, enabled for what it offers; one whose port is held while it waits for a retry is taken over.
+  const controls = (v.canStop || v.status === 'stopping') && !v.heldWhileRetrying
+  const reachable = v.isUp
   const reason = useProtectedReason(v.external?.pid, v.port)
   const note = useServerNote(v)
   const lastLine = v.tail?.[v.tail.length - 1] ?? ''
@@ -88,10 +88,10 @@ export function ServerRow({ server: v, now, cursor }: Props) {
                 <ExternalLink size={16} />
               </a>
             )}
-            <button type="button" className="icon-btn icon-btn--boxed" aria-label={t('action.restartName', { name: v.name })} title={t('action.restart')} disabled={busy || v.status === 'stopping'} onClick={() => restartServer(v.name)}>
+            <button type="button" className="icon-btn icon-btn--boxed" aria-label={t('action.restartName', { name: v.name })} title={t('action.restart')} disabled={busy || !v.canRestart} onClick={() => restartServer(v.name)}>
               <RotateCw size={16} />
             </button>
-            <button type="button" className="icon-btn icon-btn--boxed" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={busy || v.status === 'stopping'} onClick={() => stopServer(v.name)}>
+            <button type="button" className="icon-btn icon-btn--boxed" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={stopping || !v.canStop} onClick={() => stopServer(v.name)}>
               <Square size={14} fill="currentColor" />
             </button>
           </>
@@ -101,8 +101,8 @@ export function ServerRow({ server: v, now, cursor }: Props) {
               <Unplug size={15} aria-hidden="true" />
               {t('card.takeOver')}
             </button>
-            {heldWhileRetrying(v) && (
-              <button type="button" className="icon-btn icon-btn--boxed" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={busy} onClick={() => stopServer(v.name)}>
+            {v.heldWhileRetrying && (
+              <button type="button" className="icon-btn icon-btn--boxed" aria-label={t(v.temporary ? 'action.stopRemoveName' : 'action.stopName', { name: v.name })} title={t(v.temporary ? 'action.stopRemove' : 'action.stop')} disabled={stopping} onClick={() => stopServer(v.name)}>
                 <Square size={14} fill="currentColor" />
               </button>
             )}

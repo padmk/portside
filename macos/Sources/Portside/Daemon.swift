@@ -6,13 +6,44 @@ import Foundation
 struct DaemonState: Decodable {
     let daemon: Health
     let config: ConfigInfo
+    /// The servers, read only from a daemon whose API the app drives
+    /// (`Health.drivable`); empty from an older one, which the app does not show.
     let servers: [Server]
     let groups: [String]?
+    /// For each group the servers are in ("" for those without one), how
+    /// many members each group action applies to, as the daemon picks them.
+    let groupActions: [String: GroupActions]?
     let docker: DockerState?
     /// The daemon-wide connection to another computer, which the dashboard shows instead of this one.
     let remote: RemoteInfo?
     /// Devices paired with this computer (see internal/share/presence.go).
     let paired: [PairedDevice]?
+
+    private enum CodingKeys: String, CodingKey {
+        case daemon, config, servers, groups, groupActions, docker, remote, paired
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        daemon = try c.decode(Health.self, forKey: .daemon)
+        config = try c.decode(ConfigInfo.self, forKey: .config)
+        servers = daemon.drivable ? try c.decode([Server].self, forKey: .servers) : []
+        groups = try c.decodeIfPresent([String].self, forKey: .groups)
+        groupActions = daemon.drivable ? try c.decodeIfPresent([String: GroupActions].self, forKey: .groupActions) : nil
+        docker = try c.decodeIfPresent(DockerState.self, forKey: .docker)
+        remote = try c.decodeIfPresent(RemoteInfo.self, forKey: .remote)
+        paired = try c.decodeIfPresent([PairedDevice].self, forKey: .paired)
+    }
+}
+
+/// How many members of a group each group action applies to
+/// (`GroupActions` in internal/supervisor/view.go).
+struct GroupActions: Decodable, Equatable {
+    let start: Int
+    let stop: Int
+    let restart: Int
+
+    static let none = GroupActions(start: 0, stop: 0, restart: 0)
 }
 
 struct PairedDevice: Decodable {
@@ -67,8 +98,18 @@ struct Container: Decodable, Hashable {
 
 struct Health: Decodable {
     let version: String
+    /// The API version the daemon serves; absent from one older than API versions.
+    let api: Int?
     /// Set by daemons that take `{"usage": bool}` on the events stream.
     let idleSampleIntervalMs: Int?
+
+    /// The oldest daemon API (`APIVersion` in internal/server/apiversion.go)
+    /// the app reads and drives. An older daemon needs a restart or an
+    /// upgrade, which `DaemonModel` offers instead of showing its servers.
+    static let minimumAPI = 1
+
+    /// Whether the app reads and drives this daemon.
+    var drivable: Bool { (api ?? 0) >= Self.minimumAPI }
 }
 
 struct ConfigInfo: Decodable {
@@ -81,52 +122,112 @@ struct PortHolder: Decodable, Hashable {
     let command: String?
 }
 
+/// The status a client shows for a server (`Display` in
+/// internal/supervisor/view.go): its status, or `external`, `unready` or
+/// `done`, which the status alone does not tell.
+enum DisplayStatus: Hashable {
+    case running, unready, starting, stopping, stopped, crashed, blocked, exited, done, external
+    /// A status of a newer daemon.
+    case unknown(String)
+
+    init(_ raw: String) {
+        switch raw {
+        case "running": self = .running
+        case "unready": self = .unready
+        case "starting": self = .starting
+        case "stopping": self = .stopping
+        case "stopped": self = .stopped
+        case "crashed": self = .crashed
+        case "blocked": self = .blocked
+        case "exited": self = .exited
+        case "done": self = .done
+        case "external": self = .external
+        default: self = .unknown(raw)
+        }
+    }
+}
+
+extension DisplayStatus: Decodable {
+    init(from decoder: Decoder) throws {
+        self.init(try decoder.singleValueContainer().decode(String.self))
+    }
+}
+
+/// A server as the daemon sends it: its fields, read through dynamic member
+/// lookup, and what the daemon decides for it (`Rules`).
+@dynamicMemberLookup
 struct Server: Decodable, Identifiable, Hashable {
-    let name: String
-    let group: String?
-    let dirDisplay: String
-    let port: Int
-    let url: String?
-    let alias: String?
-    let status: String
-    let note: String?
-    let external: PortHolder?
-    let stale: Bool?
-    let cpu: Double
-    let mem: Int64
-    let exitedAt: String?
-    /// True while a crashed or exited server waits for an automatic restart.
-    let restartPending: Bool?
-    /// The pending restart is a retry after `retry_after`: the crash itself was final.
-    let retrying: Bool?
-    /// The computer whose server holds this port through a forward, if any.
-    let forwardedFrom: String?
-    /// Whether the project has an icon the daemon serves at /api/servers/<name>/icon.
-    let hasIcon: Bool?
-    /// May be reachable from the network although the config does not set `lan = true`.
-    let networkWarning: Bool?
-    /// Running but no longer answering on its port or health path; the note says why.
-    let unready: Bool?
-    /// A task (`oneshot = true`), which runs to completion; `done` once its last run exited with code 0.
-    let oneshot: Bool?
-    let done: Bool?
-
-    var id: String { name }
-
-    /// What to show: a stopped server whose port is held elsewhere is
-    /// "external", a running one that stopped answering is "unready", a
-    /// task whose last run succeeded is "done" (mirrors web/src/ui/Lamp.tsx).
-    var displayStatus: String {
-        if status == "stopped", external != nil { return "external" }
-        if status == "running", unready == true { return "unready" }
-        if status == "exited", done == true { return "done" }
-        return status
+    struct Fields: Decodable, Hashable {
+        let name: String
+        let group: String?
+        let dirDisplay: String
+        let port: Int
+        let url: String?
+        let alias: String?
+        let note: String?
+        let external: PortHolder?
+        let stale: Bool?
+        let cpu: Double
+        let mem: Int64
+        let exitedAt: String?
+        let enabled: Bool?
+        /// True while a crashed or exited server waits for an automatic restart.
+        let restartPending: Bool?
+        /// The pending restart is a retry after `retry_after`: the crash itself was final.
+        let retrying: Bool?
+        /// The computer whose server holds this port through a forward, if any.
+        let forwardedFrom: String?
+        /// Whether the project has an icon the daemon serves at /api/servers/<name>/icon.
+        let hasIcon: Bool?
+        /// May be reachable from the network although the config does not set `lan = true`.
+        let networkWarning: Bool?
+        /// A task (`oneshot = true`), which runs to completion.
+        let oneshot: Bool?
     }
 
-    var isAlive: Bool { status == "running" || status == "starting" || status == "stopping" }
+    /// The answers of the daemon's rules for the server (View's methods in
+    /// internal/supervisor/view.go), which every daemon the app drives sends.
+    struct Rules: Decodable, Hashable {
+        let display: DisplayStatus
+        /// A process runs, stops, or starts with its process launched; a
+        /// start still waiting for its dependencies has none.
+        let hasProcess: Bool
+        /// The process runs and is not stopping: its address opens.
+        let isUp: Bool
+        /// No process runs and no start is under way.
+        let canStart: Bool
+        /// A process runs that is not stopping, a start is under way, or a
+        /// start is to follow, which the stop cancels.
+        let canStop: Bool
+        /// As `canStop`, except for a stopping server, which a restart under
+        /// way already starts again.
+        let canRestart: Bool
+        /// Another process holds the port of a server waiting for its
+        /// automatic restart or retry: taking the port over starts it.
+        let heldWhileRetrying: Bool
+    }
+
+    let fields: Fields
+    let rules: Rules
+
+    init(from decoder: Decoder) throws {
+        fields = try Fields(from: decoder)
+        rules = try Rules(from: decoder)
+    }
+
+    subscript<T>(dynamicMember path: KeyPath<Fields, T>) -> T { fields[keyPath: path] }
+
+    var id: String { fields.name }
+    var display: DisplayStatus { rules.display }
+    var hasProcess: Bool { rules.hasProcess }
+    var isUp: Bool { rules.isUp }
+    var canStart: Bool { rules.canStart }
+    var canStop: Bool { rules.canStop }
+    var canRestart: Bool { rules.canRestart }
+    var heldWhileRetrying: Bool { rules.heldWhileRetrying }
 
     /// Whether the daemon restarts it on its own, so its crash is not final.
-    var waitsForRestart: Bool { restartPending == true && retrying != true }
+    var waitsForRestart: Bool { fields.restartPending == true && fields.retrying != true }
 }
 
 /// What `daemon info` reports (see internal/cli/daemoncmds.go).
@@ -294,7 +395,7 @@ enum DaemonCLI {
     }
 }
 
-struct APIClient {
+struct APIClient: Equatable {
     let base: URL
     let token: String?
 

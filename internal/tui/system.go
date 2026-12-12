@@ -101,7 +101,7 @@ func (m *model) replaceSession(c *client.Client, s ui.Session) tea.Cmd {
 	m.env.State, m.env.Connected = nil, false
 	m.env.Selected, m.env.Target = ui.Selection{}, ui.Selection{}
 	m.env.Pending = map[ui.Selection]string{}
-	m.ops = map[ui.Selection]op{}
+	m.ops, m.stops = map[ui.Selection]op{}, map[ui.Selection]op{}
 	m.placed, m.stateFilter, m.connErr, m.retry = false, "", "", time.Time{}
 	m.menu, m.palette, m.help, m.messages, m.cmdLine = nil, nil, nil, nil, nil
 	m.confirm, m.dialog = nil, nil

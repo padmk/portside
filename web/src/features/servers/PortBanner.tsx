@@ -1,7 +1,7 @@
 import { Plug } from 'lucide-react'
 import type { ServerView } from '../../api/types'
 import { useT } from '../../i18n'
-import { startServer, useBusy } from './actions'
+import { startServer, useActionBusy } from './actions'
 import { shortenHome } from './format'
 import { useProtectedReason } from './holder'
 
@@ -11,7 +11,7 @@ import { useProtectedReason } from './holder'
  */
 export function PortBanner({ server: v }: { server: ServerView }) {
   const t = useT()
-  const busy = useBusy(v.name)
+  const { busy } = useActionBusy(v.name)
   const ext = v.external
   const reason = useProtectedReason(ext?.pid, v.port)
 

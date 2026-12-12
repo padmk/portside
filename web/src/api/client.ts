@@ -4,6 +4,7 @@ import type {
   AppsView,
   BulkAction,
   BulkResult,
+  BulkTarget,
   ContainerDetails,
   DiscoverResponse,
   ListenerView,
@@ -131,7 +132,7 @@ export const api = {
   start: (name: string, takeover = false) => on<ServerView>('POST', `${server(name)}/start`, { takeover }),
   stop: (name: string) => on<ServerView>('POST', `${server(name)}/stop`, {}),
   restart: (name: string, takeover = false) => on<ServerView>('POST', `${server(name)}/restart`, { takeover }),
-  bulk: (action: BulkAction, target: { names: string[] } | { all: true }) =>
+  bulk: (action: BulkAction, target: BulkTarget) =>
     on<{ results: BulkResult[] }>('POST', '/bulk', { action, ...target }),
   clearLogs: (name: string) => on<{ ok: boolean }>('DELETE', `${server(name)}/logs`),
   /** The retained output lines matching a case-insensitive pattern, each with `context` lines around it, as plain text. */
