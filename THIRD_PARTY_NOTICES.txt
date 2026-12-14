@@ -35,13 +35,13 @@ Go modules
   golang.org/x/time v0.16.0 (BSD-3-Clause)
 
 Dashboard packages
-  @fontsource-variable/geist 5.3.0 (OFL-1.1)
-  @fontsource-variable/geist-mono 5.3.0 (OFL-1.1)
+  @fontsource-variable/geist 5.3.1 (OFL-1.1)
+  @fontsource-variable/geist-mono 5.3.1 (OFL-1.1)
   @xterm/addon-fit 0.11.0 (MIT)
   @xterm/addon-search 0.16.0 (MIT)
   @xterm/addon-web-links 0.12.0 (MIT)
   @xterm/xterm 6.0.0 (MIT)
-  lucide-react 1.61.0 (ISC)
+  lucide-react 1.91.0 (ISC)
   react 19.3.1 (MIT)
   react-dom 19.3.1 (MIT)
   scheduler 0.28.0 (MIT)
@@ -1190,7 +1190,7 @@ DASHBOARD PACKAGES
 Bundled into the dashboard embedded in the portside binary, including the Geist fonts.
 
 ------------------------------------------------------------------------------
-@fontsource-variable/geist 5.3.0
+@fontsource-variable/geist 5.3.1
 License: OFL-1.1
 Source: https://github.com/fontsource/font-files
 
@@ -1289,7 +1289,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ------------------------------------------------------------------------------
-@fontsource-variable/geist-mono 5.3.0
+@fontsource-variable/geist-mono 5.3.1
 License: OFL-1.1
 Source: https://github.com/fontsource/font-files
 
@@ -1490,7 +1490,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-lucide-react 1.61.0
+lucide-react 1.91.0
 License: ISC
 Source: https://github.com/lucide-icons/lucide
 
