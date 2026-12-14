@@ -1,6 +1,6 @@
 # Development
 
-Requirements: Go 1.26+ (`go.mod`'s `toolchain` line names the release that CI uses), Node 24 and pnpm 12.26.0.
+Requirements: Go 1.26+ (`go.mod`'s `toolchain` line names the release that CI uses), Node 26 and pnpm 12.26.0.
 
 ```sh
 make dev-daemon     # isolated daemon on :7980 (config and state in .dev/)

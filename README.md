@@ -77,7 +77,7 @@ The app is not notarized by Apple yet, so the cask removes the quarantine flag t
 
 **Release archives.** `portside_<version>_<os>_<arch>.tar.gz` from the [releases](https://github.com/padmk/portside/releases) holds the `portside` command for Linux (x86-64, arm64) or macOS; put it on your `PATH`. The formula builds the same command from the release's tagged source with Homebrew's Go, Node and pnpm, which it needs only for the build.
 
-**From source** (Go 1.26 or later, Node 24 and pnpm 12):
+**From source** (Go 1.26 or later, Node 26 and pnpm 12):
 
 ```sh
 git clone https://github.com/padmk/portside

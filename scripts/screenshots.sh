@@ -2,7 +2,7 @@
 # Regenerates design/screenshots/ from a throwaway demo: fake projects under a
 # temporary home directory (so paths read ~/code/acme/...), a daemon on :7990
 # (SHOT_PORT picks another)
-# and headless Chrome. Needs Google Chrome and Node 24. With a running Docker
+# and headless Chrome. Needs Google Chrome and Node 26. With a running Docker
 # engine it also starts two small Compose projects, acme and studio
 # (postgres:17-alpine and redis:7-alpine, published on 127.0.0.1:55432 and
 # :56379), refusing to run when projects with those names exist, and removes
