@@ -10,6 +10,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/paths"
 )
 
 // detectBackend proposes the application servers of web frameworks outside
@@ -118,7 +119,7 @@ func detectGo(dir, name string) []Suggestion {
 	entries, _ := os.ReadDir(filepath.Join(dir, "cmd"))
 	for _, e := range entries {
 		// The folder name goes into the command, so only plain names do.
-		if e.IsDir() && safeSegmentRe.MatchString(e.Name()) {
+		if paths.IsDir(filepath.Join(dir, "cmd"), e) && safeSegmentRe.MatchString(e.Name()) {
 			if s, ok := goServer(dir, "./cmd/"+e.Name()); ok {
 				s.Name = Slug(name + "-" + e.Name())
 				out = append(out, s)

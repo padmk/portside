@@ -372,6 +372,6 @@ Python commands use, in this order:
 
 A configured command run another of these ways counts as the same command. Declared `[project.scripts]` entry points need one of those environments and have no assumed listening port. Go and Rust servers get a port only when their source reads `PORT`.
 
-Discovery visits each folder once, however many symlinks lead to it, skips commands already configured, keeps other services in the same folder, and checks live listeners when suggesting automatic ports.
+Discovery follows symbolic links to folders, visits each folder once however many links lead to it, skips commands already configured, keeps other services in the same folder, and checks live listeners when suggesting automatic ports.
 
 `portside scan` only lists; `portside scan --add` adds every proposal at once (on a terminal it asks first, unless `--yes`), and **Find projects** adds the ones you tick. A server added this way runs the project's own scripts (its `dev` script, `docker compose up`) when anyone starts it, including a coding agent through `ensure_server`, so leave out repositories you would not run yourself.

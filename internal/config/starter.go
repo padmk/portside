@@ -59,7 +59,7 @@ func rootCandidates(home string) []string {
 		}
 		byName := map[string]string{}
 		for _, e := range entries {
-			if e.IsDir() {
+			if paths.IsDir(parent, e) {
 				byName[strings.ToLower(e.Name())] = filepath.Join(parent, e.Name())
 			}
 		}
@@ -93,7 +93,7 @@ func countProjects(dir string) int {
 		children = children[:maxEntries]
 	}
 	for _, c := range children {
-		if !c.IsDir() || strings.HasPrefix(c.Name(), ".") {
+		if !paths.IsDir(dir, c) || strings.HasPrefix(c.Name(), ".") {
 			continue
 		}
 		child := filepath.Join(dir, c.Name())
@@ -106,7 +106,7 @@ func countProjects(dir string) int {
 			grand = grand[:maxEntries]
 		}
 		for _, g := range grand {
-			if g.IsDir() && !strings.HasPrefix(g.Name(), ".") && isProject(filepath.Join(child, g.Name())) {
+			if paths.IsDir(child, g) && !strings.HasPrefix(g.Name(), ".") && isProject(filepath.Join(child, g.Name())) {
 				n++
 			}
 		}

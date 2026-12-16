@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
 )
 
@@ -144,7 +145,7 @@ func Scan(root string, depth int, skip map[string]bool, has Installed) []Suggest
 		if entries, err := os.ReadDir(dir); err == nil && level < depth {
 			for _, e := range entries {
 				n := e.Name()
-				if !e.IsDir() || strings.HasPrefix(n, ".") || strings.HasPrefix(n, "_") || skipDirs[n] {
+				if !paths.IsDir(dir, e) || strings.HasPrefix(n, ".") || strings.HasPrefix(n, "_") || skipDirs[n] {
 					continue
 				}
 				if len(found) > 0 && !nestedDirs[n] {
