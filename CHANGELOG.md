@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.2
+
+- **Daemon recovery.** If the daemon cannot authenticate a stop request, Portside can stop it after checking the listener, process owner, process name and state lock. Restart and service installation refuse a downgrade even if the daemon cannot authenticate. Uninstalling the login service also works when its state directory is missing.
+- **Memory limits and ports.** Usage and listener checks include processes that outlive their parent but stay in the same process group. On Linux, Portside reads every process sharing a socket in `ss` output. `doctor` prints the IPv6 loopback address correctly.
+- **Project discovery.** Scan recognizes more Bun commands, follows directory symlinks without looping, checks common nested project folders and suggests names that fit the length and naming rules.
+- **Server launches.** The `wrap` setting respects quoted arguments. Temporary copies work with Git worktrees that use relative links.
+- **Connected computers.** A local server without a port no longer hides a remote server of the same name.
+
 ## 0.13.1
 
 - **macOS menu bar:** See the connected computer and this Mac in separate collapsible lists. Each list puts active servers first and sorts both parts by name. The menu beside each computer has group actions, Start All and Stop All.
