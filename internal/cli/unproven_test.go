@@ -59,8 +59,9 @@ func unprovenStub(spec string) {
 
 // stubProcess is a running unprovenStub.
 type stubProcess struct {
-	cmd  *exec.Cmd
-	done chan error
+	cmd     *exec.Cmd
+	done    chan struct{}
+	waitErr error
 }
 
 // startUnprovenStub runs unprovenStub as a process named name that locks
@@ -94,24 +95,24 @@ func startUnprovenStub(t *testing.T, name, lockPath string, port int) *stubProce
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	p := &stubProcess{cmd: cmd, done: make(chan error, 1)}
+	p := &stubProcess{cmd: cmd, done: make(chan struct{})}
 	first := make(chan string, 1)
 	go func() {
 		line, _ := bufio.NewReader(out).ReadString('\n')
 		first <- strings.TrimSpace(line)
 		_, _ = io.Copy(io.Discard, out)
-		p.done <- cmd.Wait()
+		p.waitErr = cmd.Wait()
+		close(p.done)
 	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		<-first
+		<-p.done
 	})
 	select {
 	case line := <-first:
 		if line != "ready" {
 			t.Fatalf("stub: %s", line)
 		}
-		first <- line
 	case <-time.After(20 * time.Second):
 		t.Fatal("the stub did not start")
 	}
@@ -121,10 +122,9 @@ func startUnprovenStub(t *testing.T, name, lockPath string, port int) *stubProce
 // terminated reports whether the stub ended by SIGTERM within d.
 func (p *stubProcess) terminated(d time.Duration) bool {
 	select {
-	case err := <-p.done:
-		p.done <- err
+	case <-p.done:
 		var ee *exec.ExitError
-		if errors.As(err, &ee) {
+		if errors.As(p.waitErr, &ee) {
 			if ws, ok := ee.Sys().(syscall.WaitStatus); ok {
 				return ws.Signaled() && ws.Signal() == syscall.SIGTERM
 			}
@@ -137,8 +137,7 @@ func (p *stubProcess) terminated(d time.Duration) bool {
 
 func (p *stubProcess) running() bool {
 	select {
-	case err := <-p.done:
-		p.done <- err
+	case <-p.done:
 		return false
 	default:
 		return true

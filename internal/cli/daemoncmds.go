@@ -126,11 +126,8 @@ func cmdService(e *env, args []string) error {
 			return err
 		}
 		c := client.New(e.port())
-		if _, err := c.Ping(e.ctx); err == nil {
-			// Hand over from a manually started daemon; the servers keep
-			// running and the service's daemon adopts them.
-			_ = shutdown(e, c, restartBody)
-			_ = waitGone(e)
+		if err := handOverToService(e, c); err != nil {
+			return err
 		}
 		if err := service.Install(e.cfgPath); err != nil {
 			return err
@@ -425,11 +422,6 @@ func notStopped(err error, wait time.Duration) error {
 // not recorded as deliberate.
 var restartBody = map[string]bool{"restart": true}
 
-// shutdown asks the daemon to exit through the API.
-func shutdown(e *env, c *client.Client, body any) error {
-	return requestShutdown(e.ctx, e, c, body)
-}
-
 // requestShutdown asks the daemon at c to stop with body. When what answers
 // cannot prove itself, so nothing signed reaches it, and the system shows it
 // to be this state directory's own daemon (its token file changed while it
@@ -444,6 +436,13 @@ func requestShutdown(ctx context.Context, e *env, c *client.Client, body any) er
 	if perr != nil || h.Verified {
 		// It went away or was replaced meanwhile: the caller looks again.
 		return err
+	}
+	// A newer version can refuse a replacement even without proof. It can
+	// never authorize one. Check again in case the listener changed.
+	if options, ok := body.(map[string]bool); ok && options["restart"] {
+		if err := refuseDowngrade(h); err != nil {
+			return err
+		}
 	}
 	pid, terr := client.EndUnproven(ctx, c.Port(), h.PID)
 	if terr != nil {
@@ -461,8 +460,38 @@ var (
 	restartService = service.Restart
 )
 
+// A failed probe is only evidence of absence when nobody holds our lock.
+func probeForRestart(e *env, c *client.Client) (client.Health, bool, error) {
+	h, err := c.Ping(e.ctx)
+	if err != nil && client.DaemonRunning() {
+		return h, false, fmt.Errorf("cannot check the running daemon version before restart: %w", err)
+	}
+	return h, err == nil, nil
+}
+
+func restartCandidate(e *env, c *client.Client) (client.Health, bool, error) {
+	old, running, err := probeForRestart(e, c)
+	if err != nil || !running {
+		return old, false, err
+	}
+	return old, true, refuseDowngrade(old)
+}
+
+// A daemon from another account may occupy the default port. With no
+// local lock or proof, leave it alone and let the service pick a free port.
+func handOverToService(e *env, c *client.Client) error {
+	old, running, err := probeForRestart(e, c)
+	if err != nil || !running || (!old.Verified && !client.DaemonRunning()) {
+		return err
+	}
+	if err := refuseDowngrade(old); err != nil {
+		return err
+	}
+	return stopForRestart(e, c)
+}
+
 func stopForRestart(e *env, c *client.Client) error {
-	if err := shutdown(e, c, restartBody); err != nil {
+	if err := requestShutdown(e.ctx, e, c, restartBody); err != nil {
 		return err
 	}
 	return waitGone(e)
@@ -476,12 +505,9 @@ func stopForRestart(e *env, c *client.Client) error {
 // a daemon, unless a stop of everything is under way; a stop requested
 // after that wins over the restart.
 func daemonRestart(e *env, c *client.Client) error {
-	old, pingErr := c.Ping(e.ctx)
-	running := pingErr == nil
-	if running && old.Verified {
-		if err := refuseDowngrade(old); err != nil {
-			return err
-		}
+	old, running, probeErr := restartCandidate(e, c)
+	if probeErr != nil {
+		return probeErr
 	}
 	if err := stopmark.ClearForStart(); err != nil {
 		return err
@@ -518,8 +544,10 @@ func daemonRestart(e *env, c *client.Client) error {
 			return fmt.Errorf("the login service did not bring the daemon back; `%s daemon logs` shows why", app.ID)
 		}
 		fmt.Fprintf(e.errOut, "note: %v; restarting the daemon outside the login service\n", err)
-		_, pingErr = c.Ping(e.ctx)
-		running = pingErr == nil
+		_, running, probeErr = restartCandidate(e, c)
+		if probeErr != nil {
+			return probeErr
+		}
 	}
 	if running {
 		if err := stopForRestart(e, c); err != nil {

@@ -120,14 +120,19 @@ func TestDaemonInfoNoStart(t *testing.T) {
 // fakeHealth answers /api/health like a daemon from before verified
 // requests: with its identity and no proof. It records every other request.
 type fakeHealth struct {
-	pid  int
-	mu   sync.Mutex
-	reqs []string
+	version string
+	pid     int
+	mu      sync.Mutex
+	reqs    []string
 }
 
 func (f *fakeHealth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/health" {
-		_ = json.NewEncoder(w).Encode(api.Daemon{App: app.ID, Version: "0.0.1-old", PID: f.pid})
+		version := f.version
+		if version == "" {
+			version = "0.0.1-old"
+		}
+		_ = json.NewEncoder(w).Encode(api.Daemon{App: app.ID, Version: version, PID: f.pid})
 		return
 	}
 	f.mu.Lock()
@@ -320,5 +325,43 @@ func TestStopFollowsUpgradeInPlace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state, "stopped")); err != nil {
 		t.Errorf("no stop marker after the stop: %v", err)
+	}
+}
+
+func TestRestartRefusesUnverifiedNewerDaemon(t *testing.T) {
+	defer func(v string) { app.Version = v }(app.Version)
+	app.Version = "0.3.1"
+	cfg, state, port := isolateDaemon(t)
+	serveHealth(t, port, &fakeHealth{pid: 4242, version: "0.4.3"})
+	e, _, _ := testEnv(cfg)
+	c := client.New(port)
+	if err := handOverToService(e, c); err != nil {
+		t.Fatalf("a foreign listener without our state lock must not block installation: %v", err)
+	}
+	lock, err := os.Create(filepath.Join(state, paths.LockName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	unreachable := client.New(freePort(t))
+	for _, call := range []func() error{
+		func() error { return handOverToService(e, unreachable) },
+		func() error { return daemonRestart(e, unreachable) },
+	} {
+		if err := call(); err == nil || !strings.Contains(err.Error(), "cannot check the running daemon version") {
+			t.Errorf("unreachable daemon with held lock: %v, want version check failure", err)
+		}
+	}
+	for _, call := range []func() error{
+		func() error { return handOverToService(e, c) },
+		func() error { return daemonRestart(e, c) },
+		func() error { return stopForRestart(e, c) },
+	} {
+		if err := call(); err == nil || !strings.Contains(err.Error(), "downgrades are not supported") {
+			t.Errorf("restart: %v, want downgrade refusal", err)
+		}
 	}
 }
