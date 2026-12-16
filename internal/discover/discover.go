@@ -122,8 +122,11 @@ var skipDirs = map[string]bool{
 }
 
 // A project root with a dev server rarely nests another worth listing, except
-// in these monorepo folders, which are still searched.
-var nestedDirs = map[string]bool{"apps": true, "packages": true, "web": true, "frontend": true, "services": true}
+// in these monorepo and full-stack folders, which are still searched.
+var nestedDirs = map[string]bool{
+	"apps": true, "packages": true, "services": true,
+	"web": true, "frontend": true, "client": true, "backend": true, "api": true, "server": true,
+}
 
 // Installed reports whether a command is on the PATH that servers get (the
 // login shell's, not necessarily the caller's), for proposals that depend on

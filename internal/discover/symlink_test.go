@@ -44,3 +44,26 @@ func TestScanFollowsDirectoryLinks(t *testing.T) {
 		t.Fatalf("suggestions = %+v, want the vite project once", got)
 	}
 }
+
+// A full-stack repository with a Compose file at its root lists the apps in
+// its backend, api, client and server folders too, but not other folders.
+func TestScanListsFullStackFolders(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "shop")
+	writeFile(t, filepath.Join(root, "compose.yaml"), "services:\n  db:\n    image: postgres\n")
+	for _, d := range []string{"backend", "api", "client", "server", "frontend", "scripts"} {
+		writeFile(t, filepath.Join(root, d, "package.json"), viteProject)
+	}
+	got := Scan(root, 3, nil, func(string) bool { return false })
+	names := map[string]bool{}
+	for _, s := range got {
+		names[s.Name] = true
+	}
+	for _, want := range []string{"shop", "shop-backend", "shop-api", "shop-client", "shop-server", "shop-frontend"} {
+		if !names[want] {
+			t.Errorf("no %s among %+v", want, got)
+		}
+	}
+	if len(got) != 6 {
+		t.Errorf("got %d suggestions, want 6: %+v", len(got), got)
+	}
+}
