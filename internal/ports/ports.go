@@ -136,7 +136,9 @@ func parseLsof(out []byte) []Listener {
 	return set.sorted()
 }
 
-var ssRe = regexp.MustCompile(`:(\d+)\s.*users:\(\("([^"]+)",pid=(\d+)`)
+// ssProcRe matches one process of an ss users:(...) list; a socket that
+// several processes share (a preforked server) lists each of them.
+var ssProcRe = regexp.MustCompile(`\("([^"]+)",pid=(\d+)`)
 
 func listSS(ctx context.Context) []Listener {
 	out, err := run(ctx, "ss", "-ltnpH")
@@ -147,23 +149,28 @@ func listSS(ctx context.Context) []Listener {
 }
 
 // parseSS reads ss -ltnpH output, whose fourth field is the local address
-// ("0.0.0.0:22", "[::]:22", "*:22", "127.0.0.53%lo:53").
+// ("0.0.0.0:22", "[::]:22", "*:22", "127.0.0.53%lo:53") and whose last is
+// the processes holding the socket.
 func parseSS(out string) []Listener {
 	var set listenerSet
 	for line := range strings.SplitSeq(out, "\n") {
-		m := ssRe.FindStringSubmatch(line)
-		if m == nil {
+		f := strings.Fields(line)
+		if len(f) < 5 {
 			continue
 		}
-		port, _ := strconv.Atoi(m[1])
-		pid, _ := strconv.Atoi(m[3])
-		addr := ""
-		if f := strings.Fields(line); len(f) >= 4 {
-			if i := strings.LastIndexByte(f[3], ':'); i > 0 {
-				addr = f[3][:i]
-			}
+		i := strings.LastIndexByte(f[3], ':')
+		if i <= 0 {
+			continue
 		}
-		set.add(port, pid, m[2], addr)
+		port, err := strconv.Atoi(f[3][i+1:])
+		if err != nil {
+			continue
+		}
+		users := line[strings.Index(line, f[3])+len(f[3]):]
+		for _, m := range ssProcRe.FindAllStringSubmatch(users, -1) {
+			pid, _ := strconv.Atoi(m[2])
+			set.add(port, pid, m[1], f[3][:i])
+		}
 	}
 	return set.sorted()
 }

@@ -107,3 +107,29 @@ LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:* users:(("resolved",pid=7,fd=14))
 		t.Errorf("port 5173 = %+v", got[1])
 	}
 }
+
+// A socket that several processes share, as a preforked server's parent
+// and workers do, lists every one of them; a line without processes adds
+// none.
+func TestParseSSListsEverySharingProcess(t *testing.T) {
+	out := `LISTEN 0 128 0.0.0.0:8000 0.0.0.0:* users:(("python3",pid=40457,fd=3),("python3",pid=40456,fd=3))
+LISTEN 0 128 [::1]:9000 [::]:* users:(("gunicorn",pid=9,fd=5),("gunicorn: work",pid=10,fd=5))
+LISTEN 0 128 127.0.0.1:631 0.0.0.0:*
+`
+	got := parseSS(out)
+	if len(got) != 4 {
+		t.Fatalf("got %d listeners, want 4: %+v", len(got), got)
+	}
+	want := []Listener{
+		{Port: 8000, PID: 40456, Command: "python3", Addresses: []string{"0.0.0.0"}},
+		{Port: 8000, PID: 40457, Command: "python3", Addresses: []string{"0.0.0.0"}},
+		{Port: 9000, PID: 9, Command: "gunicorn", Addresses: []string{"[::1]"}},
+		{Port: 9000, PID: 10, Command: "gunicorn: work", Addresses: []string{"[::1]"}},
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.Port != w.Port || g.PID != w.PID || g.Command != w.Command || !slices.Equal(g.Addresses, w.Addresses) {
+			t.Errorf("listener %d = %+v, want %+v", i, g, w)
+		}
+	}
+}
