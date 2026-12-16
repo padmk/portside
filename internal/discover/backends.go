@@ -121,7 +121,7 @@ func detectGo(dir, name string) []Suggestion {
 		// The folder name goes into the command, so only plain names do.
 		if paths.IsDir(filepath.Join(dir, "cmd"), e) && safeSegmentRe.MatchString(e.Name()) {
 			if s, ok := goServer(dir, "./cmd/"+e.Name()); ok {
-				s.Name = Slug(name + "-" + e.Name())
+				s.Name = withSuffix(name, "-"+Slug(e.Name()))
 				out = append(out, s)
 			}
 		}

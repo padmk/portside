@@ -117,3 +117,46 @@ func TestMalformedWorkspacesDeclareNone(t *testing.T) {
 		t.Errorf("workspaceRoot = %v, %v; want no workspace", root, packages)
 	}
 }
+
+// Every proposed name passes config.ValidName: a folder named like the
+// dashboard gets a number, and names built from long folders and suffixes
+// stay within 63 characters, also when a number makes them unique.
+func TestScanProposesValidNames(t *testing.T) {
+	long := strings.Repeat("a", 60)
+	got := prepare(&config.Config{Port: 7878}, []Suggestion{
+		{Name: "portside", Dir: "/p/portside", Cmd: "a", NoPort: true},
+		{Name: nameFor("/p/" + long + "/web"), Dir: "/p/x", Cmd: "b", NoPort: true},
+		{Name: nameFor("/p/" + long + "/web"), Dir: "/p/y", Cmd: "c", NoPort: true},
+		{Name: strings.Repeat("b", 63), Dir: "/p/z", Cmd: "d", NoPort: true},
+		{Name: strings.Repeat("b", 63), Dir: "/p/w", Cmd: "e", NoPort: true},
+	}, func(int) bool { return false })
+	seen := map[string]bool{}
+	for _, sg := range got {
+		if err := config.ValidName(sg.Name); err != nil || seen[sg.Name] {
+			t.Errorf("proposed %q: %v, seen before %v", sg.Name, err, seen[sg.Name])
+		}
+		seen[sg.Name] = true
+	}
+	if got[0].Name != "portside-2" {
+		t.Errorf("reserved name became %q, want portside-2", got[0].Name)
+	}
+
+	// A folder with a long generic name joined to its parent, a Node app
+	// beside a backend and a Compose file: each name is valid and distinct.
+	base := t.TempDir()
+	dir := filepath.Join(base, strings.Repeat("s", 50), "frontend")
+	writeFile(t, filepath.Join(dir, "package.json"), viteProject)
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services:\n  db:\n    image: postgres\n")
+	writeFile(t, filepath.Join(dir, "manage.py"), "")
+	found := Scan(filepath.Dir(dir), 2, nil, func(string) bool { return false })
+	if len(found) < 2 {
+		t.Fatalf("found %+v", found)
+	}
+	seen = map[string]bool{}
+	for _, sg := range found {
+		if err := config.ValidName(sg.Name); err != nil || seen[sg.Name] {
+			t.Errorf("scan proposed %q: %v, seen before %v", sg.Name, err, seen[sg.Name])
+		}
+		seen[sg.Name] = true
+	}
+}

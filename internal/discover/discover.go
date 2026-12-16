@@ -64,10 +64,12 @@ func prepare(cfg *config.Config, found []Suggestion, listening func(int) bool) [
 		}
 		commands[id] = true
 		sg.DirectoryConfigured = dirs[filepath.Clean(sg.Dir)]
-		base := sg.Name
-		for i := 2; names[sg.Name]; i++ {
-			suffix := "-" + strconv.Itoa(i)
-			sg.Name = strings.TrimRight(base[:min(len(base), 63-len(suffix))], "-") + suffix
+		// The roster's names are taken, and so are the reserved ones, such
+		// as a project folder named like the dashboard.
+		base := withSuffix(sg.Name, "")
+		sg.Name = base
+		for i := 2; (names[sg.Name] || config.ValidName(sg.Name) != nil) && i <= maxSuffix; i++ {
+			sg.Name = withSuffix(base, "-"+strconv.Itoa(i))
 		}
 		names[sg.Name] = true
 		if sg.Port == 0 && !sg.NoPort {
@@ -180,7 +182,7 @@ func dedupeNames(s []Suggestion) {
 		base := s[i].Name
 		count[base]++
 		if count[base] > 1 {
-			s[i].Name = base + "-" + strconv.Itoa(count[base])
+			s[i].Name = withSuffix(base, "-"+strconv.Itoa(count[base]))
 		}
 	}
 }
@@ -196,13 +198,25 @@ func Slug(s string) string {
 	}
 	s = nonName.ReplaceAllString(s, "-")
 	s = strings.Trim(s, "-")
-	if len(s) > 63 {
-		s = strings.Trim(s[:63], "-")
+	if len(s) > maxName {
+		s = strings.Trim(s[:maxName], "-")
 	}
 	if s == "" {
 		s = "server"
 	}
 	return s
+}
+
+// maxSuffix bounds the numbers tried for a free name.
+const maxSuffix = 1000
+
+// maxName is the longest server name (config.ValidName): a DNS label.
+const maxName = 63
+
+// withSuffix is base, shortened so that base and suffix together make a
+// name of at most maxName characters, followed by suffix.
+func withSuffix(base, suffix string) string {
+	return strings.TrimRight(base[:min(len(base), maxName-len(suffix))], "-") + suffix
 }
 
 // realPath is dir with symlinks resolved, or dir when that fails.
@@ -251,7 +265,7 @@ func nameFor(dir string) string {
 			break
 		}
 	}
-	return name
+	return withSuffix(name, "")
 }
 
 // detect proposes the servers of one directory. The application server comes
@@ -267,7 +281,7 @@ func detect(dir string, has Installed) []Suggestion {
 				s.Name = name
 			}
 			if slices.ContainsFunc(out, func(o Suggestion) bool { return o.Name == s.Name }) {
-				s.Name = Slug(s.Name + "-" + s.Kind)
+				s.Name = withSuffix(s.Name, "-"+Slug(s.Kind))
 			}
 			out = append(out, s)
 		}
@@ -287,7 +301,7 @@ func detect(dir string, has Installed) []Suggestion {
 	}
 	if s, ok := detectCompose(dir); ok {
 		if len(out) > 0 {
-			s.Name = name + "-services"
+			s.Name = withSuffix(name, "-services")
 		}
 		add(s)
 	}
