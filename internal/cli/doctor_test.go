@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,4 +72,19 @@ func TestDoctorListsUnreadableRuns(t *testing.T) {
 		t.Errorf("doctor changed the run directory: %v", err)
 	}
 
+}
+
+// doctor names the IPv6 loopback address a running daemon does not hold,
+// so the line says where browsers look first.
+func TestDoctorNamesTheMissingIPv6Listener(t *testing.T) {
+	_, state, port := isolateDaemon(t)
+	serveStub(t, state, port, &stubDaemon{})
+	var bads []string
+	doctorIPv6(context.Background(), port, os.Getpid(),
+		func(string, ...any) { t.Error("the daemon listens on ::1") },
+		func(m string, a ...any) { bads = append(bads, fmt.Sprintf(m, a...)) })
+	want := fmt.Sprintf("does not listen on http://[::1]:%d;", port)
+	if len(bads) != 1 || !strings.Contains(bads[0], want) {
+		t.Errorf("doctor's IPv6 lines %q, want one containing %q", bads, want)
+	}
 }

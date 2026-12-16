@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"net/http"
@@ -25,6 +26,18 @@ import (
 	"github.com/padmk/portside/internal/stopmark"
 	"github.com/padmk/portside/internal/supervisor/host"
 )
+
+// doctorIPv6 checks that the daemon with pid also answers on ::1 at port.
+func doctorIPv6(ctx context.Context, port, pid int, ok, bad func(string, ...any)) {
+	v6 := client.NewAt("::1", port)
+	if h6, err := v6.Ping(ctx); err != nil {
+		bad("the daemon does not listen on %s; `%s daemon restart` binds it, or reports what holds it", v6.Base(), app.ID)
+	} else if !h6.Verified || h6.PID != pid {
+		bad("%s is held by another program (claims pid %d), and browsers send dashboard requests there first; stop it (`lsof -nP -iTCP:%d -sTCP:LISTEN`) and run `%s daemon restart`", v6.Base(), h6.PID, port, app.ID)
+	} else {
+		ok("the daemon listens on 127.0.0.1 and ::1")
+	}
+}
 
 // cmdDoctor checks the setup and explains problems; --fix connects coding
 // agents.
@@ -87,14 +100,7 @@ func cmdDoctor(e *env, args []string) error {
 		}
 		// Browsers try ::1 first for *.localhost, so the daemon must hold it.
 		if ports.IPv6Loopback() {
-			v6 := client.NewAt("::1", e.port())
-			if h6, err := v6.Ping(e.ctx); err != nil {
-				bad("the daemon does not listen on %s; `%s daemon restart` binds it, or reports what holds it", v6.Base, app.ID)
-			} else if !h6.Verified || h6.PID != h.PID {
-				bad("%s is held by another program (claims pid %d), and browsers send dashboard requests there first; stop it (`lsof -nP -iTCP:%d -sTCP:LISTEN`) and run `%s daemon restart`", v6.Base, h6.PID, e.port(), app.ID)
-			} else {
-				ok("the daemon listens on 127.0.0.1 and ::1")
-			}
+			doctorIPv6(e.ctx, e.port(), h.PID, ok, bad)
 		}
 		var st api.State
 		if err := c.Do(e.ctx, http.MethodGet, "/api/state", nil, &st); err == nil {
