@@ -50,7 +50,7 @@ Like any local server, a forwarded port can be reached by every program and acco
 
 ## Sites
 
-Every remote server is also at `http://<name>.<computer>.localhost:7878`, for example `http://web.devbox.localhost:7878`. A link to `http://<name>.localhost:7878` copied from the other computer works too when this computer has no server of that name.
+Every remote server is also at `http://<name>.<computer>.localhost:7878`, for example `http://web.devbox.localhost:7878`. A link to `http://<name>.localhost:7878` copied from the other computer works too when this computer has no server of that name, or only one without a port.
 
 ## Manage paired devices
 

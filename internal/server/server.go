@@ -273,8 +273,9 @@ func isWebSocket(r *http.Request) bool {
 }
 
 // route picks the server for <sub>.localhost: <name>.<computer> is a server
-// on the connected remote device; a plain <name> is a local server, else a
-// remote one of that name, so links copied on the other device work here.
+// on the connected remote device; a plain <name> is a local server with a
+// port, else a remote one of that name, so links copied on the other device
+// work here.
 func (s *Server) route(w http.ResponseWriter, r *http.Request, sub string) {
 	name, label, onRemote := strings.Cut(sub, ".")
 	if onRemote {
@@ -287,7 +288,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, sub string) {
 		}
 		return
 	}
-	if _, local := s.sup.ActivePort(name); !local && s.proxyRemote(w, r, name, "") {
+	if port, local := s.sup.ActivePort(name); (!local || port <= 0) && s.proxyRemote(w, r, name, "") {
 		return
 	}
 	s.proxy(w, r, name)
@@ -296,8 +297,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, sub string) {
 // proxy forwards a request for <name>.localhost to that server's port.
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request, name string) {
 	port, ok := s.sup.ActivePort(name)
-	if !ok || port == 0 {
+	if !ok {
 		s.proxyError(w, name, http.StatusNotFound, "There is no server called "+name+".")
+		return
+	}
+	if port <= 0 {
+		s.proxyError(w, name, http.StatusNotFound, name+" has no port, so it has no web address.")
 		return
 	}
 	address, _ := s.sup.ActiveAddress(name)
