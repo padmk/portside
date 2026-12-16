@@ -59,9 +59,14 @@ check: lint
 # their memory.
 EXPLORER_PKGS := ./internal/supervisor/loop/... ./internal/shim/explore
 
+# The supervisor's parallel tests mostly wait on real processes, restart
+# backoffs and deadlines, not the CPU, so they run more at once than a
+# small CI runner has processors (go test's default -parallel).
+TEST_PARALLEL ?= 8
+
 ## test: the Go tests, with the race detector except for the pure cores and their checkers
 test:
-	go test -race $$(go list ./... | grep -v -e '/internal/supervisor/loop' -e '/internal/shim/explore$$')
+	go test -race -parallel $(TEST_PARALLEL) $$(go list ./... | grep -v -e '/internal/supervisor/loop' -e '/internal/shim/explore$$')
 	go test -p 1 $(EXPLORER_PKGS)
 
 ## e2e: isolated real daemon, shim and server processes, also covered by make test

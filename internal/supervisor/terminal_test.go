@@ -18,6 +18,7 @@ import (
 // the run, a terminal opened on it is bound to that run, replays the
 // run's earlier output and shows what the run writes for its keystrokes.
 func TestTerminalOfAdoptedRun(t *testing.T) {
+	t.Parallel()
 	state := stateDir(t)
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
@@ -75,6 +76,7 @@ func TestTerminalOfAdoptedRun(t *testing.T) {
 // detached, not as the end of the run; the adopting daemon replays all of
 // it (well within the replay cap) on a terminal bound to the same run.
 func TestDetachDrainsWithoutEnding(t *testing.T) {
+	t.Parallel()
 	state := stateDir(t)
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
@@ -158,6 +160,7 @@ func onDisk(dir, s string) bool {
 // a terminal opened on its run replays none of the cleared output, and
 // shows what the run writes afterwards.
 func TestClearLogsClearsTheRunsOutput(t *testing.T) {
+	t.Parallel()
 	s := lifecycleSupervisor(t, `echo cleared-""output; while read l; do echo "got:$l"; done`, config.RestartNo)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)

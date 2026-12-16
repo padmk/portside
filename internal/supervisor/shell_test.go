@@ -42,6 +42,7 @@ func TestReadinessChecksEndWithTheirRun(t *testing.T) {
 // that asked before login_env = false applied gets the daemon's own, and
 // the read is kept for when the setting is back.
 func TestApplyDoesNotWaitForTheLoginShell(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{Name: "web", Cmd: "sleep 60", Dir: t.TempDir(), Enabled: true}}}
 	s := openAt(cfg, stateDir(t))
 	t.Cleanup(func() { s.Shutdown(nil) })

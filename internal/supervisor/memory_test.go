@@ -72,6 +72,7 @@ const memoryNote = "used 2.3 GB, over memory_limit 2 GB"
 // limit: the server ends crashed and not wanted, also with exit code 0,
 // and on_crash and the desktop notification report it.
 func TestMemoryLimitStops(t *testing.T) {
+	t.Parallel()
 	s, rss, calls, ints := memoryServer(t, `trap 'echo int >> "$INTS"; exit 0' INT; echo up; while :; do sleep 0.1; done`, config.RestartNo, nil)
 	notes := make(chan string, 4)
 	cfg := *s.Config()
@@ -117,6 +118,7 @@ func TestMemoryLimitStops(t *testing.T) {
 // No restart policy restarts a server memory_limit stopped: it stays
 // down until a Start, and a changed limit applies at the next sample.
 func TestMemoryLimitStaysStopped(t *testing.T) {
+	t.Parallel()
 	s, rss, calls, _ := memorySupervisor(t, config.RestartAlways, nil)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -146,6 +148,7 @@ func TestMemoryLimitStaysStopped(t *testing.T) {
 // A Stop during a stop for memory_limit sends no second Ctrl-C, and the
 // server ends down and not wanted.
 func TestStopDuringAMemoryStopSendsOneInterrupt(t *testing.T) {
+	t.Parallel()
 	s, rss, _, ints := memorySupervisor(t, config.RestartAlways, nil)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -167,6 +170,7 @@ func TestStopDuringAMemoryStopSendsOneInterrupt(t *testing.T) {
 // A task over its limit is stopped and crashed, not done, although it
 // exits with code 0.
 func TestMemoryLimitStopsATask(t *testing.T) {
+	t.Parallel()
 	s, rss, calls, _ := memorySupervisor(t, config.RestartNo, func(sv *config.Server) { sv.Oneshot = true })
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)

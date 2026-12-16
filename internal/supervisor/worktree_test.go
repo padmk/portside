@@ -15,6 +15,7 @@ import (
 )
 
 func TestTemporaryName(t *testing.T) {
+	t.Parallel()
 	none := func(string) bool { return false }
 	if got := temporaryName("web", "/x/.claude/worktrees/Agent_A46c", none); got != "web--agent-a46c" {
 		t.Errorf("name = %q", got)
@@ -76,6 +77,7 @@ func worktreeConfig(main string) *config.Config {
 }
 
 func TestForCheckoutCreatesTemporaryCopy(t *testing.T) {
+	t.Parallel()
 	main, wt := repoWithWorktree(t)
 	cfg := worktreeConfig(main)
 	state := stateDir(t)
@@ -143,6 +145,7 @@ func TestForCheckoutCreatesTemporaryCopy(t *testing.T) {
 }
 
 func TestForCheckoutRejectsOtherRepository(t *testing.T) {
+	t.Parallel()
 	main, _ := repoWithWorktree(t)
 	_, unrelated := repoWithWorktree(t)
 	s := testSupervisor(t, worktreeConfig(main), stateDir(t))
@@ -161,6 +164,7 @@ func TestForCheckoutRejectsOtherRepository(t *testing.T) {
 // directory or at another worktree's entry, is not a registered worktree
 // and runs no copy; the main checkout of a server in a linked worktree does.
 func TestForCheckoutRequiresRegisteredWorktree(t *testing.T) {
+	t.Parallel()
 	main, wt := repoWithWorktree(t)
 	s := testSupervisor(t, worktreeConfig(main), stateDir(t))
 	for _, target := range []string{filepath.Join(main, ".git"), filepath.Join(main, ".git", "worktrees", filepath.Base(wt))} {
@@ -184,6 +188,7 @@ func TestForCheckoutRequiresRegisteredWorktree(t *testing.T) {
 // --relative-paths writes them, runs a copy; a directory whose own .git
 // file points at that worktree's entry still does not.
 func TestForCheckoutAcceptsRelativeWorktreeLinks(t *testing.T) {
+	t.Parallel()
 	main, wt := repoWithWorktree(t)
 	entry := filepath.Join(main, ".git", "worktrees", filepath.Base(wt))
 	relLink, err := filepath.Rel(entry, filepath.Join(wt, ".git"))
@@ -221,6 +226,7 @@ func TestForCheckoutAcceptsRelativeWorktreeLinks(t *testing.T) {
 // change of its origin leaves it alone. It is absent after a cold start of
 // the daemon, until the next ensure for the worktree creates it again.
 func TestTemporaryServersPersistAndGo(t *testing.T) {
+	t.Parallel()
 	main, wt := repoWithWorktree(t)
 	cfg := worktreeConfig(main)
 	state := stateDir(t)
@@ -283,6 +289,7 @@ func TestTemporaryServersPersistAndGo(t *testing.T) {
 // the config replaces by a configured server of its name meanwhile is not
 // pruned: the configured server keeps running.
 func TestPruneKeepsReplacementServer(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second,
 		Cmd: `trap 'sleep 1; exit 0' INT; echo up; while :; do sleep 0.1; done`,

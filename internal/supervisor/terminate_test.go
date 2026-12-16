@@ -30,6 +30,7 @@ import (
 // only after listenerLossDelay (a hot reload's gap passes unseen), and the
 // address clients get is the loopback host that answered.
 func TestReadinessDiagnosticsAndReloadGrace(t *testing.T) {
+	t.Parallel()
 	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
 	const run = loop.RunID("r1")
 	s.mu.Lock()
@@ -111,6 +112,7 @@ func TestStartUntilReadyRechecksListenerAndHealth(t *testing.T) {
 }
 
 func TestIPv6Readiness(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp6", "[::1]:0")
 	if err != nil {
 		t.Skip(err)
@@ -127,6 +129,7 @@ func TestIPv6Readiness(t *testing.T) {
 }
 
 func TestStopCancelsAutomaticRestart(t *testing.T) {
+	t.Parallel()
 	s := lifecycleSupervisor(t, "printf 'first error\nsecond error\nthird error\n'; exit 7", config.RestartOnFailure)
 	// A start until ready fails with the run's exit and its last lines,
 	// whether or not the run was seen running before it ended.
@@ -148,6 +151,7 @@ func TestStopCancelsAutomaticRestart(t *testing.T) {
 }
 
 func TestWantsPortWhileStartingOrRunning(t *testing.T) {
+	t.Parallel()
 	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -174,6 +178,7 @@ func TestWantsPortWhileStartingOrRunning(t *testing.T) {
 }
 
 func TestRecoverCrashStateAndLogs(t *testing.T) {
+	t.Parallel()
 	// The process exits only once the test has seen Start return, so the
 	// session is proven and the intent saved before the crash.
 	release := filepath.Join(t.TempDir(), "release")
@@ -205,6 +210,7 @@ func TestRecoverCrashStateAndLogs(t *testing.T) {
 // own; it starts on request. Apply returns once the config applies; the
 // old group ends afterwards.
 func TestRenameStopsTheOldAndAddsTheNew(t *testing.T) {
+	t.Parallel()
 	s := lifecycleSupervisor(t, "sleep 60 & sleep 60", config.RestartNo)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -246,6 +252,7 @@ func waitGone(t *testing.T, s *Supervisor, name string) {
 // changes what its launch reads from the config (here the global env)
 // restarts it with the new settings instead.
 func TestEffectiveLaunchSettingsStale(t *testing.T) {
+	t.Parallel()
 	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -296,6 +303,7 @@ func TestStopWinsWhileTheSpecIsBuilt(t *testing.T) {
 }
 
 func TestUsageCheckRefreshesStaleExternalOwner(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("lsof"); err != nil {
 		if _, err := exec.LookPath("ss"); err != nil {
 			t.Skip("no listener owner tool")
@@ -330,6 +338,7 @@ func waitLog(t *testing.T, s *Supervisor, name, want string) {
 // With restore on, Recover brings back the servers the saved state lists
 // as running, also one that had crashed.
 func TestRecoverRestoresTheSavedServers(t *testing.T) {
+	t.Parallel()
 	dir, state := t.TempDir(), stateDir(t)
 	prev := persisted{
 		Format:  stateFormat,

@@ -11,6 +11,7 @@ import (
 // The default stop-all bound grows with the longest configured grace, also
 // of a temporary copy, and is never shorter than the default one.
 func TestStopAllWaitFollowsTheLongestGrace(t *testing.T) {
+	t.Parallel()
 	plain := stopAllWait([]config.Server{{Name: "web"}}, nil)
 	long := stopAllWait([]config.Server{{Name: "web", Stop: 30 * time.Second}}, nil)
 	if want := 30*time.Second - time.Duration(loop.DefaultGrace); long-plain != want {

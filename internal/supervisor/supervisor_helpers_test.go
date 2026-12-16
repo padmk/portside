@@ -20,6 +20,12 @@ import (
 
 // The test binary is also the shim and its gate, as the installed
 // executable is, and a server ("listen").
+//
+// Each test runs in parallel (t.Parallel), as its daemon, state directory,
+// servers and ports are its own, except a test that changes process-wide
+// state (the environment, hookTimeout) or reads it whole (the goroutines in
+// TestReadinessChecksEndWithTheirRun). Tests using freePort also run
+// serially so other parallel tests cannot take the port before the bind.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {

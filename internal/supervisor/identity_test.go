@@ -17,6 +17,7 @@ import (
 // saved does not go ahead, and a stop reports that its intent could not be
 // saved, while the file stays as it was.
 func TestUnreadableStateIsNotReplacedWhenItsCopyCannotBeKept(t *testing.T) {
+	t.Parallel()
 	state := stateDir(t)
 	old := []byte(`{"running": ["web"]}`)
 	if err := os.WriteFile(statePath(state), old, 0o600); err != nil {
@@ -45,6 +46,7 @@ func TestUnreadableStateIsNotReplacedWhenItsCopyCannotBeKept(t *testing.T) {
 // A state file that wants a record it has no history for cannot attach that
 // intent to any record: it is unreadable, kept and not restored.
 func TestWantedRecordWithoutHistoryIsUnreadable(t *testing.T) {
+	t.Parallel()
 	path := statePath(stateDir(t))
 	data := []byte(`{"format": 3, "running": ["r7"], "servers": {"r1": {"name": "web", "status": "running"}}}`)
 	if err := os.WriteFile(path, data, 0o600); err != nil {

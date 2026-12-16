@@ -108,6 +108,7 @@ func watchedFiles(s *Supervisor) (api.Status, map[string]fileStamp) {
 // running server once they have gone quiet, with a log line naming them
 // and the trigger watch. Files outside the patterns change nothing.
 func TestWatchRestartsOnceAfterQuiet(t *testing.T) {
+	t.Parallel()
 	s, dir, runs := watchSupervisor(t, "")
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -150,6 +151,7 @@ func TestWatchRestartsOnceAfterQuiet(t *testing.T) {
 // Changes restart only a live run: a server that crashed or exited on its
 // own is not started by them, and is not even scanned.
 func TestWatchDoesNotStartADownServer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, script string
 		status       api.Status
@@ -179,6 +181,7 @@ func TestWatchDoesNotStartADownServer(t *testing.T) {
 
 // A server the user stopped ignores changes and is not even scanned.
 func TestWatchIgnoresStoppedServer(t *testing.T) {
+	t.Parallel()
 	s, dir, runs := watchSupervisor(t, "")
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -203,6 +206,7 @@ func TestWatchIgnoresStoppedServer(t *testing.T) {
 
 // Changed patterns start over with a baseline instead of restarting.
 func TestWatchBaselineAfterPatternChange(t *testing.T) {
+	t.Parallel()
 	s, dir, runs := watchSupervisor(t, "")
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -228,6 +232,7 @@ func TestWatchBaselineAfterPatternChange(t *testing.T) {
 // A change while the restart it began is still stopping the server adds
 // no second restart.
 func TestWatchRestartsDoNotStack(t *testing.T) {
+	t.Parallel()
 	s, dir, runs := watchSupervisor(t, `echo run >> "$RUNS"; trap 'sleep 1; exit 0' INT; while :; do sleep 0.1; done`)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -253,6 +258,7 @@ func TestWatchRestartsDoNotStack(t *testing.T) {
 
 // A task restarts on a change while it runs, and not once it is done.
 func TestWatchTask(t *testing.T) {
+	t.Parallel()
 	s, dir, runs := watchSupervisorWith(t, `echo run >> "$RUNS"; [ -e "$RUNS.go" ] || exec sleep 60`, func(sv *config.Server) { sv.Oneshot = true })
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -281,6 +287,7 @@ func TestWatchTask(t *testing.T) {
 // Patterns matching more files than the limit watch the first ones and
 // say so in the note.
 func TestWatchFileLimit(t *testing.T) {
+	t.Parallel()
 	s, dir, runs := watchSupervisor(t, "")
 	s.watchLimit = 2
 	for _, f := range []string{"b.py", "c.py"} {

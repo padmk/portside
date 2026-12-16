@@ -41,6 +41,7 @@ func TestCheckExposureReadsListeners(t *testing.T) {
 // Every listener of the server counts: one on its port and, through its
 // process tree, one on another port that listens on all interfaces.
 func TestServerExposureCountsAllListeners(t *testing.T) {
+	t.Parallel()
 	socks := []ports.Listener{
 		{Port: 3000, PID: 10, Addresses: []string{"127.0.0.1", "[::1]"}},
 		{Port: 24678, PID: 11, Addresses: []string{"*"}},         // the server's child
@@ -69,6 +70,7 @@ func TestServerExposureCountsAllListeners(t *testing.T) {
 // lan = true keeps the exposure but drops the warning; a stopped server
 // shows neither.
 func TestLANSilencesNetworkWarning(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	server := func(name string, lan bool) config.Server {
 		return config.Server{Name: name, Cmd: "sleep 60", Dir: dir, Enabled: true, LAN: lan, Stop: time.Second}

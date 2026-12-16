@@ -12,6 +12,7 @@ import (
 )
 
 func TestBatchKeepsBufferedAnswerAtDeadline(t *testing.T) {
+	t.Parallel()
 	ch := make(chan host.Answer, 1)
 	expired := time.Now().Add(-time.Second)
 	for range 32 {
@@ -25,6 +26,7 @@ func TestBatchKeepsBufferedAnswerAtDeadline(t *testing.T) {
 // Only an answer without its own run can use the record's scrollback.
 // An answer naming a run already includes that run's output.
 func TestFailedStartShowsOnlyItsOwnRun(t *testing.T) {
+	t.Parallel()
 	logs := logbuf.NewMemoryLog()
 	logs.AppendHistory([]byte("attempt 1\r\n"))
 	s := &Supervisor{recs: map[string]*rec{"web": {record: "web-id", logs: logs}}}
@@ -51,6 +53,7 @@ func TestFailedStartShowsOnlyItsOwnRun(t *testing.T) {
 // Restart that waits and fails on that run carries the run's own last
 // lines, as later runs' answers do.
 func TestFirstRunsFailureCarriesItsOutput(t *testing.T) {
+	t.Parallel()
 	for _, restart := range []bool{false, true} {
 		s := hookServer(t, `echo first-boom; exit 3`, config.RestartNo, nil)
 		opts := StartOptions{UntilReady: true, Timeout: 10 * time.Second}

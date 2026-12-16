@@ -56,6 +56,7 @@ func waitStatus(t *testing.T, s *Supervisor, name string, want api.Status) {
 // exited but whose child ignores every signal until SIGKILL, waits for that
 // Stop to end the group.
 func TestShutdownWaitsForAStoppingGroup(t *testing.T) {
+	t.Parallel()
 	s, pgid, stopped := stoppingGroup(t)
 	s.Shutdown(nil)
 	if syscall.Kill(-pgid, 0) == nil {
@@ -91,6 +92,7 @@ func stoppingGroup(t *testing.T) (s *Supervisor, pgid int, stopped chan struct{}
 // A second Stop after the leader exited returns only once the first Stop has
 // ended the group.
 func TestSecondStopWaitsForTheGroup(t *testing.T) {
+	t.Parallel()
 	s, pgid, stopped := stoppingGroup(t)
 	if err := s.Stop("web"); err != nil {
 		t.Fatal(err)
@@ -106,6 +108,7 @@ func TestSecondStopWaitsForTheGroup(t *testing.T) {
 // config applies; the removed server stays listed, removed, until its group
 // is gone.
 func TestRemovedServerStillEndsBeforeShutdown(t *testing.T) {
+	t.Parallel()
 	s, pgid, stopped := stoppingGroup(t)
 	s.apply(&config.Config{Shell: "sh", Port: 19000})
 	if v := viewOf(s, "web"); !v.Removed {
@@ -124,6 +127,7 @@ func TestRemovedServerStillEndsBeforeShutdown(t *testing.T) {
 // report clears once a write works again. A Start is busy until the run the
 // Stop ended is released, which needs that write.
 func TestStateSaveErrorIsReported(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root writes into a read-only directory")
 	}
@@ -155,6 +159,7 @@ func TestStateSaveErrorIsReported(t *testing.T) {
 // applies at once, and a start of the new name is answered busy until that
 // group is gone.
 func TestRenamedServerWaitsForItsStoppingGroup(t *testing.T) {
+	t.Parallel()
 	s, pgid, stopped := stoppingGroup(t)
 	cfg := *s.Config()
 	sv := s.recFor("web").cfg
@@ -177,6 +182,7 @@ func TestRenamedServerWaitsForItsStoppingGroup(t *testing.T) {
 // state.json.unreadable and reported, nothing it lists is restored, and
 // state.json stays until the first save replaces it.
 func TestUnreadableStateIsKeptAndNotRestored(t *testing.T) {
+	t.Parallel()
 	state := stateDir(t)
 	old := []byte(`{"running": ["web"], "servers": {"web": {"status": "running"}}}`)
 	if err := os.WriteFile(statePath(state), old, 0o600); err != nil {
@@ -216,6 +222,7 @@ func readState(t *testing.T, s *Supervisor) persisted {
 // that crashed just before is saved with its restart due, which the next
 // daemon starts at once, and no countdown in its note.
 func TestShutdownSavesTheServersToRestore(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{
 		{Name: "web", Cmd: "sleep 60", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second},
 		{Name: "api", Cmd: "exit 3", Dir: t.TempDir(), Enabled: true, Restart: config.RestartOnFailure, Stop: time.Second},
@@ -242,6 +249,7 @@ func TestShutdownSavesTheServersToRestore(t *testing.T) {
 // crashes happens in the next daemon, which starts it at once, with the
 // restarts its round already used.
 func TestPendingRestartSurvivesADaemonCrash(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Shell: "sh", Port: 19000, Restore: true, Servers: []config.Server{{Name: "web", Cmd: "exit 3", Dir: t.TempDir(), Enabled: true, Restart: config.RestartOnFailure, Stop: time.Second}}}
 	state := stateDir(t)
 	before := testSupervisor(t, cfg, state)
@@ -272,6 +280,7 @@ func TestPendingRestartSurvivesADaemonCrash(t *testing.T) {
 // Start or Restart is busy and leaves the run alone: the servers stay as
 // they are for the next daemon. The next daemon adopts the run and stops it.
 func TestStartAndRestartAreBusyOnceTheShutdownIsAccepted(t *testing.T) {
+	t.Parallel()
 	state := stateDir(t)
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,

@@ -19,6 +19,7 @@ import (
 )
 
 func TestHealthNeedsSuccessOrRedirect(t *testing.T) {
+	t.Parallel()
 	for code, ready := range map[int]bool{200: true, 204: true, 302: true, 401: false, 404: false, 503: false} {
 		h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if code == 302 {
@@ -46,6 +47,7 @@ func startedFor(t *testing.T, s *Supervisor, d time.Duration) api.Status {
 }
 
 func TestReadyLogHoldsStartingUntilTheLine(t *testing.T) {
+	t.Parallel()
 	s := hookServer(t, "echo booting; sleep 3; echo 'Worker ready'; sleep 60", config.RestartNo, func(sv *config.Server) {
 		sv.ReadyLog = `Worker ready$`
 	})
@@ -61,6 +63,7 @@ func TestReadyLogHoldsStartingUntilTheLine(t *testing.T) {
 }
 
 func TestReadyAfterDelaysRunning(t *testing.T) {
+	t.Parallel()
 	s := hookServer(t, "sleep 60", config.RestartNo, func(sv *config.Server) { sv.ReadyAfter = 3 * time.Second })
 	if st := startedFor(t, s, 2*time.Second); st != api.Starting {
 		t.Fatalf("status before ready_after: %s", st)
@@ -73,6 +76,7 @@ func TestReadyAfterDelaysRunning(t *testing.T) {
 // A ready_log pattern sees a line as the terminal shows it: without its
 // terminal codes and carriage return.
 func TestReadyLineMatchSeesThePlainLine(t *testing.T) {
+	t.Parallel()
 	match := readyLineMatch(regexp.MustCompile(`^Worker ready$`))
 	if !match("\x1b[32mWorker ready\x1b[0m\r") {
 		t.Fatal("a colored line ending in a carriage return did not match")
@@ -86,6 +90,7 @@ func TestReadyLineMatchSeesThePlainLine(t *testing.T) {
 // ready: the first daemon matched the line and wrote the ready marker, so
 // the next daemon serves the run to its dependents and to Ensure.
 func TestAdoptedReadyRunServesDependentsWhenItsLineIsOld(t *testing.T) {
+	t.Parallel()
 	state := stateDir(t)
 	dir := t.TempDir()
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{

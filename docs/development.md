@@ -48,6 +48,8 @@ While a change is written, `make accept` checks it in minutes: `make pure` first
 
 Before a change is committed, run the full suite: `make check` (which includes `make lint`), `make mutants` and `make app`. `make mutants` runs `TestMutants` with a 90 minute timeout.
 
+`make test` runs up to eight independent supervisor tests at once. Most wait on child processes. Use `make test TEST_PARALLEL=3` to lower the limit. Tests that change process-wide settings, count goroutines or need a port to stay free run separately. The two state-space checkers still run one package at a time.
+
 ## Linters and hooks
 
 `make lint` builds golangci-lint and `tools/lintcheck` into `bin/` from the separate module `tools/go.mod`, with this module's toolchain, and runs:

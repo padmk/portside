@@ -14,6 +14,7 @@ import (
 // copy first: the configured server never takes over the copy's process,
 // and the name is the configured server's once the copy's group is gone.
 func TestRenameOntoARunningCopyEndsTheCopy(t *testing.T) {
+	t.Parallel()
 	main, wt := repoWithWorktree(t)
 	cfg := worktreeConfig(main)
 	cfg.Shell = "sh"

@@ -49,6 +49,7 @@ func taskSupervisorWith(t *testing.T, migrate string, edit func(*config.Server))
 // A server that depends on a task starts once the task exited with code 0,
 // although a server without a port would count as running after 1.5 s.
 func TestDependentWaitsForTheTask(t *testing.T) {
+	t.Parallel()
 	s, files := taskSupervisor(t, `sleep 2; touch "$MARK"`)
 	reportCrash(t, s, "migrate")
 	if err := s.Start("api", untilReady(10*time.Second)); err != nil {
@@ -84,6 +85,7 @@ func assertTaskRuns(t *testing.T, files string, want int) {
 // A dependent started alone or in a batch reports the task's failure
 // under its own name. An explicit retry reruns the failed task.
 func TestFailedTaskFailsEachDependent(t *testing.T) {
+	t.Parallel()
 	// Leave a mark so that a dependent started by mistake can copy it.
 	s, files := taskSupervisor(t, `touch "$MARK"; echo run >> "$RUNS"; exit 3`)
 	// Start numbers that differ from the task's.
@@ -122,6 +124,7 @@ func TestFailedTaskFailsEachDependent(t *testing.T) {
 // Servers started together share one run of the task they depend on, and
 // an explicit start or restart of the task runs it again.
 func TestStartsShareOneTaskRun(t *testing.T) {
+	t.Parallel()
 	s, files := taskSupervisor(t, `echo run >> "$RUNS"; touch "$MARK"`)
 	names := []string{"migrate", "api", "api2"}
 	for i, res := range s.StartTogether(names, untilReady(10*time.Second)) {
@@ -144,6 +147,7 @@ func TestStartsShareOneTaskRun(t *testing.T) {
 // failure is known: the task's wait and a dependent's wait answer with it
 // at once, not at the deadline.
 func TestTaskStageFailureAnswersAtOnce(t *testing.T) {
+	t.Parallel()
 	s, _ := taskSupervisorWith(t, `touch "$MARK"`, func(sv *config.Server) {
 		sv.Dir = filepath.Join(t.TempDir(), "missing")
 	})
@@ -164,6 +168,7 @@ func TestTaskStageFailureAnswersAtOnce(t *testing.T) {
 
 // A stopped run does not satisfy a server waiting for the task.
 func TestStoppedTaskFailsItsWaiters(t *testing.T) {
+	t.Parallel()
 	s, _ := taskSupervisor(t, `sleep 60`)
 	waited := make(chan error, 1)
 	go func() { waited <- s.Start("api", untilReady(10*time.Second)) }()
@@ -179,6 +184,7 @@ func TestStoppedTaskFailsItsWaiters(t *testing.T) {
 }
 
 func TestReloadKeepsOrdinaryExitInHooks(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{
 		{Name: "web", Dir: t.TempDir(), Cmd: "exit 0", Enabled: true, Restart: config.RestartNo},
 	}}

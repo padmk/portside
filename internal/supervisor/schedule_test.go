@@ -91,6 +91,7 @@ func waitStatusOf(t *testing.T, s *Supervisor, name string, want api.Status) {
 // A due run starts the server with the trigger schedule, which on_crash
 // reports for a scheduled task that failed.
 func TestScheduledRunStarts(t *testing.T) {
+	t.Parallel()
 	cfg, runs := scheduleConfig(t)
 	out := filepath.Join(t.TempDir(), "calls")
 	cfg.Servers[0].Cmd = `echo run >> "$RUNS"; exit 3`
@@ -126,6 +127,7 @@ func TestScheduledRunStarts(t *testing.T) {
 
 // A run due while the server runs is skipped and noted in its log.
 func TestScheduledRunSkippedWhileRunning(t *testing.T) {
+	t.Parallel()
 	cfg, _ := scheduleConfig(t)
 	cfg.Servers[0].Oneshot = false
 	cfg.Servers[0].Cmd = "sleep 60"
@@ -154,6 +156,7 @@ func TestScheduledRunSkippedWhileRunning(t *testing.T) {
 // daemon that was not running) are skipped, not made up for, and the next
 // run is computed from then.
 func TestScheduleSkipsMissedFirings(t *testing.T) {
+	t.Parallel()
 	cfg, runs := scheduleConfig(t)
 	clock := &fakeClock{t: scheduleStart}
 	s := scheduleSupervisor(t, cfg, stateDir(t), clock)
@@ -181,6 +184,7 @@ func TestScheduleSkipsMissedFirings(t *testing.T) {
 
 // A firing skips a task whose run is still under way.
 func TestScheduledRunSkippedWhileTaskRuns(t *testing.T) {
+	t.Parallel()
 	cfg, runs := scheduleConfig(t)
 	cfg.Servers[0].Cmd = `echo run >> "$RUNS"; sleep 60`
 	clock := &fakeClock{t: scheduleStart}
@@ -203,6 +207,7 @@ func TestScheduledRunSkippedWhileTaskRuns(t *testing.T) {
 // and one whose time passed while no daemon ran is skipped, however
 // recently.
 func TestScheduleSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	cfg, runs := scheduleConfig(t)
 	state := stateDir(t)
 	due := time.Date(2026, 1, 1, 10, 1, 4, 0, time.Local)
@@ -246,6 +251,7 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 
 // A schedule added to the config, or changed, counts from then on.
 func TestNewScheduleDoesNotRunAtOnce(t *testing.T) {
+	t.Parallel()
 	cfg, runs := scheduleConfig(t)
 	cfg.Servers[0].Schedule = nil
 	clock := &fakeClock{t: scheduleStart}
@@ -279,6 +285,7 @@ func TestNewScheduleDoesNotRunAtOnce(t *testing.T) {
 
 // enabled = false pauses the schedule.
 func TestDisabledScheduleDoesNotRun(t *testing.T) {
+	t.Parallel()
 	cfg, runs := scheduleConfig(t)
 	cfg.Servers[0].Enabled = false
 	clock := &fakeClock{t: scheduleStart}
@@ -297,6 +304,7 @@ func TestDisabledScheduleDoesNotRun(t *testing.T) {
 
 // A temporary copy of a scheduled server never starts from the schedule.
 func TestTemporaryCopyIgnoresSchedule(t *testing.T) {
+	t.Parallel()
 	cfg, runs := scheduleConfig(t)
 	clock := &fakeClock{t: scheduleStart}
 	s := scheduleSupervisor(t, cfg, stateDir(t), clock)

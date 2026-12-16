@@ -93,6 +93,7 @@ func waitOutput(t *testing.T, s *Supervisor, name, want string) {
 }
 
 func TestCrashHookOnlyForCrashes(t *testing.T) {
+	t.Parallel()
 	s, out := crashHookSupervisor(t, "sleep 60", config.RestartNo, nil)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -113,6 +114,7 @@ func TestCrashHookOnlyForCrashes(t *testing.T) {
 }
 
 func TestCrashHookForFailedStart(t *testing.T) {
+	t.Parallel()
 	s, out := crashHookSupervisor(t, "sleep 60", config.RestartOnFailure, func(sv *config.Server) {
 		sv.Dir = filepath.Join(sv.Dir, "missing")
 	})
@@ -126,6 +128,7 @@ func TestCrashHookForFailedStart(t *testing.T) {
 }
 
 func TestCrashHookWhenThePortIsTaken(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -202,6 +205,7 @@ func waitCalls(t *testing.T, out string, n int, d time.Duration) []string {
 // Failed starts in a row count up until the server is ready, which
 // on_recover reports, and a crash after that starts a new streak.
 func TestCrashStreakAndRecovery(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "events")
 	s := hookServer(t, "exit 3", config.RestartNo, func(sv *config.Server) {
 		sv.OnCrash, sv.OnRecover, sv.ReadyAfter = eventCommand(out), eventCommand(out), 100*time.Millisecond
@@ -257,6 +261,7 @@ func TestUnreadyAndRecoveryReportedOnce(t *testing.T) {
 // umask sets the mode of files the server creates; without it the server
 // keeps the daemon's.
 func TestServerUmask(t *testing.T) {
+	t.Parallel()
 	s := hookServer(t, "touch made; sleep 60", config.RestartNo, nil)
 	for _, tc := range []struct {
 		umask string
@@ -293,6 +298,7 @@ func TestServerUmask(t *testing.T) {
 // login_env = false gives servers the daemon's own environment, not the
 // login shell's.
 func TestOwnEnvironment(t *testing.T) {
+	t.Parallel()
 	// Written in one rename, so the test never reads a file the shell has
 	// created but printf not yet written.
 	s := hookServer(t, `printf '%s' "$ONLY_IN_LOGIN_SHELL" > seen.tmp && mv seen.tmp seen; sleep 60`, config.RestartNo, nil)
@@ -326,6 +332,7 @@ func TestOwnEnvironment(t *testing.T) {
 // and settles as blocked, naming the holder: the server is neither left
 // starting nor wanted, and the next start is not ignored as one under way.
 func TestBusyPortSettlesTheStart(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -356,6 +363,7 @@ func TestBusyPortSettlesTheStart(t *testing.T) {
 // on_crash exactly once, with the restarts it made. Each run is held for a
 // second first, so its start is proven before it exits.
 func TestCrashHookRunsOnceRestartsGiveUp(t *testing.T) {
+	t.Parallel()
 	s, out := crashHookSupervisor(t, "sleep 1; exit 3", config.RestartOnFailure, nil)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
@@ -369,6 +377,7 @@ func TestCrashHookRunsOnceRestartsGiveUp(t *testing.T) {
 
 // A policy of always gives up on clean exits the same way.
 func TestCrashHookWhenAlwaysGivesUpOnCleanExits(t *testing.T) {
+	t.Parallel()
 	s, out := crashHookSupervisor(t, "sleep 1; exit 0", config.RestartAlways, nil)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)

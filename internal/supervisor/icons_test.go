@@ -8,6 +8,7 @@ import (
 )
 
 func TestProjectIcon(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	put := func(name string, size int) string {
 		t.Helper()

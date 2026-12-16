@@ -103,6 +103,7 @@ func liveMetaOf(s *Supervisor, name string) *runMeta {
 // fails sets both and keeps the applied configuration, and a read that
 // parses sets the revision and clears the error, all in one step.
 func TestConfigReadPublishesRevisionWithItsError(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Shell: "sh", Port: 19000}
 	s := testSupervisor(t, cfg, stateDir(t))
 	applied := s.Config()
@@ -125,6 +126,7 @@ func TestConfigReadPublishesRevisionWithItsError(t *testing.T) {
 // daemon that comes back shows the server stopped, the state the user last
 // saw, and starts nothing for it.
 func TestStartWhoseIntentIsNotSavedIsNotRestored(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Shell: "sh", Port: 19000, Restore: true, Servers: []config.Server{{
 		Name: "web", Cmd: "sleep 60", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
 	}}}
@@ -157,6 +159,7 @@ func TestStartWhoseIntentIsNotSavedIsNotRestored(t *testing.T) {
 // A row shows only the definition the loop applied: an edit the loop refuses,
 // because the daemon is shutting down, leaves the row on its command.
 func TestRefusedEditLeavesTheRowOnItsDefinition(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{
 		Name: "web", Cmd: "sleep 60", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second,

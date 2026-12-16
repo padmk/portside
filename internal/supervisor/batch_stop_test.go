@@ -13,6 +13,7 @@ import (
 // record a name was given after the decision is refused as replaced, and its
 // run keeps running.
 func TestBatchStopRefusesARecordReplacedAfterTheDecision(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Shell: "sh", Port: 19000, Servers: []config.Server{{Name: "web", Cmd: "sleep 60", Dir: t.TempDir(), Enabled: true, Restart: "no", Stop: time.Second}}}
 	s := testSupervisor(t, cfg, stateDir(t))
 	if err := s.Start("web", StartOptions{}); err != nil {

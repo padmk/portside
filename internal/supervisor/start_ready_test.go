@@ -14,6 +14,7 @@ import (
 // A start until ready that its deadline ends gives up its wait only: the
 // host forgets the waiter, and the start goes on with the server wanted.
 func TestStartUntilReadyDeadlineLeavesTheStart(t *testing.T) {
+	t.Parallel()
 	s := hookServer(t, "exec sleep 60", config.RestartNo, func(sv *config.Server) { sv.ReadyLog = `never printed` })
 	err := s.Start("web", untilReady(time.Second))
 	if _, ok := errors.AsType[*NotReadyError](err); !ok || !strings.HasPrefix(err.Error(), "web: not ready after 1s") {

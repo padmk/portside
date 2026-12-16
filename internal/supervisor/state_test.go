@@ -21,6 +21,7 @@ import (
 // definition and history to nothing: the configured server runs its own
 // command and starts with no history of the copy.
 func TestSavedCopyNamedAsConfiguredServerKeepsItsDefinitionAside(t *testing.T) {
+	t.Parallel()
 	state := stateDir(t)
 	origin := config.Server{Name: "origin", Cmd: "echo origin", Dir: t.TempDir(), Port: 4801, Enabled: true}
 	copyCfg := config.Server{Name: "web", Cmd: "echo copy", Dir: t.TempDir(), Port: 4803, Enabled: true}
@@ -58,6 +59,7 @@ func TestSavedCopyNamedAsConfiguredServerKeepsItsDefinitionAside(t *testing.T) {
 // their record ids; a daemon of the same boot that loads the file shows
 // them under the same ids, and the file it writes keeps them.
 func TestStateRoundTripKeepsCopyDefinitionAndTimesUnderTheirRecords(t *testing.T) {
+	t.Parallel()
 	state := stateDir(t)
 	boot, _ := shimclient.BootID()
 	const settled, done = int64(1_700_000_000_000_000_000), int64(1_700_000_000_500_000_000)
@@ -116,6 +118,7 @@ func TestStateRoundTripKeepsCopyDefinitionAndTimesUnderTheirRecords(t *testing.T
 // TestOnlyTheExecutorWritesState: writeState is the one function that
 // writes state.json, and only the executor's save calls it.
 func TestOnlyTheExecutorWritesState(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)

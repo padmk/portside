@@ -14,6 +14,7 @@ import (
 )
 
 func TestReplacementRunStartsWithFreshDiagnostics(t *testing.T) {
+	t.Parallel()
 	def := config.Server{Name: "web", Port: 4802, Dir: t.TempDir()}
 	cfg := &config.Config{Servers: []config.Server{def}}
 	s := &Supervisor{

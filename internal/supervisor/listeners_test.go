@@ -11,6 +11,7 @@ import (
 // parent exited (reparented to pid 1) still belongs to its run; a process
 // in a group of its own belongs through its parents; another does not.
 func TestManagedRun(t *testing.T) {
+	t.Parallel()
 	s := lifecycleSupervisor(t, "sleep 60", config.RestartNo)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)

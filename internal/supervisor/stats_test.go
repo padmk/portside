@@ -13,6 +13,7 @@ import (
 )
 
 func TestUsageSamplesAllTreesTogether(t *testing.T) {
+	t.Parallel()
 	table := map[int]procSample{
 		10: {cpu: 1.5, rss: 100},
 		11: {ppid: 10, cpu: 2, rss: 40},
@@ -59,6 +60,7 @@ func TestUsageSamplesAllTreesTogether(t *testing.T) {
 // leader is gone, with its own children; a process outside the group and
 // its tree does not. Listener checks find such a member too.
 func TestUsageCountsReparentedGroupMembers(t *testing.T) {
+	t.Parallel()
 	table := map[int]procSample{
 		10: {ppid: 5, pgid: 10, cpu: 1, rss: 100},
 		30: {ppid: 1, pgid: 10, cpu: 2, rss: 500},

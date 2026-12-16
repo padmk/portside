@@ -14,6 +14,7 @@ import (
 )
 
 func TestAdoptedScrollbackKeepsUnknownTimes(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	logDir := paths.LogDir(state)
 	runDir := filepath.Join(paths.ShimsDir(state), "run")

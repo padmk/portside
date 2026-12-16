@@ -13,6 +13,7 @@ import (
 // A stopped server's port that forwards to another computer is shown as
 // forwarded, not as held by an external process, and is not dialled.
 func TestForwardedPortIsNotExternal(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
