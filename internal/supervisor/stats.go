@@ -150,10 +150,10 @@ type portCheck struct {
 // changed.
 func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, usage bool) {
 	var table map[int]procSample
-	var children map[int][]int
+	var idx procIndex
 	if usage {
 		table = s.processes(ctx)
-		children = childIndex(table)
+		idx = indexProcesses(table)
 	}
 	now := time.Now()
 
@@ -175,7 +175,7 @@ func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, us
 			if m := s.metaLocked(v.Run); m != nil && m.Inputs != nil {
 				tools = append(tools, toolCheck{target, r.cfg})
 			}
-			if cpu, mem, ok := treeUsage(table, children, info.PGID); ok {
+			if cpu, mem, ok := treeUsage(table, idx, info.PGID); ok {
 				r.cpu, r.mem = cpu, mem
 				r.hist.add(cpu, mem, now)
 				changed = true

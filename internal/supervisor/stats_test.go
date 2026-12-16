@@ -53,3 +53,28 @@ func TestUsageSamplesAllTreesTogether(t *testing.T) {
 		t.Errorf("db tree: CPU %v, memory %v", db.CPUHistory, db.MemHistory)
 	}
 }
+
+// A member of a run's process group whose parent exited (a worker
+// reparented to init) counts towards its usage, also once the group's
+// leader is gone, with its own children; a process outside the group and
+// its tree does not. Listener checks find such a member too.
+func TestUsageCountsReparentedGroupMembers(t *testing.T) {
+	table := map[int]procSample{
+		10: {ppid: 5, pgid: 10, cpu: 1, rss: 100},
+		30: {ppid: 1, pgid: 10, cpu: 2, rss: 500},
+		31: {ppid: 30, pgid: 31, cpu: 1, rss: 50},
+		40: {ppid: 1, pgid: 40, cpu: 4, rss: 900},
+	}
+	if cpu, mem, alive := treeUsage(table, indexProcesses(table), 10); !alive || cpu != 4 || mem != 650 {
+		t.Errorf("with its leader: CPU %v, memory %d, alive %v; want 4, 650, true", cpu, mem, alive)
+	}
+	delete(table, 10)
+	if cpu, mem, alive := treeUsage(table, indexProcesses(table), 10); !alive || cpu != 3 || mem != 550 {
+		t.Errorf("without its leader: CPU %v, memory %d, alive %v; want 3, 550, true", cpu, mem, alive)
+	}
+	for pid, want := range map[int]bool{30: true, 31: true, 40: false} {
+		if got := inProcessTree(table, pid, 10); got != want {
+			t.Errorf("inProcessTree(%d) = %v, want %v", pid, got, want)
+		}
+	}
+}

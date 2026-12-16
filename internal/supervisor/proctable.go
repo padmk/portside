@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,12 +46,33 @@ func sampleProcesses(ctx context.Context) map[int]procSample {
 	return res
 }
 
-// treeUsage sums CPU and memory over root and all of its descendants.
-func treeUsage(table map[int]procSample, children map[int][]int, root int) (cpu float64, mem int64, alive bool) {
-	if _, ok := table[root]; !ok {
+// procIndex finds a run's processes in one process table: the children of
+// each pid, and the members of each process group.
+type procIndex struct {
+	children map[int][]int
+	group    map[int][]int
+}
+
+func indexProcesses(table map[int]procSample) procIndex {
+	idx := procIndex{children: make(map[int][]int, len(table)), group: make(map[int][]int, len(table))}
+	for pid, s := range table {
+		idx.children[s.ppid] = append(idx.children[s.ppid], pid)
+		idx.group[s.pgid] = append(idx.group[s.pgid], pid)
+	}
+	return idx
+}
+
+// treeUsage sums CPU and memory over the run whose process group is root:
+// root, every member of its group (also one whose parent exited) and all of
+// their descendants. alive is false when none of them is in the table.
+func treeUsage(table map[int]procSample, idx procIndex, root int) (cpu float64, mem int64, alive bool) {
+	stack := slices.Clone(idx.group[root])
+	if _, ok := table[root]; ok {
+		stack = append(stack, root)
+	}
+	if len(stack) == 0 {
 		return 0, 0, false
 	}
-	stack := []int{root}
 	seen := map[int]bool{}
 	for len(stack) > 0 {
 		p := stack[len(stack)-1]
@@ -62,19 +84,13 @@ func treeUsage(table map[int]procSample, children map[int][]int, root int) (cpu 
 		s := table[p]
 		cpu += s.cpu
 		mem += s.rss
-		stack = append(stack, children[p]...)
+		stack = append(stack, idx.children[p]...)
 	}
 	return cpu, mem, true
 }
 
-func childIndex(table map[int]procSample) map[int][]int {
-	idx := make(map[int][]int, len(table))
-	for pid, s := range table {
-		idx[s.ppid] = append(idx[s.ppid], pid)
-	}
-	return idx
-}
-
+// inProcessTree reports whether pid belongs to the run whose process group
+// is root: it, or one of its ancestors, is root or a member of root's group.
 func inProcessTree(table map[int]procSample, pid, root int) bool {
 	for hops := 0; pid > 1 && hops < 64; hops++ {
 		if pid == root {
@@ -83,6 +99,9 @@ func inProcessTree(table map[int]procSample, pid, root int) bool {
 		p, ok := table[pid]
 		if !ok {
 			return false
+		}
+		if p.pgid == root {
+			return true
 		}
 		pid = p.ppid
 	}
