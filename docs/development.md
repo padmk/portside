@@ -83,11 +83,13 @@ It needs python3 and Go and runs on macOS and Linux.
 ## Continuous integration
 
 - **Linux** (`ci.yml`, pushes to main and pull requests): `make build` (includes `make check-ui`), the license notices check, `go vet`, `make lint`, `make test`, `pnpm audit --prod --audit-level high`, `govulncheck`, the theme contrast check, then the systemd user service end to end on the runner (`scripts/linux-service-e2e.sh`). The end-to-end script uses the default config and state locations, so run it yourself only on a disposable machine.
-- **macOS** (`ci.yml`, pushes to main, pull requests and on demand from the Actions tab with "Run workflow"): builds the app, runs `make lint` and `make test`.
+- **macOS** (`ci.yml`, pushes to main, pull requests and on demand from the Actions tab with "Run workflow"): builds the app, runs the Swift tests, `make lint` and `make test`. A new PR revision cancels the previous one. Pushes to main keep their checks because a release may need them.
 - Both jobs check out the whole history: `make lint` gets `LINT_BASE` from the pull request's base or the commit before the push.
 - **CodeQL** (`codeql.yml`): scans the Go and TypeScript code on the same events and weekly. The Swift app is not scanned.
 
 CI and releases build with the Go version in the `toolchain` line of `go.mod`; the `go` line is the oldest Go that builds from source. Raise the `toolchain` line when a Go security release fixes something `govulncheck` reports.
+
+If GitHub reports that it could not assign a macOS runner, `recover.yml` retries once for a push to the current tip of main or a version tag. It runs on Linux without checking out code. It retries the missing job and its dependents, or the whole run if no job started. It leaves test failures, manual cancellations and any run that reached publication alone. Check the original run for attempt 2. If capacity is still unavailable, the run stays red and publication remains blocked. The release waits up to an hour for checks, including three minutes for a retry to start after a first CI failure.
 
 ## Releases
 

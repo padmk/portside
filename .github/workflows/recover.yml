@@ -1,0 +1,84 @@
+name: Retry unassigned macOS jobs
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+
+# Only inspect GitHub metadata. Never check out a triggering revision or read its artifacts.
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency: recover-${{ github.event.workflow_run.id }}
+
+jobs:
+  recover:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Retry once only when GitHub could not assign a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        shell: python
+        run: |
+          import json, os, re, subprocess
+
+          def api(path, *args):
+              return subprocess.check_output(
+                  ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}", *args],
+                  timeout=25, text=True)
+
+          def skip(reason):
+              print(reason)
+              raise SystemExit(0)
+
+          path = f"actions/runs/{int(os.environ['RUN_ID'])}"
+          run = json.loads(api(path))
+          branch = run["head_branch"]
+          if run["path"] == ".github/workflows/ci.yml" and branch == "main":
+              ref = "heads/main"
+          elif run["path"] == ".github/workflows/release.yml" and re.fullmatch(r"v[0-9][0-9A-Za-z.+-]*", branch):
+              ref = f"tags/{branch}"
+          else:
+              skip("Not main CI or a version tag")
+
+          jobs = json.loads(api(path + "/attempts/1/jobs"))
+          if len(jobs["jobs"]) != jobs["total_count"]:
+              skip("Incomplete job list")
+          missed = []
+          for job in jobs["jobs"]:
+              if job["name"] in ("publish", "tap") and job["conclusion"] != "skipped":
+                  skip("Publication may have started")
+              if job["conclusion"] in ("success", "skipped"):
+                  continue
+              if (job["conclusion"] not in ("failure", "cancelled") or job["runner_id"]
+                      or job["steps"] or job["labels"] != ["macos-26"]):
+                  skip("Failure outside runner assignment")
+              notes = json.loads(api(f"check-runs/{job['id']}/annotations"))
+              if not any(n["message"].startswith("The job was not acquired by Runner of type hosted") for n in notes):
+                  skip("No runner capacity diagnostic")
+              missed.append(job["id"])
+
+          if not missed:
+              skip("No unassigned jobs")
+          if len(missed) == 1:
+              target = f"actions/jobs/{missed[0]}/rerun"
+          elif all(j["id"] in missed or j["conclusion"] == "skipped" for j in jobs["jobs"]):
+              target = path + "/rerun"
+          else:
+              skip("Cannot safely repeat a partial run")
+
+          if json.loads(api(f"commits/refs/{ref}"))["sha"] != run["head_sha"]:
+              skip("Ref moved")
+          latest = json.loads(api(path))
+          if latest["run_attempt"] != 1 or latest["conclusion"] != "failure":
+              skip("Run already retried or cancelled")
+          print(f"Retrying {target} for {run['html_url']}")
+          api(target, "--method", "POST")

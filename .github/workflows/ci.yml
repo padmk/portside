@@ -17,6 +17,11 @@ on:
 permissions:
   contents: read
 
+# Supersede PR revisions, but preserve main checks that a tag may need.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   linux:
     runs-on: ubuntu-latest

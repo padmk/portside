@@ -149,6 +149,7 @@ jobs:
       actions: read
     steps:
       - name: Require a tested commit on main
+        timeout-minutes: 62
         # The tag must point at a commit of main whose `ci` and `codeql` runs
         # passed; runs still in progress are waited for.
         env:
@@ -157,18 +158,27 @@ jobs:
           status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
           case "$status" in identical|behind) ;; *) echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on main ($status)" >&2; exit 1;; esac
           passed() {
-            for _ in $(seq 60); do
-              run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$1.yml/runs?head_sha=$GITHUB_SHA&event=push" --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"')
+            local run failures=0
+            while (( SECONDS < 3600 )); do
+              run=$(timeout 30 gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$1.yml/runs?branch=main&head_sha=$GITHUB_SHA&event=push" --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.run_attempt)"') || run=unavailable
               case "$run" in
-                "completed success") echo "$1 passed for $GITHUB_SHA"; return 0;;
-                completed*) echo "$1 did not pass for $GITHUB_SHA: $run" >&2; return 1;;
-                ""|"null null") echo "no $1 run for $GITHUB_SHA" >&2; return 1;;
+                "completed success "*) echo "$1 passed for $GITHUB_SHA"; return 0;;
+                "completed failure 1"|unavailable|""|"null null null")
+                  # Allow a short delay for run registration, API outages or runner recovery.
+                  if [[ "$run" == "completed failure 1" && "$1" != ci ]]; then break; fi
+                  if (( failures >= 6 )); then break; fi
+                  failures=$((failures + 1));;
+                completed*) break;;
+                *) failures=0;;
               esac
+              echo "Waiting for $1 on $GITHUB_SHA: $run"
               sleep 30
             done
-            echo "$1 for $GITHUB_SHA did not finish in 30 minutes" >&2; return 1
+            echo "$1 did not pass for $GITHUB_SHA: ${run:-unavailable}" >&2
+            return 1
           }
-          passed ci && passed codeql
+          passed ci
+          passed codeql
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release
