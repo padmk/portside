@@ -359,7 +359,7 @@ A `port` set in the file that is taken stops the daemon with an error naming the
 - Rails, Laravel, Phoenix, Spring Boot, ASP.NET Core, Go and Rust web servers;
 - Compose projects.
 
-Node port flags are added only when the script runs one of those CLIs itself, also through other scripts (`npm run`, `pnpm`, `yarn`, `bun run`, `node --run`) that pass the flags on, package binaries (`npx`, `pnpm vite`, `yarn vite`) and environment assignments. Other scripts get a port when they use `$PORT` or their entry file reads `process.env.PORT` or starts Next.js (keeping a port the entry file passes to `next` itself, such as `"-p", "3000"`); otherwise none.
+Node port flags are added only when the script runs one of those CLIs itself, also through other scripts (`npm run`, `pnpm`, `yarn`, `bun run`, `node --run`) that pass the flags on, package binaries (`npx`, `bunx`, `pnpm vite`, `yarn vite`, `bun vite`, `bun --bun next dev`) and environment assignments. Other scripts get a port when they use `$PORT` or their entry file reads `process.env.PORT` or starts Next.js (keeping a port the entry file passes to `next` itself, such as `"-p", "3000"`); otherwise none.
 
 Workspace roots (a `workspaces` list, `pnpm-workspace.yaml` packages, or a root turbo, nx or lerna config with packages; turbo, nx, `pnpm -r` and similar scripts) are left out when their apps are found, including packages outside the usual folders that the workspace lists; otherwise they are proposed without a port.
 

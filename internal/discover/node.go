@@ -324,9 +324,18 @@ func serverCommand(body string, scripts map[string]string) (words []string, simp
 			// A package binary by name; resolveScript first takes a script
 			// of that name.
 			words = words[1:]
-		case w == "bun" && len(words) > 2 && words[1] == "run" && !strings.HasPrefix(words[2], "-") && scripts[words[2]] == "":
-			// bun run of a file or binary; scripts are resolved first.
-			words = append([]string{"bun"}, words[2:]...)
+		case w == "bun":
+			target, ok := bunTarget(words, scripts)
+			if !ok {
+				return words, true
+			}
+			if target == nil {
+				// A package binary: what it runs is the command.
+				words = words[len(words)-len(bunRest(words)):]
+				continue
+			}
+			words = target
+			return words, true
 		case w == "dotenv" || w == "dotenv-cli":
 			i := slices.Index(words, "--")
 			if i < 0 {
@@ -339,6 +348,73 @@ func serverCommand(body string, scripts map[string]string) (words []string, simp
 		}
 	}
 	return nil, false
+}
+
+// bunCommands are bun's own subcommands, which `bun <name>` runs instead of
+// a script, file or package binary of that name.
+var bunCommands = map[string]bool{
+	"a": true, "add": true, "audit": true, "build": true, "c": true, "completions": true, "create": true,
+	"exec": true, "feedback": true, "help": true, "i": true, "info": true, "init": true, "install": true,
+	"link": true, "outdated": true, "patch": true, "pm": true, "publish": true, "remove": true, "repl": true,
+	"rm": true, "run": true, "test": true, "unlink": true, "update": true, "upgrade": true, "why": true, "x": true,
+}
+
+// bunValueFlags are bun's own flags that take the next word as their value.
+var bunValueFlags = map[string]bool{
+	"--cwd": true, "--config": true, "-c": true, "--env-file": true, "--preload": true, "-r": true,
+	"--require": true, "--import": true, "--tsconfig-override": true, "--conditions": true,
+	"--filter": true, "-F": true, "--elide-lines": true, "--shell": true,
+}
+
+// bunFile matches a source file bun runs: a path or a script extension.
+var bunFile = regexp.MustCompile(`/|\.(?:[cm]?[jt]s|[jt]sx)$`)
+
+// bunRest is what `bun [flags] [run] [flags] <name> args` runs from
+// <name> on, nil when bun's own flags hide it.
+func bunRest(words []string) []string {
+	rest := words[1:]
+	skipFlags := func() bool {
+		for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+			if bunValueFlags[rest[0]] {
+				return false
+			}
+			rest = rest[1:]
+		}
+		return true
+	}
+	if !skipFlags() {
+		return nil
+	}
+	if len(rest) > 0 && rest[0] == "run" {
+		rest = rest[1:]
+		if !skipFlags() {
+			return nil
+		}
+	}
+	return rest
+}
+
+// bunTarget says what a bun command line runs, in bun's order: a package
+// script (as `bun run <script> args`, which scriptCall follows), a source
+// file (as `bun <file> args`, a runtime like node), or a package binary
+// (nil). ok is false for a bun subcommand, for bun's own flags that take a
+// value (such as --filter) and for a bare `bun`, which are kept as written.
+func bunTarget(words []string, scripts map[string]string) (target []string, ok bool) {
+	rest := bunRest(words)
+	if len(rest) == 0 || delegates(words[:len(words)-len(rest)]) {
+		return nil, false
+	}
+	name := rest[0]
+	explicit := slices.Contains(words[1:len(words)-len(rest)], "run")
+	switch {
+	case !explicit && bunCommands[name]:
+		return nil, false
+	case scripts[name] != "":
+		return append([]string{"bun", "run"}, rest...), true
+	case bunFile.MatchString(name):
+		return append([]string{"bun"}, rest...), true
+	}
+	return nil, true
 }
 
 // shellSegments splits a script into the words of each command of its &&
