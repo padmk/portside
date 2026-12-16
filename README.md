@@ -57,7 +57,7 @@ With [Homebrew](https://brew.sh), one of these two; both install the `portside` 
 brew install --cask padmk/tap/portside
 ```
 
-**Terminal only** (macOS or Linux, x86-64 and arm64; also for a machine you reach over SSH): the command with the daemon, the [terminal UI](docs/tui.md) and the dashboard in your browser (`portside open`), built from source. Without Homebrew, a release archive (under "Other ways to install" below) holds the same command.
+**Terminal only** (macOS or Linux, x86-64 and arm64; also for a machine you reach over SSH): the command with the daemon, the [terminal UI](docs/tui.md) and the dashboard in your browser (`portside open`), built from source. On Intel Macs, use the Homebrew formula below. Prebuilt CLI archives are available for Apple Silicon Macs and Linux.
 
 ```sh
 brew install --formula padmk/tap/portside
@@ -75,7 +75,7 @@ The app is not notarized by Apple yet, so the cask removes the quarantine flag t
 
 **Download.** Get `Portside-<version>.zip` from the [releases](https://github.com/padmk/portside/releases), move `Portside.app` to Applications, and choose **Settings > Install Command Line Tool** in its menu. The app is signed ad hoc and not notarized, so macOS blocks the first launch of a downloaded copy: open it once, then choose **Open Anyway** in **System Settings > Privacy & Security** and confirm ([Apple's instructions](https://support.apple.com/en-us/102445)).
 
-**Release archives.** `portside_<version>_<os>_<arch>.tar.gz` from the [releases](https://github.com/padmk/portside/releases) holds the `portside` command for Linux (x86-64, arm64) or macOS; put it on your `PATH`. The formula builds the same command from the release's tagged source with Homebrew's Go, Node and pnpm, which it needs only for the build.
+**Release archives.** `portside_<version>_<os>_<arch>.tar.gz` from the [releases](https://github.com/padmk/portside/releases) holds the `portside` command for Linux (x86-64, arm64) and macOS (Apple Silicon only). Put it on your `PATH`. The formula builds the same command from the release's tagged source with Homebrew's Go, Node and pnpm, which it needs only for the build.
 
 **From source** (Go 1.26 or later, Node 26 and pnpm 12):
 
