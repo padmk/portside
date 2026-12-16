@@ -3,6 +3,7 @@ package shellenv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -119,10 +120,13 @@ func chooseTool(ctx context.Context, sv config.Server, env []string, shellPath s
 		return toolLaunch{}, toolChoice{}
 	case "", config.WrapAuto:
 	default:
-		words := strings.Fields(sv.Wrap)
+		words, err := wrapWords(sv.Wrap)
+		if err != nil {
+			return toolLaunch{note: "wrap: " + err.Error() + "; running the command without it"}, toolChoice{}
+		}
 		bin := executableIn(words[0], pathEnv)
 		if bin == "" {
-			return toolLaunch{note: "wrap: " + words[0] + " not found on PATH; running the command without it"}, toolChoice{}
+			return toolLaunch{note: "wrap: command not found on PATH; running the command without it"}, toolChoice{}
 		}
 		return toolLaunch{name: "custom", prefix: append([]string{bin}, words[1:]...)}, toolChoice{}
 	}
@@ -199,6 +203,66 @@ func nodeCommand(cmd string) bool {
 		}
 	}
 	return false
+}
+
+// wrapWords splits a custom wrap into words as a POSIX shell does, without
+// expanding anything: spaces separate words, single quotes keep their text,
+// double quotes keep theirs but for backslashes before \, ", $ and `, and a
+// backslash outside quotes keeps the next character.
+func wrapWords(s string) ([]string, error) {
+	var words []string
+	var word strings.Builder
+	inWord := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case ' ', '\t', '\n':
+			if inWord {
+				words = append(words, word.String())
+				word.Reset()
+				inWord = false
+			}
+			continue
+		case '\'':
+			end := strings.IndexByte(s[i+1:], '\'')
+			if end < 0 {
+				return nil, errors.New("unclosed quote")
+			}
+			word.WriteString(s[i+1 : i+1+end])
+			i += end + 1
+		case '"':
+			closed := false
+			for i++; i < len(s); i++ {
+				if s[i] == '"' {
+					closed = true
+					break
+				}
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("\\\"$`", s[i+1]) >= 0 {
+					i++
+				}
+				word.WriteByte(s[i])
+			}
+			if !closed {
+				return nil, errors.New("unclosed quote")
+			}
+		case '\\':
+			if i+1 == len(s) {
+				return nil, errors.New("trailing backslash")
+			}
+			i++
+			word.WriteByte(s[i])
+		default:
+			word.WriteByte(c)
+		}
+		inWord = true
+	}
+	if inWord {
+		words = append(words, word.String())
+	}
+	if len(words) == 0 {
+		return nil, errors.New("no command")
+	}
+	return words, nil
 }
 
 // commandWords splits a shell command, roughly, into the base names of its
