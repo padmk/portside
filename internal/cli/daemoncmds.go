@@ -341,7 +341,7 @@ func askToStop(e *env, body any, deadline time.Time) (ran bool, summary string, 
 					message = detachedText(liveServers(&bounded, c))
 				}
 			}
-			if err := c.Do(ctx, http.MethodPost, "/api/shutdown", body, nil); err == nil {
+			if err := requestShutdown(ctx, e, c, body); err == nil {
 				summary = message
 				asked = &h
 			} else if again, pingErr := c.Ping(ctx); pingErr == nil && sameDaemon(again, h) {
@@ -427,7 +427,30 @@ var restartBody = map[string]bool{"restart": true}
 
 // shutdown asks the daemon to exit through the API.
 func shutdown(e *env, c *client.Client, body any) error {
-	return c.Do(e.ctx, http.MethodPost, "/api/shutdown", body, nil)
+	return requestShutdown(e.ctx, e, c, body)
+}
+
+// requestShutdown asks the daemon at c to stop with body. When what answers
+// cannot prove itself, so nothing signed reaches it, and the system shows it
+// to be this state directory's own daemon (its token file changed while it
+// ran), it gets SIGTERM instead, which detaches it as a plain stop does.
+// Anything else on the port is never signalled.
+func requestShutdown(ctx context.Context, e *env, c *client.Client, body any) error {
+	err := c.Do(ctx, http.MethodPost, "/api/shutdown", body, nil)
+	if !errors.Is(err, client.ErrUnverified) {
+		return err
+	}
+	h, perr := c.Ping(ctx)
+	if perr != nil || h.Verified {
+		// It went away or was replaced meanwhile: the caller looks again.
+		return err
+	}
+	pid, terr := client.EndUnproven(ctx, c.Port(), h.PID)
+	if terr != nil {
+		return fmt.Errorf("%w; %w", err, terr)
+	}
+	fmt.Fprintf(e.errOut, "note: the daemon (pid %d) cannot prove itself, so its token file changed while it ran; it was sent SIGTERM\n", pid)
+	return nil
 }
 
 // The service manager as `daemon restart` uses it; tests replace them, so
@@ -563,10 +586,10 @@ const (
 // answers it still prints JSON with running=false and exits 3, or exits 4
 // with configError set when the config file does not load. A running daemon
 // keeps the last config that loaded, so it is reported with exit 0 and
-// configError set. A daemon that
-// answers but cannot prove itself (one from before verified requests, or
-// another program) is reported running with verified=false and the version
-// it claims, so the app can offer a restart.
+// configError set. A daemon that answers but cannot prove itself (this
+// account's daemon whose token file changed while it ran, or another
+// program) is reported running with verified=false and the version it
+// claims, so the app can offer a restart.
 func daemonInfo(e *env, c *client.Client, args []string) error {
 	fs := flag.NewFlagSet("daemon info", flag.ContinueOnError)
 	noStart := fs.Bool("no-start", false, "only report a running daemon")

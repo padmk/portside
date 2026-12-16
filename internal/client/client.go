@@ -175,12 +175,13 @@ func (c *Client) Token() string {
 
 // ErrUnverified means that what answers on the daemon's port could not prove
 // it holds this account's token, so nothing signed is sent to it: another
-// program holds the port, or a daemon from before verified requests.
+// program holds the port, or this account's daemon whose token file changed
+// while it ran.
 var ErrUnverified = errors.New("cannot prove it is this account's daemon")
 
 // Unverified is the error for a daemon that did not prove itself.
 func (c *Client) Unverified() error {
-	return fmt.Errorf("refusing to talk to port %d: what answers there %w (another program holds the port, or a daemon from before verified requests runs; `%s daemon restart` replaces an old daemon)", c.Port(), ErrUnverified, app.ID)
+	return fmt.Errorf("refusing to talk to port %d: what answers there %w (another program holds the port, or this daemon's token file changed while it ran; `%s daemon restart` replaces this state directory's own daemon, and `%s doctor` tells which)", c.Port(), ErrUnverified, app.ID, app.ID)
 }
 
 // refused is the message for a request refused without a proof: the

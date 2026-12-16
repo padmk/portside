@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/app"
+	"github.com/padmk/portside/internal/holder"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
 )
@@ -88,4 +90,77 @@ func lockDir(ctx context.Context, pid int) string {
 		}
 	}
 	return ""
+}
+
+// errNotOwnDaemon refuses to signal what holds the daemon's port when the
+// system does not show it to be this state directory's daemon.
+var errNotOwnDaemon = errors.New("the system does not show it to be this state directory's daemon, so nothing was signalled")
+
+// ownUnproven holds the process listening on port when the system shows
+// it to be this state directory's own daemon: daemon.lock is held, and the
+// listener (as lsof or ss name it) is a process of this account whose
+// command is this product's binary and which has this state directory's
+// daemon.lock open. The process is held before those checks and its
+// identity read again after them, so a pid that passed to another process
+// meanwhile fails them or receives nothing. The caller closes the result.
+func ownUnproven(ctx context.Context, port int) (holder.Held, int, error) {
+	if !DaemonRunning() {
+		return nil, 0, errNotOwnDaemon
+	}
+	l, ok := ports.Owner(ctx, port)
+	if !ok || l.PID <= 0 {
+		return nil, 0, errNotOwnDaemon
+	}
+	procs := holder.HostProcs()
+	held, token, ok := procs.Hold(l.PID)
+	if !ok {
+		return nil, 0, errNotOwnDaemon
+	}
+	// SamePath resolves an empty path to the working directory. A missing
+	// lock must fail even when the caller is in the state directory.
+	dir := lockDir(ctx, l.PID)
+	own := dir != "" && procs.Command(l.PID) == app.ID &&
+		syscall.Kill(l.PID, 0) == nil &&
+		paths.SamePath(dir, paths.StateDir()) &&
+		DaemonRunning() &&
+		procs.Token(l.PID) == token
+	if !own {
+		held.Close()
+		return nil, l.PID, errNotOwnDaemon
+	}
+	return held, l.PID, nil
+}
+
+// OwnUnproven reports the pid of this state directory's own daemon when it
+// listens on port, as ownUnproven decides; for a daemon that cannot prove
+// itself over HTTP, its token file changed while it ran.
+func OwnUnproven(ctx context.Context, port int) (int, bool) {
+	held, pid, err := ownUnproven(ctx, port)
+	if err != nil {
+		return 0, false
+	}
+	held.Close()
+	return pid, true
+}
+
+// EndUnproven sends SIGTERM to this state directory's own daemon on port
+// when it cannot prove itself over HTTP, so nothing signed can stop it: a
+// daemon whose token file changed while it ran. claimed is the pid the
+// unproven answer named; a listener with another pid (a daemon that
+// replaced it meanwhile) is left alone. SIGTERM detaches the daemon as a
+// plain stop does: its servers keep running for the next daemon. Anything
+// else on the port is never signalled. It returns the daemon's pid.
+func EndUnproven(ctx context.Context, port, claimed int) (int, error) {
+	held, pid, err := ownUnproven(ctx, port)
+	if err != nil {
+		return pid, err
+	}
+	defer held.Close()
+	if pid != claimed {
+		return pid, errNotOwnDaemon
+	}
+	if err := held.Signal(syscall.SIGTERM); err != nil {
+		return pid, fmt.Errorf("signalling the daemon (pid %d): %w", pid, err)
+	}
+	return pid, nil
 }

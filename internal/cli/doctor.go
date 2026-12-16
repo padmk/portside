@@ -92,7 +92,11 @@ func cmdDoctor(e *env, args []string) error {
 	} else if taken && movable {
 		note("port %d is taken by another program or another account's daemon; the daemon will listen on a fallback port and keep it in the state directory", e.port())
 	} else if err == nil && !h.Verified {
-		bad("port %d answers as %s %s (pid %d) but cannot prove it is this account's daemon; `%s daemon restart` replaces a daemon from before verified requests", e.port(), app.Name, h.Version, h.PID, app.ID)
+		if pid, own := client.OwnUnproven(e.ctx, e.port()); own {
+			bad("this state directory's daemon (pid %d) on port %d cannot prove itself, so its token file changed while it ran; `%s daemon restart` replaces it, keeping the servers running", pid, e.port(), app.ID)
+		} else {
+			bad("port %d answers as %s %s (pid %d) but cannot prove it is this account's daemon; stop the program that holds it (`lsof -nP -iTCP:%d -sTCP:LISTEN`), or set another `port`", e.port(), app.Name, h.Version, h.PID, e.port())
+		}
 	} else if err == nil {
 		ok("daemon running (pid %d, %s) at %s", h.PID, h.Version, c.Base())
 		if app.Older(h.Version) {
