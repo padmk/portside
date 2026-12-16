@@ -180,6 +180,43 @@ func TestForCheckoutRequiresRegisteredWorktree(t *testing.T) {
 	}
 }
 
+// A linked worktree whose links are relative, as git worktree add
+// --relative-paths writes them, runs a copy; a directory whose own .git
+// file points at that worktree's entry still does not.
+func TestForCheckoutAcceptsRelativeWorktreeLinks(t *testing.T) {
+	main, wt := repoWithWorktree(t)
+	entry := filepath.Join(main, ".git", "worktrees", filepath.Base(wt))
+	relLink, err := filepath.Rel(entry, filepath.Join(wt, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relEntry, err := filepath.Rel(wt, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(entry, "gitdir"), []byte(relLink+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+relEntry+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := testSupervisor(t, worktreeConfig(main), stateDir(t))
+	if name, err := s.ForCheckout("web", wt, time.Now().Add(time.Minute)); err != nil || name == "web" {
+		t.Errorf("worktree with relative links: %q, %v", name, err)
+	}
+	fake := realDir(t.TempDir())
+	relFake, err := filepath.Rel(fake, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake, ".git"), []byte("gitdir: "+relFake+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := s.ForCheckout("web", fake, time.Now().Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "not a worktree of the repository") {
+		t.Errorf(".git pointing at the entry relatively: %q, %v", name, err)
+	}
+}
+
 // A worktree copy keeps the definition it was created with: a config
 // change of its origin leaves it alone. It is absent after a cold start of
 // the daemon, until the next ensure for the worktree creates it again.

@@ -83,7 +83,13 @@ func (c checkout) registered() bool {
 	if err != nil {
 		return false
 	}
-	link := filepath.Clean(strings.TrimSpace(string(back)))
+	link := strings.TrimSpace(string(back))
+	// Git 2.48 and later write it relative to the entry with
+	// --relative-paths (worktree.useRelativePaths).
+	if !filepath.IsAbs(link) {
+		link = filepath.Join(c.gitDir, link)
+	}
+	link = filepath.Clean(link)
 	return filepath.Base(link) == ".git" && realDir(filepath.Dir(link)) == c.top
 }
 
