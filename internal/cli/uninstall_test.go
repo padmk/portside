@@ -107,3 +107,35 @@ func TestUninstallRemovesTheRunsAndKeepsTheLockFile(t *testing.T) {
 		t.Errorf("the lock file was removed or replaced by uninstall: %v", err)
 	}
 }
+
+// `daemon stop`, `daemon stop --all` and `service uninstall` work before
+// any daemon created the state directory: the marker creates it, and
+// uninstall still removes the registration.
+func TestStopsWithoutAStateDirectory(t *testing.T) {
+	for _, args := range [][]string{{"daemon", "stop"}, {"daemon", "stop", "--all"}, {"service", "uninstall"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cfg, state, _ := isolateDaemon(t)
+			calls := fakeUninstall(t)
+			shortStopAll(t, 5*time.Second)
+			if err := os.Remove(state); err != nil {
+				t.Fatal(err)
+			}
+			e, _, stderr := testEnv(cfg)
+			var err error
+			if args[0] == "daemon" {
+				err = cmdDaemon(e, args[1:])
+			} else {
+				err = cmdService(e, args[1:])
+			}
+			if err != nil {
+				t.Fatalf("%v: %v\n%s", args, err, stderr)
+			}
+			if args[0] == "service" && len(*calls) != 1 {
+				t.Errorf("service manager calls %v, want one", *calls)
+			}
+			if stopmark.Read() == stopmark.None {
+				t.Error("no stop marker was written")
+			}
+		})
+	}
+}

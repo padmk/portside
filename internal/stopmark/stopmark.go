@@ -73,6 +73,9 @@ func CheckRestart() error {
 // It writes the marker only when there is none, so it never replaces an
 // `all` (design 6.5).
 func MarkDetach() error {
+	if err := stateDir(); err != nil {
+		return err
+	}
 	_, err := paths.WriteOnce(paths.StopMarker(), []byte(Detach.String()+"\n"))
 	return err
 }
@@ -80,7 +83,16 @@ func MarkDetach() error {
 // MarkAll records a deliberate stop of the daemon and every server. It
 // replaces a `detach`. The marker is durable when it returns.
 func MarkAll() error {
+	if err := stateDir(); err != nil {
+		return err
+	}
 	return paths.WriteDurable(paths.StopMarker(), []byte(All.String()+"\n"))
+}
+
+// stateDir creates the state directory for a marker: a stop or an
+// uninstall before any daemon ran still records itself.
+func stateDir() error {
+	return os.MkdirAll(filepath.Dir(paths.StopMarker()), paths.DirMode)
 }
 
 // ClearDetach removes a `detach` marker: a stop that failed withdraws it.
