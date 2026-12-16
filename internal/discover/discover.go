@@ -45,10 +45,11 @@ func Prepare(cfg *config.Config, found []Suggestion) []Suggestion {
 func prepare(cfg *config.Config, found []Suggestion, listening func(int) bool) []Suggestion {
 	dirs, names, taken := map[string]bool{}, map[string]bool{}, map[int]bool{}
 	commands := map[string]bool{}
-	identity := func(dir, cmd string) string { return filepath.Clean(dir) + "\x00" + commandIdentity(cmd) }
+	identity := func(dir, cmd string) string { return dir + "\x00" + commandIdentity(cmd) }
 	for _, sv := range cfg.Servers {
-		dirs[filepath.Clean(sv.Dir)], names[sv.Name], taken[sv.Port] = true, true, true
-		commands[identity(sv.Dir, sv.Cmd)] = true
+		dir := realPath(sv.Dir)
+		dirs[dir], names[sv.Name], taken[sv.Port] = true, true, true
+		commands[identity(dir, sv.Cmd)] = true
 	}
 	// Reserve fixed ports before handing out automatic ports, regardless of order.
 	for _, sg := range found {
@@ -58,12 +59,13 @@ func prepare(cfg *config.Config, found []Suggestion, listening func(int) bool) [
 	}
 	out := []Suggestion{}
 	for _, sg := range found {
-		id := identity(sg.Dir, sg.Cmd)
+		dir := realPath(sg.Dir)
+		id := identity(dir, sg.Cmd)
 		if commands[id] {
 			continue
 		}
 		commands[id] = true
-		sg.DirectoryConfigured = dirs[filepath.Clean(sg.Dir)]
+		sg.DirectoryConfigured = dirs[dir]
 		// The roster's names are taken, and so are the reserved ones, such
 		// as a project folder named like the dashboard.
 		base := withSuffix(sg.Name, "")
@@ -219,6 +221,8 @@ const maxName = 63
 // withSuffix is base, shortened so that base and suffix together make a
 // name of at most maxName characters, followed by suffix.
 func withSuffix(base, suffix string) string {
+	// A cmd subdirectory can itself fill a DNS label. Keep at least one base character.
+	suffix = strings.TrimRight(suffix[:min(len(suffix), maxName-1)], "-")
 	return strings.TrimRight(base[:min(len(base), maxName-len(suffix))], "-") + suffix
 }
 

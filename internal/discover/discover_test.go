@@ -160,3 +160,40 @@ func TestScanProposesValidNames(t *testing.T) {
 		seen[sg.Name] = true
 	}
 }
+
+func TestLongGoCommandNames(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "project")
+	writeFile(t, filepath.Join(dir, "go.mod"), "module project\n")
+	for _, size := range []int{62, 63, 90} {
+		writeFile(t, filepath.Join(dir, "cmd", strings.Repeat("x", size), "main.go"), "package main\nfunc main(){ http.ListenAndServe() }")
+	}
+	found := Scan(dir, 2, nil, func(string) bool { return false })
+	got := prepare(&config.Config{}, found, func(int) bool { return false })
+	if len(got) != 3 {
+		t.Fatalf("got %+v", got)
+	}
+	seen := map[string]bool{}
+	for _, sg := range got {
+		if config.ValidName(sg.Name) != nil || seen[sg.Name] {
+			t.Errorf("invalid or duplicate name %q", sg.Name)
+		}
+		seen[sg.Name] = true
+	}
+}
+
+func TestPrepareRecognizesConfiguredSymlink(t *testing.T) {
+	root := t.TempDir()
+	dir, alias := filepath.Join(root, "shop"), filepath.Join(root, "a")
+	writeFile(t, filepath.Join(dir, "package.json"), viteProject)
+	symlink(t, dir, alias)
+	cfg := &config.Config{Servers: []config.Server{{Name: "shop", Dir: dir, Cmd: "npm run dev"}}}
+	found := Scan(root, 2, nil, func(string) bool { return false })
+	if len(found) != 1 || found[0].Dir != alias {
+		t.Fatalf("scan: %+v", found)
+	}
+	found = append(found, Suggestion{Name: "other", Dir: alias, Cmd: "npm run other", NoPort: true})
+	got := prepare(cfg, found, func(int) bool { return false })
+	if len(got) != 1 || got[0].Name != "other" || !got[0].DirectoryConfigured || got[0].Dir != alias {
+		t.Fatalf("proposals: %+v", got)
+	}
+}
