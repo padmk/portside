@@ -84,6 +84,26 @@ struct HelperCancellationTests {
         #expect(!FileManager.default.fileExists(atPath: marker.path))
     }
 
+    /// Output larger than a pipe's buffer on both streams at once must not
+    /// keep the helper from exiting.
+    @Test func largeOutputOnBothStreamsIsReadWhileTheHelperRuns() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("loud.sh")
+        try "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\0' o >&2\nhead -c 300000 /dev/zero | tr '\\0' x\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let call = Task { try await DaemonCLI.exec(helper: script, []) }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(10))
+            call.cancel()
+        }
+        let out = try await call.value
+        timeout.cancel()
+        #expect(out.status == 0)
+        #expect(out.stdout.count == 300_000)
+        #expect(out.stderr.count == 300_000)
+    }
+
     @Test func uncancelledCallRunsTheHelper() async throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

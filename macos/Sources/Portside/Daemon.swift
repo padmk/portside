@@ -331,19 +331,46 @@ enum DaemonCLI {
             p.standardOutput = out
             p.standardError = err
             p.standardInput = FileHandle.nullDevice
-            p.terminationHandler = { proc in
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                let errData = err.fileHandleForReading.readDataToEndOfFile()
-                let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                cont.resume(returning: Output(status: proc.terminationStatus, stdout: data, stderr: msg))
-            }
+            // Both pipes are read while the helper runs: a helper that fills
+            // one would otherwise block before it exits and never finish.
+            let done = DispatchGroup()
+            let output = DrainedOutput()
+            done.enter()
+            p.terminationHandler = { _ in done.leave() }
             do {
-                if try !launch.run() { cont.resume(throwing: CancellationError()) }
-            } catch { cont.resume(throwing: error) }
+                if try !launch.run() {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+            } catch {
+                cont.resume(throwing: error)
+                return
+            }
+            output.drain(out.fileHandleForReading, into: \.stdout, group: done)
+            output.drain(err.fileHandleForReading, into: \.stderr, group: done)
+            done.notify(queue: .global()) {
+                let msg = String(data: output.stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                cont.resume(returning: Output(status: launch.process.terminationStatus, stdout: output.stdout, stderr: msg))
+            }
             }
         } onCancel: {
             // A cancelled call must not keep going (e.g. start a daemon the user just stopped).
             launch.cancel()
+        }
+    }
+
+    /// A helper's output, each stream read to its end on its own thread;
+    /// the group's notify orders the reads before the result is used.
+    private final class DrainedOutput: @unchecked Sendable {
+        var stdout = Data()
+        var stderr = Data()
+
+        func drain(_ handle: FileHandle, into field: ReferenceWritableKeyPath<DrainedOutput, Data>, group: DispatchGroup) {
+            group.enter()
+            DispatchQueue.global().async {
+                self[keyPath: field] = handle.readDataToEndOfFile()
+                group.leave()
+            }
         }
     }
 
