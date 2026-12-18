@@ -156,23 +156,24 @@ func (t *tools) checkServer(ctx context.Context, g target, name string) error {
 // in the depends_on chain that does not run, so each one outside the scope
 // must already be running or starting. With reuse (ensure without a
 // worktree), a server that runs or starts already is reused as it is and
-// the daemon starts none of its dependencies, so nothing is refused.
-func (t *tools) checkStart(ctx context.Context, g target, name string, reuse bool) error {
+// the daemon starts none of its dependencies, so nothing is refused. It
+// returns the state it read, nil when the scope needed none.
+func (t *tools) checkStart(ctx context.Context, g target, name string, reuse bool) (*api.State, error) {
 	st, in, err := t.stateInScope(ctx, g)
 	if err != nil || in == nil {
-		return err
+		return nil, err
 	}
 	if !in[name] {
-		return fmt.Errorf("unknown server %q", name)
+		return nil, fmt.Errorf("unknown server %q", name)
 	}
 	if reuse {
 		for _, v := range st.Servers {
 			if v.Name == name && (v.Status == api.Running || v.Status == api.Starting) {
-				return nil
+				return &st, nil
 			}
 		}
 	}
-	return outsideDeps(in, st.Servers, name)
+	return &st, outsideDeps(in, st.Servers, name)
 }
 
 // outsideDeps walks the transitive dependencies of name and reports the

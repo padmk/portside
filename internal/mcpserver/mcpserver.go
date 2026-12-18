@@ -528,12 +528,20 @@ func (t *tools) ensureBy(ctx context.Context, in ensureServerIn, timeout time.Du
 	if in.Dir != "" && !t.scope.holds(in.Dir) {
 		return Server{}, fmt.Errorf("dir %s is outside the directories these tools are limited to", in.Dir)
 	}
-	if err := t.checkStart(ctx, g, in.Name, in.Dir == ""); err != nil {
+	before, err := t.checkStart(ctx, g, in.Name, in.Dir == "")
+	if err != nil {
 		return Server{}, err
 	}
+	// The state read for the scope check tells whether the server ran
+	// before the call; without a scope it is read here, best effort.
+	if before == nil {
+		if st, err := g.state(ctx); err == nil {
+			before = &st
+		}
+	}
 	running := map[string]bool{}
-	if st, err := g.state(ctx); err == nil {
-		for _, v := range st.Servers {
+	if before != nil {
+		for _, v := range before.Servers {
 			running[v.Name] = v.Status == api.Running
 		}
 	}
@@ -581,7 +589,7 @@ func (t *tools) restart(ctx context.Context, _ *mcp.CallToolRequest, in ensureIn
 	if err != nil {
 		return nil, Server{}, err
 	}
-	if err := t.checkStart(ctx, g, in.Name, false); err != nil {
+	if _, err := t.checkStart(ctx, g, in.Name, false); err != nil {
 		return nil, Server{}, err
 	}
 	timeout := cmp.Or(in.Timeout, supervisor.ReadyTimeout.String())

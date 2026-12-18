@@ -608,6 +608,11 @@ func TestScopeDependencies(t *testing.T) {
 			if failed || !asked {
 				t.Errorf("%s %s = %q (error %v), asked %v; want the request to reach the daemon", tt.tool, tt.server, text, failed, f.paths())
 			}
+			// One state read before the start (the scope check's, reused
+			// for the outcome) and one after it for the containers.
+			if reads := countOf(f.paths(), "GET /api/state"); tt.tool == "ensure_server" && reads != 2 {
+				t.Errorf("ensure_server read the state %d times, want 2: %v", reads, f.paths())
+			}
 		})
 	}
 }
@@ -770,4 +775,14 @@ func TestRefusalCarriesTheCode(t *testing.T) {
 			t.Errorf("%s structured %s, want code %s", c.tool, raw, c.want)
 		}
 	}
+}
+
+func countOf(paths []string, path string) int {
+	n := 0
+	for _, p := range paths {
+		if p == path {
+			n++
+		}
+	}
+	return n
 }
