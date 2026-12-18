@@ -41,17 +41,21 @@ Process exits are noticed as they happen, so crashes and restart policies need n
 
 An events client (`/api/events`) shows usage unless it connects with `usage=0` or sends `{"usage": false}`; it sends `{"usage": true}` when it shows usage again. The dashboard turns usage off while its tab or window is hidden, and the menu bar app shows usage only while its panel is open. The first client that shows usage gets a sample at once. The daemon sends state to clients only when something changed.
 
-Measured with `scripts/bench-idle.sh` on an Apple M4 Pro (macOS 27.0.1, about 690 processes) with 5 running `python3 -m http.server` servers out of 21 configured and no containers, over one minute each:
+With all servers stopped, an open dashboard went from 30 `ps` calls per minute to zero. With five running, one dashboard and three visible clients both triggered 30 calls per minute. All clients share the same process sample.
 
-| Events clients | Daemon CPU | `ps` calls | `ps` CPU |
-| --- | --- | --- | --- |
-| none | 0.35 s | 2 | 0.04 s |
-| one with `usage=0` (the menu bar app with its panel closed) | 0.42 s | 2 | 0.04 s |
-| one showing usage (an open dashboard) | 0.55 s | 30 | 0.58 s |
+The table shows the share of one CPU core used by the daemon, `ps` and `lsof` together, before and after the idle-work changes (builds `4524690b` → `5d2e129d`). It excludes the clients, the servers and the Docker engine.
 
-With the app's panel closed that is about 0.8 % of one core; an open dashboard brings it to about 1.9 %. To measure on your machine, run `scripts/bench-idle.sh` ([Development](development.md#idle-benchmark)).
+| Running servers and Docker | No client | Closed panel (`usage=0`) | One showing usage | Three showing usage |
+| --- | ---: | ---: | ---: | ---: |
+| 0, Docker unavailable | 0.27% → 0.22% | 0.35% → 0.25% | 1.42% → 0.22% | 1.43% → 0.23% |
+| 5, Docker unavailable | 0.62% → 0.63% | 0.70% → 0.63% | 2.28% → 1.88% | 2.05% → 2.02% |
+| 5, 4 containers | 1.00% → 0.98% | 1.33% → 1.12% | 2.63% → 2.37% | 3.10% → 2.67% |
 
-[`watch`](configuration.md#restart-on-file-changes) costs nothing without it. Measured the same way on the same Mac (about 720 processes, 6 running containers, so the first row differs from the table above), with one running server watching 3,000 Python files in 60 directories:
+[Idle benchmark](development.md#idle-benchmark), 18 December 2026. Each cell compares two 60-second samples on an Apple M4 Pro (macOS 27.2.1, 785 to 958 processes), with 21 configured `python3 -m http.server` servers and no file watches. Without Docker the builds ran in sequence. With Docker they ran side by side on separate ports, observing the same four containers throughout. Small differences can reflect background activity.
+
+With four containers and three visible clients, the daemon itself went from 1.07 to 0.76 CPU seconds per minute. In the latter sample, `ps` used 0.69 seconds and `lsof` used 0.15 seconds.
+
+[`watch`](configuration.md#restart-on-file-changes) costs nothing without it. An earlier run measured daemon CPU alone on the same Mac (about 720 processes and 6 running containers), with one running server watching 3,000 Python files in 60 directories:
 
 | Events clients | Daemon CPU without `watch` | With 3,000 watched files |
 | --- | --- | --- |

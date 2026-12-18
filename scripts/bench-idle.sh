@@ -8,19 +8,20 @@
 #
 #   - no events client;
 #   - one events client with usage=0 (the menu bar app with its panel closed);
-#   - one events client showing usage (an open dashboard).
+#   - one events client showing usage (an open dashboard);
+#   - with --clients N (N > 1), N events clients showing usage at once
+#     (dashboard tabs, the app's open panel and the terminal UI).
 #
 # With --watch F, the first running server watches F files (`watch =
 # ["**/*.py"]` over a tree of F Python files in its directory).
 #
-# The events clients are scripts/benchclient. Needs python3, and go unless
-# --binary is given (the benchclient is always built). macOS and Linux.
+# The events clients are scripts/benchclient. Needs python3 and Go on macOS or Linux.
 #
-#   scripts/bench-idle.sh [--binary PATH] [--servers N] [--running M] [--window SECONDS] [--watch FILES]
+#   scripts/bench-idle.sh [--binary PATH] [--servers N] [--running M] [--window SECONDS] [--watch FILES] [--clients N]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-binary="" servers=21 running=5 window=60 settle=10 watch=0
+binary="" servers=21 running=5 window=60 settle=10 watch=0 clients=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --binary) binary="$2"; shift 2 ;;
@@ -28,10 +29,12 @@ while [ $# -gt 0 ]; do
     --running) running="$2"; shift 2 ;;
     --window) window="$2"; shift 2 ;;
     --watch) watch="$2"; shift 2 ;;
+    --clients) clients="$2"; shift 2 ;;
     -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+case "$clients" in ""|0*|*[!0-9]*) echo "--clients needs a positive integer without leading zeros" >&2; exit 2 ;; esac
 case "$servers$running$window$watch" in *[!0-9]*) echo "--servers, --running, --window and --watch take whole numbers" >&2; exit 2 ;; esac
 if [ "$watch" -gt 0 ] && [ "$running" -lt 1 ]; then echo "--watch needs a running server" >&2; exit 2; fi
 if [ "$running" -gt "$servers" ] || [ "$servers" -lt 1 ] || [ "$window" -lt 1 ]; then
@@ -48,12 +51,14 @@ REAL_PS="$(command -v ps)"
 REAL_LSOF="$(command -v lsof || true)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/portside-bench.XXXXXX")"
 PS_LOG="$T/ps.log" LSOF_LOG="$T/lsof.log"
-dpid="" cpid=""
+dpid="" cpids=()
 
 cleanup() {
   status=$?
   set +e
-  if [ -n "$cpid" ] && kill -0 "$cpid" 2>/dev/null; then kill "$cpid"; wait "$cpid" 2>/dev/null; fi
+  for c in ${cpids[@]+"${cpids[@]}"}; do
+    if kill -0 "$c" 2>/dev/null; then kill "$c"; wait "$c" 2>/dev/null; fi
+  done
   if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
     "$PS" daemon stop --all >/dev/null 2>&1
     for _ in $(seq 1 100); do kill -0 "$dpid" 2>/dev/null || break; sleep 0.1; done
@@ -163,24 +168,30 @@ measure() {
   lsof="$(awk -v l0="$s0" -v l1="$s1" 'NR > l0 && NR <= l1 { calls++; t += $1 + $2 } END { printf "%10d %9.2f s", calls, t }' "$LSOF_LOG")"
   rows+=("$(awk -v l0="$l0" -v l1="$l1" -v label="$1" -v lsof="$lsof" -v cpu="$(awk -v a="$c0" -v b="$c1" 'BEGIN { print b - a }')" -v w="$window" '
       NR <= l0 || NR > l1 { next }
-      { calls++; pscpu += $1 + $2; if ($3 == "-A" && $5 ~ /^pid=,ppid=,rss=/) usage++ }
+      { calls++; pscpu += $1 + $2; if ($3 == "-A" && $5 ~ /^pid=,ppid=,pgid=,rss=/) usage++ }
       END { printf "%-26s %9.2f s %9.2f s %8d %9d %9.2f s %s\n", label, cpu, cpu * 60 / w, calls, usage, pscpu, lsof }' "$PS_LOG")")
 }
 
-with_client() {
-  "$T/benchclient" -port "$port" -usage="$2" -for "$((window + settle + 30))s" 2>/dev/null &
-  cpid=$!
+with_clients() { # label, usage, count
+  local i c
+  for ((i=0; i<$3; i++)); do
+    "$T/benchclient" -port "$port" -usage="$2" -for "$((window + settle + 30))s" &
+    cpids+=("$!")
+  done
   sleep "$settle"
   measure "$1"
-  kill "$cpid" 2>/dev/null || true
-  wait "$cpid" 2>/dev/null || true
-  cpid=""
+  for c in "${cpids[@]}"; do
+    kill "$c" || { echo "events client exited during measurement" >&2; exit 1; }
+    wait "$c" 2>/dev/null || true
+  done
+  cpids=()
 }
 
-echo "measuring three windows of ${window} s..." >&2
+echo "measuring the windows of ${window} s..." >&2
 measure "no events client"
-with_client "client with usage=0" false
-with_client "client showing usage" true
+with_clients "client with usage=0" false 1
+with_clients "client showing usage" true 1
+if [ "$clients" -gt 1 ]; then with_clients "$clients clients showing usage" true "$clients"; fi
 
 if [ "$(uname)" = Darwin ]; then
   machine="$(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion)"

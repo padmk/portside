@@ -75,10 +75,12 @@ The shim's core and the daemon's run view are checked together by `internal/shim
 
 - It builds the binary (unless given `--binary PATH`) and the events client `scripts/benchclient` into a fresh temporary directory.
 - It starts an isolated daemon there on a free port with 21 `python3 -m http.server` servers, 5 of them running (`--servers`, `--running`), the first of them watching that many Python files with `--watch FILES`, and counts the daemon's `ps` and `lsof` calls through wrappers first on its `PATH`.
-- It prints the daemon's CPU time and those calls and their CPU over one window each (`--window`, default 60 s): with no events client, with one connected with `usage=0` (the app with its panel closed) and with one showing usage (an open dashboard).
+- It prints the daemon's CPU time and those calls and their CPU over one window each (`--window`, default 60 s): with no events client, with one connected with `usage=0` (the app with its panel closed) and with one showing usage (an open dashboard). Add `--clients 3` for a fourth window with three simultaneous usage streams.
 - It never talks to the account's own daemon, stops its daemon and servers on exit, and moves the temporary directory to the Trash with `trash` (or prints its path when `trash` is missing).
 
-It needs python3 and Go and runs on macOS and Linux.
+It needs python3 and Go and runs on macOS and Linux. Use `--running 0` to measure a fully stopped roster. The daemon observes the existing Docker engine. For a run without Docker, set `DOCKER_HOST` to an absent socket, for example `env DOCKER_HOST=unix:///nonexistent.sock scripts/bench-idle.sh --clients 3`. The container count comes from `docker ps` at the end. Check that the same containers ran throughout both builds before comparing them.
+
+For the share of one core, add the daemon, `ps` and `lsof` CPU seconds in the same row, divide by the window in seconds and multiply by 100. Only the daemon's “per minute” column is normalized to 60 seconds.
 
 ## Continuous integration
 
