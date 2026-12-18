@@ -1,1 +1,6 @@
 minimumReleaseAge: 1440
+# TypeScript 7.1.2 was taken before its first day on the owner's approval (2026-12-18).
+# Same publisher as 7.0.2, no install scripts; the change from 7.1.1-rc hardens the binary lookup.
+minimumReleaseAgeExclude:
+  - typescript@7.1.2
+  - '@typescript/typescript-*@7.1.2'
