@@ -44,6 +44,9 @@ func (s *Server) containerRoutes(m *http.ServeMux) {
 // dockerState attaches containers to their configured servers and marks issues.
 func (s *Server) dockerState(views []api.View) docker.State {
 	st := s.opt.Docker.Snapshot()
+	if len(st.Containers) == 0 {
+		return st
+	}
 	defs := s.sup.Definitions()
 	attachContainers(st.Containers, defs)
 	markNetworkPorts(st.Containers, defs)

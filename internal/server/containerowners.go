@@ -21,10 +21,12 @@ import (
 // CLI project ID read from the servers' own project files. It records the
 // rule in OwnedBy.
 func attachContainers(containers []docker.Container, servers []config.Server) {
+	if len(containers) == 0 {
+		return
+	}
 	byDir := map[string][]string{}
 	composeDir := map[string]bool{}
 	byProject := map[string][]string{}
-	byLocalProject := map[string][]string{}
 	dirOf := map[string]string{}
 	for _, sv := range servers {
 		dir := canonicalDir(sv.Dir)
@@ -40,9 +42,28 @@ func attachContainers(containers []docker.Container, servers []config.Server) {
 		for _, project := range sv.Projects {
 			byProject[project] = append(byProject[project], sv.Name)
 		}
-		for _, project := range localProjects(dir) {
-			byLocalProject[project] = append(byLocalProject[project], sv.Name)
+	}
+	// The servers' project files are read only when a container falls
+	// through to that rule, once per directory.
+	var byLocalProject map[string][]string
+	localIndex := func() map[string][]string {
+		if byLocalProject != nil {
+			return byLocalProject
 		}
+		byLocalProject = map[string][]string{}
+		read := map[string][]string{}
+		for _, sv := range servers {
+			dir := dirOf[sv.Name]
+			projects, ok := read[dir]
+			if !ok {
+				projects = localProjects(dir)
+				read[dir] = projects
+			}
+			for _, project := range projects {
+				byLocalProject[project] = append(byLocalProject[project], sv.Name)
+			}
+		}
+		return byLocalProject
 	}
 	for i := range containers {
 		c := &containers[i]
@@ -71,7 +92,7 @@ func attachContainers(containers []docker.Container, servers []config.Server) {
 			names = closestFirst(byProject[c.LocalProject], dirOf, c.WorkingDir)
 			if len(names) == 0 {
 				by = docker.OwnedByLocalProject
-				names = closestFirst(byLocalProject[c.LocalProject], dirOf, c.WorkingDir)
+				names = closestFirst(localIndex()[c.LocalProject], dirOf, c.WorkingDir)
 			}
 		}
 		if len(names) > 0 {
@@ -196,7 +217,9 @@ func (s *Server) WatchContainerIssues(ctx context.Context) {
 			return
 		case <-changes:
 		}
-		st := s.dockerState(s.sup.Snapshot(s.opt.Port))
+		// Ownership and the containers' own state decide; the servers' views
+		// (IssueFor) are not needed here.
+		st := s.dockerState(nil)
 		if st.Status != docker.Ready || len(st.Containers) == 0 {
 			continue
 		}
