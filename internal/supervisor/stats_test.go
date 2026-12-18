@@ -55,6 +55,30 @@ func TestUsageSamplesAllTreesTogether(t *testing.T) {
 	}
 }
 
+// With every server stopped, a usage sample reads no process table.
+func TestUsageSampleSkipsProcessTableWithoutLiveRuns(t *testing.T) {
+	t.Parallel()
+	reads := 0
+	s := &Supervisor{
+		snap: host.NewSnapshot(loop.AppliedConfig{Global: &config.Config{}},
+			[]loop.View{{Name: "web", Run: "a", Status: loop.Stopped}, {Name: "db"}},
+			map[loop.RunID]host.RunInfo{"a": {Phase: loop.Ended, PGID: 10}}, false),
+		recs: map[string]*rec{
+			"web": {name: "web", logs: logbuf.NewMemoryLog()},
+			"db":  {name: "db", logs: logbuf.NewMemoryLog()},
+		},
+		exposureAt: time.Now(),
+		processes: func(context.Context) map[int]procSample {
+			reads++
+			return nil
+		},
+	}
+	sampleUsage(s)
+	if reads != 0 {
+		t.Fatalf("a usage sample with no live run read the process table %d times", reads)
+	}
+}
+
 // A member of a run's process group whose parent exited (a worker
 // reparented to init) counts towards its usage, also once the group's
 // leader is gone, with its own children; a process outside the group and

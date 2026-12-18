@@ -151,7 +151,7 @@ type portCheck struct {
 func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, usage bool) {
 	var table map[int]procSample
 	var idx procIndex
-	if usage {
+	if usage && s.anyLiveGroup() {
 		table = s.processes(ctx)
 		idx = indexProcesses(table)
 	}
@@ -222,6 +222,23 @@ func (s *Supervisor) check(ctx context.Context, knownExternal map[string]int, us
 	if s.exposureDue(usage, now) {
 		s.checkExposure(ctx, table, now)
 	}
+}
+
+// anyLiveGroup reports whether a run has a process group to sample, so an
+// idle daemon with every server stopped reads no process table. A run that
+// goes live after this check is sampled on the next tick.
+func (s *Supervisor) anyLiveGroup() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, v := range s.snap.Views {
+		if r := s.recs[v.Name]; r == nil || v.Dropped {
+			continue
+		}
+		if info := s.snap.Runs[v.Run]; info.Phase == loop.Live && info.PGID > 1 {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *rec) overMemory(v loop.View, stopping bool) loop.Event {
