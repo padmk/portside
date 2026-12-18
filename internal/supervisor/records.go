@@ -307,16 +307,39 @@ func (s *Supervisor) liveRunLocked(name string) (*rec, loop.View, loop.RunID, ho
 }
 
 // metaLocked is the definition run started with, else nil.
-func (s *Supervisor) metaLocked(run loop.RunID) *runMeta { return metaIn(s.snap, run) }
+func (s *Supervisor) metaLocked(run loop.RunID) *runMeta { return s.metaIn(s.snap, run) }
+
+// decodedMeta is a run's meta and the text it was decoded from.
+type decodedMeta struct {
+	raw  string
+	meta *runMeta
+}
 
 // metaIn is the shell's part of run's spec as snap holds it, nil when
-// snap has no such run or its meta does not decode.
-func metaIn(snap *host.Snapshot, run loop.RunID) *runMeta {
+// snap has no such run or its meta does not decode. The result is shared
+// by every caller: read it, never change it. The caller holds s.mu.
+func (s *Supervisor) metaIn(snap *host.Snapshot, run loop.RunID) *runMeta {
 	info, ok := snap.Runs[run]
 	if !ok {
 		return nil
 	}
-	return decodeMeta(json.RawMessage(info.Meta))
+	if d, ok := s.metas[run]; ok && d.raw == info.Meta {
+		return d.meta
+	}
+	m := decodeMeta(json.RawMessage(info.Meta))
+	if s.metas == nil {
+		s.metas = map[loop.RunID]decodedMeta{}
+	}
+	if len(s.metas) > len(s.snap.Runs)+32 {
+		// Runs that ended leave the snapshot; their entries go with them.
+		for id := range s.metas {
+			if _, ok := s.snap.Runs[id]; !ok {
+				delete(s.metas, id)
+			}
+		}
+	}
+	s.metas[run] = decodedMeta{info.Meta, m}
+	return m
 }
 
 // stale reports whether r's live run, started from m, runs another

@@ -34,7 +34,7 @@ func (s *Supervisor) Snapshot(daemonPort int) []api.View {
 		r := s.recs[lv.Name]
 		if lv.Dropped {
 			// A removed server is shown from the run it still ends.
-			m := metaIn(s.snap, lv.Run)
+			m := s.metaIn(s.snap, lv.Run)
 			if m == nil {
 				continue
 			}
@@ -116,7 +116,7 @@ func (s *Supervisor) viewLocked(r *rec, lv loop.View, snap *host.Snapshot, daemo
 	c := r.cfg
 	info, live := snap.Runs[lv.Run]
 	live = live && (info.Phase == loop.Live || info.Phase == loop.Spawning)
-	meta := metaIn(snap, lv.Run)
+	meta := s.metaIn(snap, lv.Run)
 	// A live process keeps the port and path it was started with until a
 	// restart applies an edit (reported as Stale).
 	active := c

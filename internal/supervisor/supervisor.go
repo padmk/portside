@@ -45,6 +45,9 @@ type Supervisor struct {
 	h *host.Host
 
 	mu sync.Mutex
+	// metas holds each run's decoded meta with the text it came from; a
+	// run's meta does not change, so views decode it once (metaIn).
+	metas map[loop.RunID]decodedMeta
 	// outbox holds the hook and schedule results for the loop, which flush
 	// delivers in order; flushing says a flush is running.
 	outbox   []loop.Event
