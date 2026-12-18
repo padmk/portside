@@ -552,7 +552,7 @@ func (m *Monitor) refresh(ctx context.Context, c *Client) {
 		return
 	}
 	infos := make([]*Inspect, len(list))
-	buildable := make([]bool, len(list))
+	views := make([]Container, len(list))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, parallelRequests(c))
 	for i, it := range list {
@@ -563,8 +563,8 @@ func (m *Monitor) refresh(ctx context.Context, c *Client) {
 			defer func() { <-sem }()
 			infos[i], _ = c.Inspect(lctx, id)
 			if infos[i] != nil {
-				view := build(list[i], infos[i])
-				buildable[i] = view.Buildable || (view.Compose() && c.builtImage(lctx, infos[i]))
+				views[i] = build(list[i], infos[i])
+				views[i].Buildable = views[i].Buildable || (views[i].Compose() && c.builtImage(lctx, infos[i]))
 			}
 		}(i, it.ID)
 	}
@@ -595,8 +595,7 @@ func (m *Monitor) refresh(ctx context.Context, c *Client) {
 			}
 			continue
 		}
-		next := build(it, infos[i])
-		next.Buildable = buildable[i]
+		next := views[i]
 		if hostAddrs != nil && infos[i].State.Running {
 			for j, p := range next.Ports {
 				if p.Proto == "tcp" {

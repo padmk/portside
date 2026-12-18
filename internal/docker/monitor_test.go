@@ -277,7 +277,9 @@ func TestJobWaitKeepsFailureOutput(t *testing.T) {
 }
 
 func TestCustomBuiltImageLabels(t *testing.T) {
+	var reads atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
 		if r.URL.Path != "/images/sha256:built/json" {
 			t.Errorf("unexpected image path: %s", r.URL.Path)
 		}
@@ -294,6 +296,10 @@ func TestCustomBuiltImageLabels(t *testing.T) {
 	in.Config.Labels[labelService] = "other"
 	if cl.builtImage(context.Background(), in) {
 		t.Fatal("image built for another service was recognized")
+	}
+	// An image ID names one immutable image: its labels are read once.
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("the image was inspected %d times", n)
 	}
 }
 

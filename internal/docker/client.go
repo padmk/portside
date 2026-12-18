@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -21,7 +22,16 @@ type Client struct {
 	ep   Endpoint
 	http *http.Client
 	dial func(ctx context.Context) (net.Conn, error)
+
+	imageMu sync.Mutex
+	images  map[string]imageOrigin // by image ID, an immutable digest
 }
+
+// imageOrigin is the Compose project and service an image was built for.
+type imageOrigin struct{ project, service string }
+
+// maxImages bounds the image cache; past it the cache starts over.
+const maxImages = 256
 
 // NewClient returns a client for ep. env is the environment of helper
 // processes, such as ssh for an ssh:// endpoint.
@@ -454,14 +464,33 @@ func (c *Client) builtImage(ctx context.Context, in *Inspect) bool {
 	if in.ImageID == "" {
 		return false
 	}
+	origin, ok := c.imageOrigin(ctx, in.ImageID)
+	return ok && origin.project != "" && origin.project == in.Config.Labels[labelProject] && origin.service == in.Config.Labels[labelService]
+}
+
+// imageOrigin reads an image's Compose labels once per image ID; a failed
+// read is not remembered, so a later refresh asks again.
+func (c *Client) imageOrigin(ctx context.Context, id string) (imageOrigin, bool) {
+	c.imageMu.Lock()
+	origin, ok := c.images[id]
+	c.imageMu.Unlock()
+	if ok {
+		return origin, true
+	}
 	var image struct {
 		Config struct {
 			Labels map[string]string `json:"Labels"`
 		} `json:"Config"`
 	}
-	if err := c.call(ctx, http.MethodGet, "/images/"+url.PathEscape(in.ImageID)+"/json", nil, nil, &image); err != nil {
-		return false
+	if err := c.call(ctx, http.MethodGet, "/images/"+url.PathEscape(id)+"/json", nil, nil, &image); err != nil {
+		return imageOrigin{}, false
 	}
-	labels := image.Config.Labels
-	return labels[labelProject] == in.Config.Labels[labelProject] && labels[labelProject] != "" && labels[labelService] == in.Config.Labels[labelService]
+	origin = imageOrigin{image.Config.Labels[labelProject], image.Config.Labels[labelService]}
+	c.imageMu.Lock()
+	if c.images == nil || len(c.images) >= maxImages {
+		c.images = map[string]imageOrigin{}
+	}
+	c.images[id] = origin
+	c.imageMu.Unlock()
+	return origin, true
 }
