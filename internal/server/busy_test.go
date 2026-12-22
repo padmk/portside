@@ -39,16 +39,16 @@ func busyBulk(body []byte) bool {
 // A Start of a server that is stopping is answered busy at once, and a
 // Stop of it in the same state is answered without busy once it stopped.
 func TestStartOfAStoppingServerIsBusy(t *testing.T) {
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
-		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second,
+	t.Parallel()
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{
+		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second, ReadyLog: "up",
 		Cmd: `trap 'sleep 1; exit 0' INT; echo up; while :; do sleep 0.1; done`,
 	}}}
 	_, sup, call := newAPIServer(t, cfg, nil)
 	if err := sup.Start("web", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "web", "running", func(v api.View) bool { return v.PID != 0 })
-	time.Sleep(300 * time.Millisecond) // the trap is set
+	waitView(t, sup, "web", "running with its trap set", func(v api.View) bool { return v.Status == api.Running })
 	stopped := make(chan error, 1)
 	go func() { stopped <- sup.Stop("web") }()
 	waitView(t, sup, "web", "stopping", func(v api.View) bool { return v.Status == api.Stopping })

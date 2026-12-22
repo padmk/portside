@@ -17,8 +17,9 @@ import (
 // claiming there is no such server; a server name nobody has is unknown.
 // With no remote computer connected, neither reaches another computer.
 func TestLocalhostNameOfAServerWithoutAPort(t *testing.T) {
+	t.Parallel()
 	state := shortStateDir(t)
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{Name: "worker", Cmd: "sleep 30", Dir: state}}}
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{Name: "worker", Cmd: "sleep 30", Dir: state}}}
 	sup := openSupervisor(cfg, state)
 	defer sup.Shutdown(nil)
 	applyConfig(sup, cfg)

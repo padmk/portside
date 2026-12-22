@@ -233,12 +233,11 @@ func TestWatchBaselineAfterPatternChange(t *testing.T) {
 // no second restart.
 func TestWatchRestartsDoNotStack(t *testing.T) {
 	t.Parallel()
-	s, dir, runs := watchSupervisor(t, `echo run >> "$RUNS"; trap 'sleep 1; exit 0' INT; while :; do sleep 0.1; done`)
+	s, dir, runs := watchSupervisor(t, `trap 'sleep 1; exit 0' INT; echo run >> "$RUNS"; while :; do sleep 0.1; done`)
 	if err := s.Start("web", StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	waitRuns(t, runs, 1)
-	time.Sleep(200 * time.Millisecond) // the trap is set
 	t0 := time.Now()
 	s.checkWatches(t0)
 	writeFile(t, filepath.Join(dir, "src", "app.py"), "one")

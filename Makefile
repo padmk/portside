@@ -117,7 +117,7 @@ LOOP_DIR := internal/supervisor/loop
 accept: pure
 	go vet ./...
 	go test -p 1 ./$(LOOP_DIR)/...
-	go test -race $(if $(RUN),-run '$(RUN)') ./internal/supervisor/ ./internal/supervisor/host/ ./internal/server/
+	go test -race -parallel $(TEST_PARALLEL) $(if $(RUN),-run '$(RUN)') ./internal/supervisor/ ./internal/supervisor/host/ ./internal/server/
 ifneq ($(origin MUTANTS),undefined)
 	$(MAKE) --no-print-directory mutants MUTANTS='$(MUTANTS)'
 else

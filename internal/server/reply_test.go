@@ -17,7 +17,7 @@ import (
 
 // webOn is a configuration of one server web on port.
 func webOn(dir string, port int) *config.Config {
-	return &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
+	return &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{
 		Name: "web", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second,
 		Cmd: `exec sleep 60`, Port: port,
 	}}}
@@ -57,7 +57,7 @@ func TestStartReplyDescribesTheRunThatAnswered(t *testing.T) {
 			got.PID, got.Port, got.URL, answered.PID, first)
 	}
 
-	applyConfig(sup, &config.Config{Shell: "sh", Port: 7999})
+	applyConfig(sup, &config.Config{Shell: "sh", Port: 7999, OwnEnv: true})
 	applyConfig(sup, webOn(dir, second))
 	if _, ok := sup.ReplyView(res, 7999); ok {
 		t.Fatal("the reply showed a view after web's record was replaced")

@@ -20,7 +20,7 @@ func taskConfig(t *testing.T, cmd string) (*config.Config, func() int) {
 	t.Helper()
 	dir := t.TempDir()
 	runs := filepath.Join(t.TempDir(), "runs")
-	cfg := &config.Config{Shell: "sh", Port: 7999, Env: map[string]string{"RUNS": runs}, Servers: []config.Server{
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Env: map[string]string{"RUNS": runs}, Servers: []config.Server{
 		{Name: "migrate", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second, Oneshot: true,
 			Cmd: `echo run >> "$RUNS"; ` + cmd},
 		{Name: "api", Dir: dir, Enabled: true, Restart: config.RestartNo, Stop: time.Second,
@@ -60,6 +60,7 @@ func bulkWait(t *testing.T, call func(method, path, body string) (int, []byte), 
 // A start or restart that waits, of a task and a server that depends on
 // it, runs the task once and answers each target for the run it admitted.
 func TestBulkWaitRunsTheTaskOnceAndAnswersItsRun(t *testing.T) {
+	t.Parallel()
 	cfg, runs := taskConfig(t, `exit 0`)
 	_, call := apiServer(t, cfg)
 	for i, action := range []string{"start", "restart"} {
@@ -75,6 +76,7 @@ func TestBulkWaitRunsTheTaskOnceAndAnswersItsRun(t *testing.T) {
 // A task that fails answers its own wait with its exit and output, and
 // the dependent's with the dependency's failure; it ran once.
 func TestBulkWaitAnswersTheTaskFailure(t *testing.T) {
+	t.Parallel()
 	cfg, runs := taskConfig(t, `echo boom; exit 3`)
 	_, call := apiServer(t, cfg)
 	errs := bulkWait(t, call, "start")
@@ -92,7 +94,8 @@ func TestBulkWaitAnswersTheTaskFailure(t *testing.T) {
 // An ensure of a server that is ready answers at once, with the run it
 // has: nothing is started again.
 func TestEnsureReusesAReadyServerAtOnce(t *testing.T) {
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
+	t.Parallel()
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
 		Cmd: `exec sleep 60`,
 	}}}
@@ -124,6 +127,7 @@ func webPID(sup *supervisor.Supervisor) int {
 // A bulk result names its server once: its error is the reason alone, so
 // the command line's `✗ api: <reason>` does not repeat the name.
 func TestBulkWaitErrorNamesTheServerOnce(t *testing.T) {
+	t.Parallel()
 	cfg, _ := taskConfig(t, `exit 3`)
 	_, call := apiServer(t, cfg)
 	errs := bulkWait(t, call, "start")
@@ -140,6 +144,7 @@ func TestBulkWaitErrorNamesTheServerOnce(t *testing.T) {
 // A bulk request that waits answers each target found ready with its view,
 // which is what `up --wait` prints.
 func TestBulkWaitCarriesTheReadyViews(t *testing.T) {
+	t.Parallel()
 	cfg, _ := taskConfig(t, `exit 0`)
 	_, call := apiServer(t, cfg)
 	code, body := call(http.MethodPost, "/api/bulk", `{"action":"start","names":["migrate","api"],"wait":true,"timeout":"30s"}`)

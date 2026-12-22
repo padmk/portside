@@ -23,19 +23,18 @@ func shuttingDown(t *testing.T, extra ...config.Server) (sup *supervisor.Supervi
 	t.Helper()
 	srv := func(name string) config.Server {
 		return config.Server{
-			Name: name, Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second,
+			Name: name, Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second, ReadyLog: "up",
 			Cmd: `trap 'sleep 1; exit 0' INT; echo up; while :; do sleep 0.1; done`,
 		}
 	}
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: append([]config.Server{srv("a"), srv("b")}, extra...)}
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: append([]config.Server{srv("a"), srv("b")}, extra...)}
 	s, sup, call := newAPIServer(t, cfg, func(o *Options) { state = o.StateDir })
 	for _, name := range []string{"a", "b"} {
 		if err := sup.Start(name, supervisor.StartOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		waitView(t, sup, name, "running", func(v api.View) bool { return v.PID != 0 })
+		waitView(t, sup, name, "running with its trap set", func(v api.View) bool { return v.Status == api.Running })
 	}
-	time.Sleep(300 * time.Millisecond) // the traps are set
 	done = make(chan struct{})
 	go func() { sup.Shutdown(s.CloseCommands); close(done) }()
 	waitView(t, sup, "b", "stopping", func(v api.View) bool { return v.Status == api.Stopping })
@@ -67,6 +66,7 @@ func restoreSet(t *testing.T, state string) []string {
 // servers is acknowledged only once the final state is written, and that
 // state no longer restores the server.
 func TestStopDuringShutdownIsNotRestored(t *testing.T) {
+	t.Parallel()
 	_, call, state, done := shuttingDown(t)
 	if code, body := call(http.MethodPost, "/api/servers/b/stop", "{}"); code != http.StatusOK {
 		t.Fatalf("stop: %d %s", code, body)

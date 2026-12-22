@@ -8,6 +8,7 @@ import (
 )
 
 func TestDirectoryWarnings(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for _, dir := range []string{"", ".", root} {
 		if got := directoryWarnings(root, dir); len(got) != 0 {

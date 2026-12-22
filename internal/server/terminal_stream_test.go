@@ -105,6 +105,7 @@ func (c *termConn) send(m api.TermMsg) {
 // stream ends with an "ended" message and a normal close after its run's
 // last output, and that output does not show on the next run's stream.
 func TestTerminalStreamEndsWithItsRun(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second,
 		Cmd: `trap 'sleep 0.5; echo fin''al-output; exit 0' INT TERM HUP; echo up; while read l; do echo "got:$l"; stty size; done`,

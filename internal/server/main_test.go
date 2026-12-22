@@ -11,6 +11,10 @@ import (
 
 // The test binary is also the shim and its gate, as the daemon's binary is,
 // so a supervisor under test can start real shims.
+//
+// Each test runs in parallel (t.Parallel), as its state directory, servers
+// and ports are its own, except one that replaces launch and those using
+// freePort, whose port another test could take before the bind.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {

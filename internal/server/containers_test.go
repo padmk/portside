@@ -23,6 +23,7 @@ import (
 )
 
 func TestIssueFor(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	before, after := started.Add(-time.Minute), started.Add(time.Minute)
 	views := []api.View{
@@ -55,6 +56,7 @@ func TestIssueFor(t *testing.T) {
 }
 
 func TestContainerOwners(t *testing.T) {
+	t.Parallel()
 	servers := []config.Server{
 		{Name: "root", Dir: "/work", Cmd: "pnpm dev"},
 		{Name: "api", Dir: "/work/api", Cmd: "pnpm dev"},
@@ -81,6 +83,7 @@ func TestContainerOwners(t *testing.T) {
 // A temporary server in a worktree nested in its origin's checkout owns the
 // containers started from that worktree, also under a shared project name.
 func TestContainerOwnersNestedWorktree(t *testing.T) {
+	t.Parallel()
 	servers := []config.Server{
 		{Name: "db", Dir: "/repo/app", Cmd: "docker compose up", Projects: []string{"shared"}},
 		{Name: "db--wt", Dir: "/repo/.worktrees/wt/app", Cmd: "docker compose up", Projects: []string{"shared"}},
@@ -100,6 +103,7 @@ func TestContainerOwnersNestedWorktree(t *testing.T) {
 }
 
 func TestLocalProjectOwner(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
 	app := filepath.Join(repo, "apps", "web")
@@ -125,6 +129,7 @@ func TestLocalProjectOwner(t *testing.T) {
 // ownership a scoped session follows; an ID named in a server's `projects`
 // belongs to that server alone.
 func TestLocalProjectClaims(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
 	for _, dir := range []string{a, b} {
@@ -170,6 +175,7 @@ func (h containerTestHost) Environ() []string    { return []string{"DOCKER_HOST=
 func (containerTestHost) LookPath(string) string { return "" }
 
 func TestContainerLogProtocol(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		t.Run(strconv.FormatBool(refused), func(t *testing.T) {
 			tail := make(chan string, 4)
@@ -284,6 +290,7 @@ func TestContainerLogProtocol(t *testing.T) {
 }
 
 func TestProjectRemovalNeedsConfirmation(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`))
 	r.SetPathValue("action", "down")
@@ -297,6 +304,7 @@ func TestProjectRemovalNeedsConfirmation(t *testing.T) {
 // A published port reachable from the network is flagged unless the
 // container's owning server sets lan = true; loopback ports never are.
 func TestNetworkPortsSilencedByOwnerLAN(t *testing.T) {
+	t.Parallel()
 	servers := []config.Server{
 		{Name: "db", Dir: "/work/db", Cmd: "docker compose up"},
 		{Name: "lab", Dir: "/work/lab", Cmd: "docker compose up", LAN: true},
@@ -322,6 +330,7 @@ func TestNetworkPortsSilencedByOwnerLAN(t *testing.T) {
 // instead of answering that there is no such container; one the engine
 // does not have is still 404, and a monitor that cannot tell answers so.
 func TestContainerRouteWaitsForFirstListing(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

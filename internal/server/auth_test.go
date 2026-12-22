@@ -43,6 +43,7 @@ func ownedBy(uid int, self bool) connOwnerFunc {
 }
 
 func TestOriginAllowedSameOriginOnForwardedPort(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	for _, c := range []struct {
 		host, origin string
@@ -69,6 +70,7 @@ func TestOriginAllowedSameOriginOnForwardedPort(t *testing.T) {
 }
 
 func TestSessionCookieBoundToDashboardHost(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	if s.sessionCookie == s.opt.Token || strings.Contains(s.sessionCookie, s.opt.Token) {
 		t.Fatal("the session cookie holds the token")
@@ -104,6 +106,7 @@ func TestSessionCookieBoundToDashboardHost(t *testing.T) {
 }
 
 func TestDashboardHostRotatesOnStart(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	first, err := LoadCredentials(state)
 	if err != nil {
@@ -128,6 +131,7 @@ func TestDashboardHostRotatesOnStart(t *testing.T) {
 }
 
 func TestOldDashboardHostGetsHint(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	const old = "d-fedcba9876543210fedcba98.localhost:7999"
 	for _, path := range []string{"/", "/auth?code=x", "/api/state", "/api/session"} {
@@ -177,6 +181,7 @@ func signedRequest(s *Server, epoch string) *http.Request {
 }
 
 func TestSignedRequestAcceptedOnce(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	r := signedRequest(s, s.epoch)
 	if err := s.authenticate(r); err != nil {
@@ -190,6 +195,7 @@ func TestSignedRequestAcceptedOnce(t *testing.T) {
 }
 
 func TestSignatureForAnotherEpochRefused(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	// A request captured while another program held the port, or signed for
 	// the daemon before a restart, names another epoch.
@@ -210,6 +216,7 @@ func TestSignatureForAnotherEpochRefused(t *testing.T) {
 }
 
 func TestReplyProofCoversBody(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7999/api/health", nil)
 	challenge := signing.Challenge(r.Header)
@@ -276,6 +283,7 @@ func onDashboard(link string) string {
 }
 
 func TestSignInLinkForwardedToDashboardHost(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	link := newSignInLink(t, s)
 	w := httptest.NewRecorder()
@@ -291,6 +299,7 @@ func TestSignInLinkForwardedToDashboardHost(t *testing.T) {
 }
 
 func TestSignInLinkForwardedOnlyForOwnAccount(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	link := newSignInLink(t, s)
 	for name, lookup := range map[string]connOwnerFunc{
@@ -328,6 +337,7 @@ func mustCode(t *testing.T, link string) string {
 }
 
 func TestSignInCodeWorksOnce(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	link := onDashboard(newSignInLink(t, s))
 	signIn := func() *http.Response {
@@ -346,6 +356,7 @@ func TestSignInCodeWorksOnce(t *testing.T) {
 }
 
 func TestSignInCodeOnlyForOwnAccount(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	link := onDashboard(newSignInLink(t, s))
 	try := func(lookup connOwnerFunc, r *http.Request) *http.Response {
@@ -377,6 +388,7 @@ func TestSignInCodeOnlyForOwnAccount(t *testing.T) {
 }
 
 func TestSessionCookieOnlyFromOwnAccount(t *testing.T) {
+	t.Parallel()
 	s := authServer(t)
 	var lookups atomic.Int32
 	uid := os.Getuid()
@@ -458,6 +470,7 @@ func TestSessionCookieOnlyFromOwnAccount(t *testing.T) {
 }
 
 func TestSafeNext(t *testing.T) {
+	t.Parallel()
 	for _, next := range []string{"/", "/#/web", "/#/web%20app", "/?x=1#/a"} {
 		if !safeNext(next) {
 			t.Errorf("safeNext(%q) = false", next)

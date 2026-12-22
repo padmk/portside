@@ -6,6 +6,7 @@ import (
 )
 
 func TestTerminalCommand(t *testing.T) {
+	t.Parallel()
 	onPath := map[string]bool{"custom-terminal": true, "ptyxis": true, "kitty": true, "zed": true}
 	lookup := func(name string) string {
 		if onPath[name] {

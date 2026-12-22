@@ -39,6 +39,7 @@ func render(q logQuery, lines []logbuf.Line, notes ...string) (string, *httptest
 }
 
 func TestParseLogQueryDefaults(t *testing.T) {
+	t.Parallel()
 	q := query(t, "")
 	if q.lines != 200 || q.match != nil || q.context != 0 || q.hasSince || q.times {
 		t.Errorf("defaults = %+v", q)
@@ -46,6 +47,7 @@ func TestParseLogQueryDefaults(t *testing.T) {
 }
 
 func TestParseLogQueryLines(t *testing.T) {
+	t.Parallel()
 	cases := map[string]int{
 		"lines=50": 50, "lines=1": 1, "lines=100000": 100000,
 		"lines=0": 200, "lines=-3": 200, "lines=abc": 200, "lines=": 200, "lines=1.5": 200,
@@ -58,6 +60,7 @@ func TestParseLogQueryLines(t *testing.T) {
 }
 
 func TestParseLogQueryMatch(t *testing.T) {
+	t.Parallel()
 	q := query(t, "match=error|warn")
 	for _, s := range []string{"ERROR: boom", "a Warning", "xx wArN"} {
 		if !q.match.MatchString(s) {
@@ -77,6 +80,7 @@ func TestParseLogQueryMatch(t *testing.T) {
 }
 
 func TestParseLogQueryContext(t *testing.T) {
+	t.Parallel()
 	cases := map[string]int{
 		"context=3": 3, "context=20": 20, "context=21": 20, "context=9999": 20,
 		"context=0": 0, "context=-1": 0, "context=x": 0,
@@ -89,6 +93,7 @@ func TestParseLogQueryContext(t *testing.T) {
 }
 
 func TestParseLogQuerySinceDuration(t *testing.T) {
+	t.Parallel()
 	before := time.Now()
 	q := query(t, "since=10m")
 	after := time.Now()
@@ -101,6 +106,7 @@ func TestParseLogQuerySinceDuration(t *testing.T) {
 }
 
 func TestParseLogQuerySinceTime(t *testing.T) {
+	t.Parallel()
 	q := query(t, "since=2024-05-06T07:08:09Z")
 	if want := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC); !q.since.Equal(want) {
 		t.Errorf("since = %v, want %v", q.since, want)
@@ -112,6 +118,7 @@ func TestParseLogQuerySinceTime(t *testing.T) {
 }
 
 func TestParseLogQuerySinceInvalid(t *testing.T) {
+	t.Parallel()
 	for _, in := range []string{"since=yesterday", "since=10", "since=-5m", "since=0s", "since=2024-05-06", "since=10x"} {
 		_, err := parseLogQuery(httptest.NewRequest("GET", "/x?"+in, nil))
 		if err == nil {
@@ -123,6 +130,7 @@ func TestParseLogQuerySinceInvalid(t *testing.T) {
 }
 
 func TestParseLogQueryTimestamps(t *testing.T) {
+	t.Parallel()
 	if !query(t, "timestamps=1").times {
 		t.Error("timestamps=1 not set")
 	}
@@ -134,6 +142,7 @@ func TestParseLogQueryTimestamps(t *testing.T) {
 }
 
 func TestPickTail(t *testing.T) {
+	t.Parallel()
 	lines := mkLines("0", "1", "2", "3", "4")
 	cases := []struct {
 		n    int
@@ -155,6 +164,7 @@ func TestPickTail(t *testing.T) {
 }
 
 func TestPickMatch(t *testing.T) {
+	t.Parallel()
 	lines := mkLines("a", "ERR", "b", "c", "d", "e", "ERR", "f")
 	re := regexp.MustCompile("(?i)err")
 	cases := []struct {
@@ -177,6 +187,7 @@ func TestPickMatch(t *testing.T) {
 }
 
 func TestPickMatchOverlappingContexts(t *testing.T) {
+	t.Parallel()
 	lines := mkLines("x0", "hit", "x2", "hit", "x4", "x5", "x6", "x7", "x8", "hit")
 	re := regexp.MustCompile("hit")
 	// The hits at 1 and 3 share lines 1 to 3 and are merged without a gap.
@@ -202,6 +213,7 @@ func TestPickMatchOverlappingContexts(t *testing.T) {
 }
 
 func TestPickMatchUsesLastHits(t *testing.T) {
+	t.Parallel()
 	var texts []string
 	for i := range 10 {
 		texts = append(texts, fmt.Sprintf("hit %d", i), "filler")
@@ -213,6 +225,7 @@ func TestPickMatchUsesLastHits(t *testing.T) {
 }
 
 func TestWriteLinesTail(t *testing.T) {
+	t.Parallel()
 	body, rec := render(logQuery{lines: 2}, mkLines("a", "b", "c", "d"))
 	if body != "c\nd\n" {
 		t.Errorf("body = %q", body)
@@ -226,6 +239,7 @@ func TestWriteLinesTail(t *testing.T) {
 }
 
 func TestWriteLinesEmpty(t *testing.T) {
+	t.Parallel()
 	body, _ := render(logQuery{lines: 5}, nil)
 	if body != "" {
 		t.Errorf("body = %q", body)
@@ -237,6 +251,7 @@ func TestWriteLinesEmpty(t *testing.T) {
 }
 
 func TestWriteLinesNotes(t *testing.T) {
+	t.Parallel()
 	body, _ := render(logQuery{lines: 5}, mkLines("a"), "first", "second")
 	if body != "[first]\n[second]\na\n" {
 		t.Errorf("body = %q", body)
@@ -244,6 +259,7 @@ func TestWriteLinesNotes(t *testing.T) {
 }
 
 func TestWriteLinesMatchWithContext(t *testing.T) {
+	t.Parallel()
 	lines := mkLines("boot", "Error: one", "after", "quiet", "quiet", "quiet", "before", "ERROR two", "end")
 	q := query(t, "match=error&context=1&lines=10")
 	body, _ := render(q, lines)
@@ -254,6 +270,7 @@ func TestWriteLinesMatchWithContext(t *testing.T) {
 }
 
 func TestWriteLinesSince(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	lines := []logbuf.Line{
 		{At: now.Add(-3 * time.Hour), Text: "old"},
@@ -278,6 +295,7 @@ func TestWriteLinesSince(t *testing.T) {
 }
 
 func TestWriteLinesSinceDropsLinesWithoutTime(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	lines := []logbuf.Line{{Text: "undated"}, {At: now, Text: "dated"}}
 	body, _ := render(logQuery{lines: 10, hasSince: true, since: now.Add(-time.Hour)}, lines)
@@ -287,6 +305,7 @@ func TestWriteLinesSinceDropsLinesWithoutTime(t *testing.T) {
 }
 
 func TestWriteLinesSinceKeepsRedrawnRowBeforeHistory(t *testing.T) {
+	t.Parallel()
 	logs := logbuf.NewMemoryLog()
 	logs.AppendHistory([]byte("previous row\nundated context\n"))
 	_, _ = logs.Write([]byte("\x1b[2AERROR fresh\n"))
@@ -299,6 +318,7 @@ func TestWriteLinesSinceKeepsRedrawnRowBeforeHistory(t *testing.T) {
 }
 
 func TestWriteLinesSinceExplicitZero(t *testing.T) {
+	t.Parallel()
 	lines := []logbuf.Line{{Text: "undated"}, {At: time.Now(), Text: "dated"}}
 	body, _ := render(query(t, "since=0001-01-01T00:00:00Z"), lines)
 	if body != "dated\n" {
@@ -307,6 +327,7 @@ func TestWriteLinesSinceExplicitZero(t *testing.T) {
 }
 
 func TestWriteLinesSinceThenTail(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	var lines []logbuf.Line
 	for i := range 10 {
@@ -319,6 +340,7 @@ func TestWriteLinesSinceThenTail(t *testing.T) {
 }
 
 func TestWriteLinesTimestamps(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 34, 56, 0, time.Local)
 	old := time.Date(2020, 3, 4, 5, 6, 7, 0, time.Local)
@@ -342,6 +364,7 @@ func TestWriteLinesTimestamps(t *testing.T) {
 }
 
 func TestWriteLinesTimestampsLeaveGapMarkerBare(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	lines := []logbuf.Line{{At: now, Text: "hit"}, {At: now, Text: "x"}, {At: now, Text: "x"}, {At: now, Text: "hit"}}
 	q := logQuery{lines: 10, times: true, match: regexp.MustCompile("hit")}
@@ -353,6 +376,7 @@ func TestWriteLinesTimestampsLeaveGapMarkerBare(t *testing.T) {
 }
 
 func TestWriteLinesNoTimestampNoteByDefault(t *testing.T) {
+	t.Parallel()
 	body, _ := render(logQuery{lines: 5}, []logbuf.Line{{At: time.Now(), Text: "x"}})
 	if body != "x\n" {
 		t.Errorf("body = %q", body)
@@ -360,6 +384,7 @@ func TestWriteLinesNoTimestampNoteByDefault(t *testing.T) {
 }
 
 func TestWriteLinesCutsLongLines(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		line string
@@ -385,6 +410,7 @@ func TestWriteLinesCutsLongLines(t *testing.T) {
 }
 
 func TestWriteLinesCutLineWithTimestamp(t *testing.T) {
+	t.Parallel()
 	line := logbuf.Line{Text: strings.Repeat("a", maxLineBytes)}
 	body, _ := render(logQuery{lines: 1, times: true}, []logbuf.Line{line})
 	got := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
@@ -403,6 +429,7 @@ func tail(s string, n int) string {
 }
 
 func TestWriteLinesCapsReply(t *testing.T) {
+	t.Parallel()
 	var lines []logbuf.Line
 	for i := range 1000 {
 		lines = append(lines, logbuf.Line{Text: fmt.Sprintf("%04d", i) + strings.Repeat("x", 996)})
@@ -423,6 +450,7 @@ func TestWriteLinesCapsReply(t *testing.T) {
 }
 
 func TestWriteLinesUnderCapHasNoNote(t *testing.T) {
+	t.Parallel()
 	var lines []logbuf.Line
 	for range 200 {
 		lines = append(lines, logbuf.Line{Text: strings.Repeat("y", 1000)})
@@ -434,6 +462,7 @@ func TestWriteLinesUnderCapHasNoNote(t *testing.T) {
 }
 
 func TestWriteLinesCapKeepsNewestEvenWhenLarge(t *testing.T) {
+	t.Parallel()
 	// Every line is a maximal 4 KiB line plus its cut note.
 	var lines []logbuf.Line
 	for i := range 100 {
@@ -449,6 +478,7 @@ func TestWriteLinesCapKeepsNewestEvenWhenLarge(t *testing.T) {
 }
 
 func TestStampedLines(t *testing.T) {
+	t.Parallel()
 	data := "2024-05-06T07:08:09.123456789Z first line\n" +
 		"2024-05-06T07:08:10Z second  with  spaces\n" +
 		"2024-05-06T09:08:11.5+02:00 offset stamp\n" +
@@ -503,6 +533,7 @@ func TestStampedLines(t *testing.T) {
 }
 
 func TestStampedLinesEmpty(t *testing.T) {
+	t.Parallel()
 	for _, in := range []string{"", "\n", "2024-05-06T07:08:09Z \n"} {
 		if got := stampedLines([]byte(in)); len(got) != 0 {
 			t.Errorf("stampedLines(%q) = %+v", in, got)
@@ -511,6 +542,7 @@ func TestStampedLinesEmpty(t *testing.T) {
 }
 
 func TestStampedLinesFeedWriteLines(t *testing.T) {
+	t.Parallel()
 	data := "2020-03-04T05:06:07Z a\n2020-03-04T05:06:08Z b\n"
 	body, _ := render(logQuery{lines: 10, hasSince: true, since: time.Date(2020, 3, 4, 5, 6, 8, 0, time.UTC)}, stampedLines([]byte(data)))
 	if body != "b\n" {
@@ -519,6 +551,7 @@ func TestStampedLinesFeedWriteLines(t *testing.T) {
 }
 
 func TestClearLogsUnknownServer(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Servers: []config.Server{{Name: "web"}}}
 	sup := openSupervisor(cfg, shortStateDir(t))
 	defer sup.Shutdown(nil)

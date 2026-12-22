@@ -24,6 +24,7 @@ func removedRunner(name string) config.Server {
 // Once the config drops a server, its retiring run is still a valid stop
 // target. A bare name can also select a group in the new config.
 func TestBulkStopRemovedServer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, path, body string
 		group            bool
@@ -38,11 +39,11 @@ func TestBulkStopRemovedServer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := removedRunner("a")
 			c.Dir = t.TempDir()
-			sup, call := apiServer(t, &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{c}})
+			sup, call := apiServer(t, &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{c}})
 			if err := sup.Start("a", supervisor.StartOptions{UntilReady: true, Timeout: 5 * time.Second}); err != nil {
 				t.Fatal(err)
 			}
-			next := &config.Config{Shell: "sh", Port: 7999}
+			next := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true}
 			if tc.group {
 				next.Servers = []config.Server{{Name: "member", Group: "a", Enabled: true, Restart: config.RestartNo, Dir: c.Dir, Cmd: "sleep 1000"}}
 			}

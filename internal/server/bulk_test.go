@@ -94,6 +94,7 @@ func waitView(t *testing.T, sup *supervisor.Supervisor, name, what string, ok fu
 }
 
 func TestBulkStartRunsSharedTaskOnce(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{
 		{Name: "migrate", Dir: dir, Enabled: true, Restart: config.RestartNo, Oneshot: true, Cmd: "echo ran >> runs"},
@@ -126,16 +127,16 @@ func TestBulkStartRunsSharedTaskOnce(t *testing.T) {
 // A Stop given while a bulk restart waits for a server to exit wins: the
 // server stays stopped.
 func TestStopDuringBulkRestartWins(t *testing.T) {
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
-		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second,
+	t.Parallel()
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{
+		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: 5 * time.Second, ReadyLog: "up",
 		Cmd: `trap 'sleep 1; exit 0' INT; echo up; while :; do sleep 0.1; done`,
 	}}}
 	sup, post := bulkServer(t, cfg)
 	if err := sup.Start("web", supervisor.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitView(t, sup, "web", "running", func(v api.View) bool { return v.PID != 0 })
-	time.Sleep(300 * time.Millisecond) // the trap is set
+	waitView(t, sup, "web", "running with its trap set", func(v api.View) bool { return v.Status == api.Running })
 	first := viewNamed(t, sup, "web").PID
 	done := make(chan int, 1)
 	go func() { done <- post("/api/bulk", `{"action":"restart","names":["web"]}`) }()
@@ -163,9 +164,9 @@ func running(sup *supervisor.Supervisor) map[string]bool {
 }
 
 func TestBulkStopAllDismissesWorktreeCopies(t *testing.T) {
+	t.Parallel()
 	main, worktree := gitWorktree(t)
 	cfg := killConfig(t, 0)
-	cfg.OwnEnv = true
 	cfg.Servers[0].Dir, cfg.Servers[0].Cmd = main, "exec sleep 30"
 	sup, call := apiServer(t, cfg)
 	name, err := sup.ForCheckout("web", worktree, time.Now().Add(time.Minute))
@@ -189,11 +190,12 @@ func TestBulkStopAllDismissesWorktreeCopies(t *testing.T) {
 // Exact servers and names: a server named like a group is only that server
 // in servers, and names match both.
 func TestBulkTargetsByKind(t *testing.T) {
+	t.Parallel()
 	server := func(name, group string) config.Server {
 		return config.Server{Name: name, Group: group, Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second, Cmd: "sleep 60"}
 	}
 	// The server api is in the group shop, and the group api holds db.
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{server("api", "shop"), server("db", "api"), server("cache", "api")}}
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{server("api", "shop"), server("db", "api"), server("cache", "api")}}
 	sup, post := bulkServer(t, cfg)
 	startAll := func() {
 		t.Helper()
@@ -230,6 +232,7 @@ func TestBulkTargetsByKind(t *testing.T) {
 // member, and "" is the servers without a group. A request naming a group
 // that matches nothing fails before anything happens.
 func TestBulkGroupsTakeGroupTargets(t *testing.T) {
+	t.Parallel()
 	server := func(name, group string, enabled bool) config.Server {
 		return config.Server{Name: name, Group: group, Dir: t.TempDir(), Enabled: enabled, Restart: config.RestartNo, Stop: time.Second, Cmd: "sleep 60"}
 	}
@@ -240,7 +243,7 @@ func TestBulkGroupsTakeGroupTargets(t *testing.T) {
 	pg.Stop, pg.Cmd = 5*time.Second, `trap 'sleep 1; exit 0' INT; echo up; while :; do sleep 0.1; done`
 	app := server("app", "dep", true)
 	app.DependsOn = []string{"pg"}
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{
 		server("api", "shop", true), server("web", "shop", false), server("db", "api", true), server("blog", "", true), app, pg,
 	}}
 	sup, call := apiServer(t, cfg)
@@ -342,7 +345,8 @@ func TestBulkGroupsTakeGroupTargets(t *testing.T) {
 // The daemon reports its API version in the health reply and with every
 // state, and its own clients accept it.
 func TestAPIVersionReported(t *testing.T) {
-	_, call := apiServer(t, &config.Config{Shell: "sh", Port: 7999})
+	t.Parallel()
+	_, call := apiServer(t, &config.Config{Shell: "sh", Port: 7999, OwnEnv: true})
 	for _, path := range []string{"/api/health", "/api/state"} {
 		code, out := call(http.MethodGet, path, "")
 		var reply struct {

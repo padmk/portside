@@ -84,8 +84,7 @@ func (w *blockingShellLog) Write(b []byte) (int, error) {
 
 // Snapshot reads the cache under the supervisor lock, so a blocked log
 // writer must not hold the cache lock.
-func TestSnapshotDoesNotWaitForLoginShellLog(t *testing.T) {
-	t.Parallel()
+func TestSnapshotDoesNotWaitForLoginShellLog(t *testing.T) { // not parallel: it replaces the log's writer
 	cfg := &config.Config{Shell: "sh"}
 	s := bareSupervisor(t, cfg, stateDir(t))
 	s.env.SetReader(func() (shellenv.ShellRead, []string) {

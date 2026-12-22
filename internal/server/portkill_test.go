@@ -133,7 +133,7 @@ func freePort(t *testing.T) int {
 
 // killConfig has the server web on port, not running.
 func killConfig(t *testing.T, port int) *config.Config {
-	return &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
+	return &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second, Port: port, Cmd: "sleep 60",
 	}}}
 }
@@ -412,9 +412,9 @@ func gitWorktree(t *testing.T) (main, worktree string) {
 // A kill on the port of a running worktree copy stops the copy as a Stop
 // does, which removes a temporary server.
 func TestKillOnAWorktreeCopysPortRemovesTheCopy(t *testing.T) {
+	t.Parallel()
 	main, worktree := gitWorktree(t)
 	cfg := killConfig(t, 0)
-	cfg.OwnEnv = true
 	cfg.Servers[0].Dir, cfg.Servers[0].Cmd = main, "exec sleep 30"
 	s, sup, call := newAPIServer(t, cfg, nil)
 	copy, err := sup.ForCheckout("web", worktree, time.Now().Add(time.Minute))

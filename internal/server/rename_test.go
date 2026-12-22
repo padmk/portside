@@ -17,8 +17,9 @@ import (
 // is gone (the reply comes as the config applies, before that); a stopped
 // server stays stopped under its new name.
 func TestRenameStartsTheNewNameWhenTheOldWasWanted(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.toml")
-	text := "port = 7999\n\n[servers.web]\ncmd = \"sleep 30\"\nport = 0\n\n[servers.idle]\ncmd = \"sleep 30\"\nport = 0\n"
+	text := "port = 7999\nlogin_env = false\n\n[servers.web]\ncmd = \"sleep 30\"\nport = 0\n\n[servers.idle]\ncmd = \"sleep 30\"\nport = 0\n"
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +73,7 @@ func TestRenameStartsTheNewNameWhenTheOldWasWanted(t *testing.T) {
 // A disabled server started by hand keeps running under its new name: the
 // rename starts it again as it was wanted, and it stays disabled.
 func TestRenameKeepsTheManualStartOfADisabledServer(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.toml")
 	text := "port = 7999\nlogin_env = false\n\n[servers.web]\ncmd = \"sleep 30\"\nport = 0\nenabled = false\n"
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {

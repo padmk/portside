@@ -3,6 +3,7 @@ package server
 import "testing"
 
 func TestPeerDenied(t *testing.T) {
+	t.Parallel()
 	cases := map[string]bool{
 		"/api/state":                 false,
 		"/api/servers/web/start":     false,

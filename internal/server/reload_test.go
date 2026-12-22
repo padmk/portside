@@ -18,9 +18,10 @@ import (
 // and `rm` do, outside the daemon, and checks that the very next request
 // sees the change instead of waiting for the periodic check.
 func TestRequestSeesConfigEditedOutside(t *testing.T) {
+	t.Parallel()
 	dir, state := t.TempDir(), shortStateDir(t)
 	path := filepath.Join(dir, "config.toml")
-	if err := os.WriteFile(path, []byte("port = 7999\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("port = 7999\nlogin_env = false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(path)
@@ -62,11 +63,12 @@ func TestRequestSeesConfigEditedOutside(t *testing.T) {
 // A previous daemon's state that cannot be read reaches the clients as a
 // config warning, so the servers that were not restored are explained.
 func TestUnreadableStateIsAWarning(t *testing.T) {
+	t.Parallel()
 	state := shortStateDir(t)
 	if err := os.WriteFile(filepath.Join(state, "state.json"), []byte(`{"format": 0}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sup := openSupervisor(&config.Config{Shell: "sh", Port: 7999}, state)
+	sup := openSupervisor(&config.Config{Shell: "sh", Port: 7999, OwnEnv: true}, state)
 	defer sup.Shutdown(nil)
 	s := New(Options{Supervisor: sup, Share: share.New(7999, state, tailnet.Preloaded(&tailnet.Status{})),
 		StateDir: state, Token: signing.RandomHex(32), Port: 7999})

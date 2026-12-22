@@ -30,7 +30,8 @@ func ensureWeb(t *testing.T, cfg *config.Config, timeout string) (int, string, t
 // A command that exits at once fails the ensure at once, with its exit and
 // its last output, and does not wait out the timeout or the restarts.
 func TestEnsureFailsAtOnceWithExitAndOutput(t *testing.T) {
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
+	t.Parallel()
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartOnFailure, Stop: time.Second,
 		Cmd: `echo boom; exit 3`,
 	}}}
@@ -45,7 +46,8 @@ func TestEnsureFailsAtOnceWithExitAndOutput(t *testing.T) {
 
 // A server that becomes ready answers the ensure with success.
 func TestEnsureSucceedsWhenTheServerIsReady(t *testing.T) {
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
+	t.Parallel()
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
 		Cmd: `exec sleep 60`,
 	}}}
@@ -57,7 +59,8 @@ func TestEnsureSucceedsWhenTheServerIsReady(t *testing.T) {
 // The start and the wait share the request's timeout: a server that never
 // becomes ready is given up on at that timeout, not after it again.
 func TestEnsureGivesUpAtItsOneTimeout(t *testing.T) {
-	cfg := &config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{
+	t.Parallel()
+	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{
 		Name: "web", Dir: t.TempDir(), Enabled: true, Restart: config.RestartNo, Stop: time.Second,
 		Cmd: `exec sleep 60`, ReadyLog: `never printed`,
 	}}}
@@ -71,6 +74,7 @@ func TestEnsureGivesUpAtItsOneTimeout(t *testing.T) {
 // checkout too: a git that does not answer is given up on at the
 // request's deadline, not after it.
 func TestEnsureFromACheckoutKeepsItsOneTimeout(t *testing.T) {
+	t.Parallel()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 5\n"), 0o755); err != nil {
 		t.Fatal(err)
