@@ -132,6 +132,7 @@ func dialSSH(ep Endpoint, bin string, env []string) (net.Conn, error) {
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, &c.stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 2 * time.Second // a child of ssh may keep its standard error open
 	err = cmd.Start()
 	inR.Close()
 	outW.Close()
@@ -142,10 +143,13 @@ func dialSSH(ep Endpoint, bin string, env []string) (net.Conn, error) {
 	}
 	c.cmd = cmd
 	go func() {
-		_ = cmd.Wait()
+		// Until ssh is reaped its group id cannot pass to another program,
+		// so Close stops signalling the group before the reap, not after.
+		_, _ = procgroup.WaitUnreaped(cmd.Process.Pid)
 		c.mu.Lock()
-		c.reaped = true
+		c.ended = true
 		c.mu.Unlock()
+		_ = cmd.Wait()
 		close(c.exited)
 	}()
 	return c, nil
@@ -162,8 +166,8 @@ type sshConn struct {
 	gotData bool
 	once    sync.Once
 
-	mu     sync.Mutex
-	reaped bool // ssh was waited for, so its pid and group may be reused
+	mu    sync.Mutex
+	ended bool // ssh ended and is about to be reaped, so its group may be reused
 }
 
 func (c *sshConn) Read(p []byte) (int, error) {
@@ -191,7 +195,7 @@ func (c *sshConn) Close() error {
 		c.out.Close()
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.cmd.Process != nil && !c.reaped {
+		if c.cmd.Process != nil && !c.ended {
 			_ = procgroup.Signal(procgroup.Of(c.cmd.Process), syscall.SIGTERM)
 		}
 	})

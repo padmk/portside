@@ -8,6 +8,7 @@
 - **Worktree copies:** `ensure` with a directory no longer answers "does not run in a git checkout" when git answered but the computer was too busy to read it within 0.1 seconds. It also keeps to its timeout when the login shell or a child of git is slow, and refuses the copy if the server moved to another directory meanwhile.
 - **Health checks:** a check of a server with `health` opens one connection instead of two, so servers no longer log an empty connection each time.
 - **Coding agents:** `list_servers` with `dir` finds the right checkout when a git hook started the agent, and the description of `list_ports` is readable again.
+- **Docker over SSH:** closing a connection whose `ssh` had just ended could, very rarely, signal another program that had taken its process group number.
 - **Older systemd:** servers start again where systemd does not know `OOMPolicy` for scopes, such as Ubuntu 22.04. There every start of a server under the systemd service failed with "the server never ran".
 - **Linux:** `portside daemon logs` also finds the service's output for a system account, whose entries can be in the system journal only (reading them needs membership in `adm` or `systemd-journal`).
 
