@@ -337,13 +337,17 @@ enum DaemonCLI {
             let output = DrainedOutput()
             done.enter()
             p.terminationHandler = { _ in done.leave() }
+            var failure: Error?
             do {
-                if try !launch.run() {
-                    cont.resume(throwing: CancellationError())
-                    return
-                }
+                if try !launch.run() { failure = CancellationError() }
             } catch {
-                cont.resume(throwing: error)
+                failure = error
+            }
+            if let failure {
+                // No process ends, so nothing else would leave the group.
+                p.terminationHandler = nil
+                done.leave()
+                cont.resume(throwing: failure)
                 return
             }
             output.drain(out.fileHandleForReading, into: \.stdout, group: done)
