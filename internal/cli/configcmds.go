@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/config"
@@ -142,10 +143,11 @@ func cmdScan(e *env, args []string) error {
 	}
 	// Proposals follow the tools servers will find, as in the dashboard.
 	installed := map[string]bool{}
+	pathEnv := sync.OnceValue(func() string { return shellenv.ServerPath(cfg.OwnEnv, cfg.PathPrepend) })
 	has := func(name string) bool {
 		ok, seen := installed[name]
 		if !seen {
-			ok = shellenv.ServerLookPath(name, cfg.PathPrepend) != ""
+			ok = shellenv.ExecutableIn(name, pathEnv()) != ""
 			installed[name] = ok
 		}
 		return ok

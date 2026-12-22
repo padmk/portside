@@ -300,10 +300,11 @@ Without `terminal`, macOS opens the first installed of Ghostty, iTerm2, WezTerm,
 
 launchd and systemd often start the daemon with a bare environment, so it reads `PATH` and the rest of your environment from your account's login shell (the one set for your user, not `$SHELL`):
 
-- zsh, bash and fish are read as interactive login shells, so their rc files count; sh, ksh, mksh and dash as login shells.
+- zsh, bash and fish are read as interactive login shells, so their rc files count (bash reads `~/.bashrc` only when your `~/.bash_profile` or `~/.profile` sources it, as most distributions' do); sh, ksh, mksh and dash as login shells.
 - For other shells, such as nushell or tcsh, it reads a login zsh (else bash) instead, so add entries that only your shell's own config sets with `path`.
-- The read is repeated every 10 minutes. When it fails or takes over 10 seconds, servers get the daemon's own environment.
+- The read is repeated every 10 minutes. When it fails or takes over 10 seconds, servers keep the environment of the last read that worked; before the first one they get only the variables the read starts from and the daemon's own `PATH`.
 - An `ssh-agent` that your rc files start during a read is stopped again, and servers keep the daemon's own agent.
+- The read starts from what a login has: your account, the locale, `SSH_AUTH_SOCK`, the desktop session's variables, `/etc/environment` on Linux and `PORTSIDE_*`. Anything else in the terminal, coding agent or app that started the daemon (its tokens, `NO_COLOR`, `PAGER`, an active virtual environment, `PATH` entries, `DOCKER_HOST`) reaches no server and no hook, and does not choose the Docker engine. Set what servers need in your shell's files or in `env`; a value set only with `launchctl setenv` does not count. A daemon that systemd runs also passes on the user manager's environment (`environment.d`, the unit's `Environment=`).
 - Variables the service manager sets for one start of the daemon never reach servers, hooks or the login-shell read: systemd's `INVOCATION_ID`, `JOURNAL_STREAM`, `SYSTEMD_EXEC_PID`, `MAINPID`, `MANAGERPID`, `NOTIFY_SOCKET`, `LISTEN_*`, `WATCHDOG_*`, `MONITOR_*`, `TRIGGER_*` and the other per-start variables of systemd.exec(5), and launchd's `XPC_SERVICE_NAME`, nor do the variables the shell that started the daemon sets for its own process (`_`, `PWD`, `OLDPWD`, `SHLVL`). A daemon restart therefore never marks running servers stale.
 
 `portside doctor` shows which shell was read, how, and the resulting `PATH`.

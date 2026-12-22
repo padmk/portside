@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -17,6 +18,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/padmk/portside/internal/app"
 )
 
 // The daemon may be started by launchd or systemd with a bare environment, so
@@ -135,6 +138,13 @@ func (s *Cache) refresh(ctx context.Context, changed <-chan struct{}, done chan 
 	default:
 	}
 	read, env := readShell()
+	s.mu.Lock()
+	cold := s.env == nil
+	s.mu.Unlock()
+	var fallback []string
+	if env == nil && cold {
+		fallback = FallbackEnviron() //nolint:contextcheck // the read is shared, so it outlives the caller that asked first
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -161,8 +171,8 @@ func (s *Cache) refresh(ctx context.Context, changed <-chan struct{}, done chan 
 	s.read = read
 	if env != nil {
 		s.env = env
-	} else if s.env == nil {
-		s.env = DaemonEnviron()
+	} else if s.env == nil && fallback != nil {
+		s.env = fallback
 	}
 	s.fetched = time.Now()
 }
@@ -179,7 +189,7 @@ func LoginShellEnv() []string {
 type ShellRead struct {
 	Shell string // the account's login shell
 	Used  string // the shell that was read: Shell, or bash or zsh in place of a non-POSIX one
-	Err   string // why the read failed; servers then get the daemon's own environment
+	Err   string // why the read failed; servers then keep the last good read, else get FallbackEnviron
 	Path  string // PATH from the read
 }
 
@@ -190,7 +200,7 @@ func (r ShellRead) Fallback() bool { return r.Used != r.Shell }
 func (r ShellRead) Describe() string {
 	switch {
 	case r.Err != "":
-		return fmt.Sprintf("login shell %s: environment not read (%s); servers get the daemon's environment", r.Used, r.Err)
+		return fmt.Sprintf("login shell %s: environment not read (%s); servers keep the last environment read, or get only the daemon's PATH and basic variables", r.Used, r.Err)
 	case r.Fallback():
 		return fmt.Sprintf("login shell %s cannot be read directly; read the environment of %s -l -i instead", r.Shell, r.Used)
 	default:
@@ -223,7 +233,7 @@ func ReadLoginShell() (ShellRead, []string) {
 			return r, nil
 		}
 	}
-	env, err := readShell(r.Used)
+	env, err := readShell(r.Used, r.Shell)
 	if err != nil {
 		r.Err = err.Error()
 		return r, nil
@@ -258,7 +268,9 @@ func envProgram() string {
 	return "env"
 }
 
-func readShell(sh string) ([]string, error) {
+// readShell reads the environment that sh sets up for an account whose login
+// shell is account.
+func readShell(sh, account string) ([]string, error) {
 	agents, agentsKnown := sshAgents()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -271,7 +283,7 @@ func readShell(sh string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, sh, args...)
 	cmd.Stdin = nil
 	cmd.WaitDelay = time.Second
-	cmd.Env = DaemonEnviron()
+	cmd.Env = loginEnviron(account)
 	out, err := cmd.Output()
 	if err != nil && len(out) == 0 {
 		if ctx.Err() != nil {
@@ -416,10 +428,148 @@ var serviceStartVars = map[string]bool{
 }
 
 // DaemonEnviron is the daemon's own environment without serviceStartVars:
-// the environment every server, hook and helper command builds on, and the
-// one a login shell is read with.
+// what servers, hooks and helper commands get when the config turns the login
+// shell off.
 func DaemonEnviron() []string {
 	return withoutServiceStart(os.Environ())
+}
+
+// loginVars are the variables a login session has before its shell reads any
+// file: the account, the locale, the ssh agent, the desktop session's
+// endpoints and WSL's. LC_ALL is not among them: no login sets it, and coding
+// agents do.
+var loginVars = map[string]bool{
+	"HOME": true, "USER": true, "LOGNAME": true, "TZ": true, "LANG": true, "LANGUAGE": true,
+	"SSH_AUTH_SOCK": true, "__CF_USER_TEXT_ENCODING": true,
+	"DISPLAY": true, "WAYLAND_DISPLAY": true, "XAUTHORITY": true, "DBUS_SESSION_BUS_ADDRESS": true,
+	"XDG_RUNTIME_DIR": true, "XDG_SESSION_TYPE": true, "XDG_CURRENT_DESKTOP": true, "XDG_SESSION_DESKTOP": true,
+	"XDG_DATA_DIRS": true, "XDG_CONFIG_DIRS": true,
+	"WSL_DISTRO_NAME": true, "WSL_INTEROP": true, "WSLENV": true,
+}
+
+// loginPath is the PATH a login starts with, before the system's and the
+// user's shell files add to it.
+const loginPath = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin"
+
+// systemEnvironment holds the variables Linux gives every login (pam_env).
+const systemEnvironment = "/etc/environment"
+
+// loginEnviron is the environment that a login of an account with the shell
+// sh starts with, and the one its shell is read with. A daemon
+// started from a terminal or a coding agent, or by an app that `open` started
+// there, inherits that session: its tokens, NO_COLOR, PAGER or a virtual
+// environment on PATH. Those are not the user's setup, so only loginVars pass
+// and the system's and the shell's own files add the rest. The environment of
+// a daemon that systemd itself started is the user manager's (environment.d,
+// the unit's Environment=), so it passes whole.
+func loginEnviron(sh string) []string {
+	own := DaemonEnviron()
+	if startedBySystemd() {
+		return own
+	}
+	env := []string{"PATH=" + loginPath}
+	if runtime.GOOS == "linux" {
+		env = append(env, readEnvironment(systemEnvironment)...)
+	}
+	if sh != "" {
+		env = append(env, "SHELL="+sh)
+	}
+	for _, kv := range own {
+		k, _, _ := strings.Cut(kv, "=")
+		if loginVars[k] || (strings.HasPrefix(k, "LC_") && k != "LC_ALL") || strings.HasPrefix(k, app.Env("")) {
+			env = append(env, kv)
+		}
+	}
+	if dir := userTempDir(); dir != "" {
+		env = append(env, "TMPDIR="+dir)
+	}
+	if Lookup(own, "WSL_DISTRO_NAME") != "" {
+		env = append(env, "PATH="+withWindowsPath(Lookup(env, "PATH"), Lookup(own, "PATH")))
+	}
+	return Merge(env, nil)
+}
+
+// windowsDir is a directory of a Windows drive as WSL mounts it.
+var windowsDir = regexp.MustCompile(`^/mnt/[a-z]/`)
+
+// withWindowsPath adds the Windows directories of the daemon's PATH, which
+// WSL appends when it starts a login and no shell file knows.
+func withWindowsPath(path, own string) string {
+	dirs := filepath.SplitList(path)
+	for _, dir := range filepath.SplitList(own) {
+		if windowsDir.MatchString(dir) && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
+}
+
+// FallbackEnviron is what servers get when the login shell cannot be read:
+// the login environment with the daemon's own PATH, so that commands are
+// still found and nothing else of the session that started it gets through.
+func FallbackEnviron() []string {
+	env := loginEnviron(accountShell())
+	if path := os.Getenv("PATH"); path != "" {
+		env = Merge(env, map[string]string{"PATH": path})
+	}
+	return env
+}
+
+// startedBySystemd reports whether this process is the main process of a
+// unit: systemd names it (248 and later), or it runs in the cgroup of this
+// product's service. INVOCATION_ID does not tell, as every terminal that a
+// desktop starts through systemd passes it on.
+func startedBySystemd() bool {
+	if os.Getenv("SYSTEMD_EXEC_PID") == strconv.Itoa(os.Getpid()) {
+		return true
+	}
+	groups, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return false
+	}
+	for line := range strings.Lines(string(groups)) {
+		if strings.HasSuffix(strings.TrimSpace(line), "/"+app.ID+".service") {
+			return true
+		}
+	}
+	return false
+}
+
+// userTempDir is the account's temporary directory as macOS assigns it, ""
+// elsewhere: the TMPDIR of the session that started the daemon may go with
+// that session, so it counts only when macOS does not answer.
+var userTempDir = sync.OnceValue(func() string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/getconf", "DARWIN_USER_TEMP_DIR").Output()
+	if dir := strings.TrimSpace(string(out)); err == nil && dir != "" {
+		return dir
+	}
+	return os.Getenv("TMPDIR")
+})
+
+// readEnvironment returns the KEY=VALUE lines of a pam_env environment file,
+// none when it cannot be read.
+func readEnvironment(path string) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var env []string
+	for line := range strings.Lines(string(data)) {
+		k, v, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "export "), "=")
+		if !ok || k == "" || strings.ContainsAny(k, "# \t") {
+			continue
+		}
+		if n := len(v); n >= 2 && (v[0] == '"' || v[0] == '\'') && v[n-1] == v[0] {
+			v = v[1 : n-1]
+		}
+		env = append(env, k+"="+v)
+	}
+	return env
 }
 
 func withoutServiceStart(env []string) []string {

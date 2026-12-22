@@ -37,15 +37,16 @@ func FindInPath(name, pathEnv string) string {
 	return ""
 }
 
-// ServerLookPath finds name the way LookPath does for a process without a
-// daemon (the CLI): the caller's PATH first, then prepend and the login
-// shell's PATH, read only when needed. It returns "" when nothing matches.
-func ServerLookPath(name string, prepend []string) string {
-	if p, err := exec.LookPath(name); err == nil {
-		return p
+// ServerPath is the PATH servers get, for a process without a daemon (the
+// CLI): prepend, then the login shell's, or with own this process's PATH.
+func ServerPath(own bool, prepend []string) string {
+	env := DaemonEnviron()
+	if !own {
+		if env = LoginShellEnv(); env == nil {
+			env = FallbackEnviron()
+		}
 	}
-	pathEnv := strings.Join(append(slices.Clone(prepend), Lookup(LoginShellEnv(), "PATH")), string(os.PathListSeparator))
-	return FindInPath(name, pathEnv)
+	return Lookup(WithPath(env, prepend), "PATH")
 }
 
 // WithPath puts the configured path entries in front of base's PATH.

@@ -435,7 +435,7 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 		root = paths.ExpandHome(q)
 	}
 	out := []api.DiscoverResult{}
-	has := func(name string) bool { return s.sup.LookPath(name) != "" }
+	has := s.sup.ServersHave
 	for _, sg := range discover.Prepare(cfg, discover.Scan(root, 3, nil, has)) {
 		out = append(out, api.DiscoverResult{Suggestion: sg, DirDisplay: paths.ShortenHome(sg.Dir), DirConfig: config.SpecDir(cfg.Root, sg.Dir)})
 	}

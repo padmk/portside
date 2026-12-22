@@ -60,17 +60,17 @@ func detectTool(sv config.Server, pathEnv, nvm string) toolChoice {
 	}
 	dirs := projectDirs(sv.Dir)
 	if f := findUp(dirs, ".envrc"); f != "" {
-		if bin := executableIn("direnv", pathEnv); bin != "" {
+		if bin := ExecutableIn("direnv", pathEnv); bin != "" {
 			return toolChoice{"direnv", bin, f}
 		}
 	}
 	if f := findUp(dirs, "devbox.json"); f != "" {
-		if bin := executableIn("devbox", pathEnv); bin != "" {
+		if bin := ExecutableIn("devbox", pathEnv); bin != "" {
 			return toolChoice{"devbox", bin, f}
 		}
 	}
 	if f := findUp(dirs, "mise.toml", ".mise.toml", ".config/mise.toml", "mise/config.toml", ".tool-versions"); f != "" {
-		if bin := executableIn("mise", pathEnv); bin != "" {
+		if bin := ExecutableIn("mise", pathEnv); bin != "" {
 			return toolChoice{"mise", bin, f}
 		}
 	}
@@ -78,7 +78,7 @@ func detectTool(sv config.Server, pathEnv, nvm string) toolChoice {
 		return toolChoice{}
 	}
 	if f := findUp(dirs, ".nvmrc", ".node-version"); f != "" {
-		if bin := executableIn("fnm", pathEnv); bin != "" {
+		if bin := ExecutableIn("fnm", pathEnv); bin != "" {
 			return toolChoice{"fnm", bin, f}
 		}
 		if nvm != "" && filepath.Base(f) == ".nvmrc" {
@@ -124,7 +124,7 @@ func chooseTool(ctx context.Context, sv config.Server, env []string, shellPath s
 		if err != nil {
 			return toolLaunch{note: "wrap: " + err.Error() + "; running the command without it"}, toolChoice{}
 		}
-		bin := executableIn(words[0], pathEnv)
+		bin := ExecutableIn(words[0], pathEnv)
 		if bin == "" {
 			return toolLaunch{note: "wrap: command not found on PATH; running the command without it"}, toolChoice{}
 		}
@@ -357,9 +357,9 @@ func findUp(dirs []string, names ...string) string {
 	return ""
 }
 
-// executableIn finds name on pathEnv only, unlike FindInPath, so tools the
+// ExecutableIn finds name on pathEnv only, unlike FindInPath, so tools the
 // server's environment does not have are not used.
-func executableIn(name, pathEnv string) string {
+func ExecutableIn(name, pathEnv string) string {
 	if filepath.IsAbs(name) {
 		if st, err := os.Stat(name); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 			return name

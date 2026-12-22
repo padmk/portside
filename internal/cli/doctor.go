@@ -246,7 +246,7 @@ func doctorShell(e *env, own bool, ok, warn func(string, ...any)) {
 	sh := paths.ShortenHome(r.Shell)
 	switch {
 	case r.Err != "":
-		warn("could not read the environment of your login shell %s (%s); servers get the daemon's environment, so set `path` in the config if commands are not found", paths.ShortenHome(r.Used), r.Err)
+		warn("could not read the environment of your login shell %s (%s); servers get only the daemon's PATH and basic variables, so set `path` in the config if commands are not found", paths.ShortenHome(r.Used), r.Err)
 		return
 	case r.Fallback():
 		fmt.Fprintf(e.out, "%s login shell %s cannot be read directly; servers get the environment of %s -l -i, so set `path` in the config for entries only %s adds\n", e.paint(dim, "•"), sh, paths.ShortenHome(r.Used), filepath.Base(r.Shell))

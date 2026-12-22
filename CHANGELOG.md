@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Changed, server environment:** servers no longer inherit the session that started the daemon. When a coding agent or a terminal started it, also through the app, every server got that session's variables, such as its tokens, `NO_COLOR`, `PAGER` or an active virtual environment. The login shell is now read with what a login has (on Linux with `/etc/environment` too), and when it was never read, servers get only basic variables and the daemon's `PATH`. After the update, servers running with such variables show "config changed, restart to apply"; restart them to drop the variables. A value you set only with `launchctl setenv`, or only in the terminal that starts the daemon, no longer reaches servers: set it in your shell's files or in `env` ([Environment](docs/configuration.md#environment)).
+- **Scan:** `scan` and the dashboard's project search propose a tool such as `uv` only when servers find it on their `PATH`, no longer when only your current terminal or the daemon does.
+
 ## 0.13.2
 
 - **Daemon recovery.** If the daemon cannot authenticate a stop request, Portside can stop it after checking the listener, process owner, process name and state lock. Restart and service installation refuse a downgrade even if the daemon cannot authenticate. Uninstalling the login service also works when its state directory is missing.

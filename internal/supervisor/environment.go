@@ -8,6 +8,12 @@ import (
 	"github.com/padmk/portside/internal/shellenv"
 )
 
+// ServersHave reports whether servers find the program name on their PATH:
+// a tool only on the daemon's own PATH does not count.
+func (s *Supervisor) ServersHave(name string) bool {
+	return shellenv.ExecutableIn(name, shellenv.Lookup(s.Environ(), "PATH")) != ""
+}
+
 // LookPath finds an executable on the user's login-shell PATH plus the
 // configured path entries. It returns "" when nothing matches.
 func (s *Supervisor) LookPath(name string) string {
@@ -19,6 +25,11 @@ func (s *Supervisor) LookPath(name string) string {
 func (s *Supervisor) Environ() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	return s.environ(ctx)
+}
+
+// environ is Environ for a caller that waits only as long as ctx.
+func (s *Supervisor) environ(ctx context.Context) []string {
 	for {
 		// A snapshot that changes (a config applied among others) ends the
 		// wait, and the next pass reads the configuration it carries.
@@ -36,7 +47,7 @@ func (s *Supervisor) Environ() []string {
 			base, _ = s.env.Cached(cfg.OwnEnv)
 			s.mu.Unlock()
 			if base == nil {
-				base = shellenv.DaemonEnviron()
+				base = shellenv.FallbackEnviron() //nolint:contextcheck // ctx has ended; the fallback has its own bound
 			}
 			return shellenv.WithPath(slices.Clone(base), cfg.PathPrepend)
 		}

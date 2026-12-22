@@ -117,6 +117,8 @@ if [ "$port" = 7878 ]; then echo "refusing port 7878, the account's daemon port"
 export PORTSIDE_CONFIG="$T/portside.toml" PORTSIDE_STATE_DIR="$T/state"
 {
   printf 'port = %s\nrestore = false\nnotify = false\n' "$port"
+  # The caller's Docker engine reaches the daemon only without the login shell.
+  if [ -n "${DOCKER_HOST:-}" ]; then printf 'login_env = false\n'; fi
   for i in $(seq 1 "$servers"); do
     name="$(printf 's%02d' "$i")"
     mkdir -p "$T/projects/$name"
