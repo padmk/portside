@@ -3,11 +3,13 @@ package shimclient
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -23,6 +25,41 @@ import (
 type Launcher struct {
 	Mode string
 	env  []string // added to the daemon's environment for the launch
+	oom  *oomProbe
+}
+
+// oomPolicy keeps a scope whose process the kernel kills for memory, so the
+// rest of the server lives on as it does without systemd. Versions that do
+// not know the property for scopes never stop them for it.
+const oomPolicy = "OOMPolicy=continue"
+
+// oomProbe tells whether systemd refuses oomPolicy, and with it the whole
+// launch, as older versions do (Ubuntu 22.04, 249). Distributions backport
+// it, so the first launch tries it in an empty scope with try. Only a scope
+// that ran and systemd's refusal of the property are remembered: any other
+// failure says nothing about it, and the next launch tries again.
+type oomProbe struct {
+	try func() (out string, err error)
+
+	mu             sync.Mutex
+	known, refused bool
+}
+
+func (p *oomProbe) refuses() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.known {
+		out, err := p.try()
+		p.refused = err != nil && strings.Contains(out, "OOMPolicy")
+		p.known = err == nil || p.refused
+		if !p.known {
+			log.Printf("trying a systemd scope: %v %s", err, strings.TrimSpace(out))
+		}
+	}
+	return p.refused
 }
 
 // errInService is the fail-closed refusal of design section 8.2.
@@ -52,8 +89,11 @@ func (l Launcher) argv(exe, id, dir string) []string {
 	if l.Mode != shim.LaunchScope {
 		return cmd
 	}
-	return append([]string{"systemd-run", "--user", "--scope", "--quiet", "--collect",
-		"-p", "OOMPolicy=continue", "--unit=" + shim.ScopeUnit(id), "--"}, cmd...)
+	run := []string{"systemd-run", "--user", "--scope", "--quiet", "--collect"}
+	if !l.oom.refuses() {
+		run = append(run, "-p", oomPolicy)
+	}
+	return append(append(run, "--unit="+shim.ScopeUnit(id), "--"), cmd...)
 }
 
 // Start is d3: the shim exe in a new session with the run's lock as its
@@ -63,11 +103,11 @@ func (l Launcher) argv(exe, id, dir string) []string {
 // The caller waits for the process, so it does not stay a zombie.
 func (l Launcher) Start(exe string, st *Staged) (*os.Process, error) {
 	defer st.CloseLock()
-	log, err := os.OpenFile(filepath.Join(st.Dir, ShimLogFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND|unix.O_CLOEXEC, paths.FileMode)
+	shimLog, err := os.OpenFile(filepath.Join(st.Dir, ShimLogFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND|unix.O_CLOEXEC, paths.FileMode)
 	if err != nil {
 		return nil, err
 	}
-	defer log.Close()
+	defer shimLog.Close()
 	argv := l.argv(exe, st.ID, st.Dir)
 	path, err := exec.LookPath(argv[0])
 	var p *os.Process
@@ -75,12 +115,12 @@ func (l Launcher) Start(exe string, st *Staged) (*os.Process, error) {
 		p, err = os.StartProcess(path, argv, &os.ProcAttr{
 			Dir:   "/",
 			Env:   append(os.Environ(), l.env...),
-			Files: []*os.File{st.Lock, log, log},
+			Files: []*os.File{st.Lock, shimLog, shimLog},
 			Sys:   &syscall.SysProcAttr{Setsid: true},
 		})
 	}
 	if err != nil {
-		fmt.Fprintf(log, "start %s: %v\n", strings.Join(argv, " "), err)
+		fmt.Fprintf(shimLog, "start %s: %v\n", strings.Join(argv, " "), err)
 		return nil, err
 	}
 	if start, _, err := shim.ProcState(p.Pid); err == nil {

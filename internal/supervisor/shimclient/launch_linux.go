@@ -1,8 +1,11 @@
 package shimclient
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/padmk/portside/internal/shim"
 )
@@ -23,7 +26,21 @@ func DetectLauncher(stateDir string) (Launcher, error) {
 	if l.Mode == shim.LaunchScope && env == "" {
 		l.env = []string{"XDG_RUNTIME_DIR=" + run} // systemd-run --user finds the manager through it
 	}
+	if l.Mode == shim.LaunchScope {
+		l.oom = &oomProbe{try: func() (string, error) { return tryOOMPolicy(l.env) }}
+	}
 	return l, err
+}
+
+// tryOOMPolicy runs an empty scope with oomPolicy.
+func tryOOMPolicy(env []string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", oomPolicy, "--", "true")
+	cmd.Env = append(os.Environ(), env...)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func isSocket(path string) bool {

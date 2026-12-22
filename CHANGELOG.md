@@ -7,6 +7,7 @@
 - **Scan:** `scan` and the dashboard's project search propose a tool such as `uv` only when servers find it on their `PATH`, no longer when only your current terminal or the daemon does.
 - **Worktree copies:** `ensure` with a directory no longer answers "does not run in a git checkout" when git answered but the computer was too busy to read it within 0.1 seconds. It also keeps to its timeout when the login shell or a child of git is slow, and refuses the copy if the server moved to another directory meanwhile.
 - **Coding agents:** `list_servers` with `dir` finds the right checkout when a git hook started the agent, and the description of `list_ports` is readable again.
+- **Older systemd:** servers start again where systemd does not know `OOMPolicy` for scopes, such as Ubuntu 22.04. There every start of a server under the systemd service failed with "the server never ran".
 
 ## 0.13.2
 

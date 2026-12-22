@@ -48,6 +48,34 @@ func TestLauncherArgv(t *testing.T) {
 	}
 }
 
+// A systemd that refuses OOMPolicy for scopes gets launches without it. A
+// scope that failed for another reason decides nothing, so the next launch
+// asks again.
+func TestLauncherLeavesOutARefusedOOMPolicy(t *testing.T) {
+	failed := errors.New("exit status 1")
+	answers := []struct {
+		out string
+		err error
+	}{
+		{"Failed to connect to bus: No medium found\n", failed},
+		{"Unknown assignment: OOMPolicy=continue\n", failed},
+	}
+	asked := 0
+	l := Launcher{Mode: shim.LaunchScope, oom: &oomProbe{try: func() (string, error) {
+		a := answers[asked]
+		asked++
+		return a.out, a.err
+	}}}
+	for i, want := range []bool{true, false, false} {
+		if got := slices.Contains(l.argv("/bin/x", "0123456789abcdef", "/s/x"), oomPolicy); got != want {
+			t.Errorf("launch %d: with OOMPolicy %v, want %v", i+1, got, want)
+		}
+	}
+	if asked != 2 {
+		t.Errorf("asked systemd %d times, want 2", asked)
+	}
+}
+
 func TestPopulated(t *testing.T) {
 	cases := []struct {
 		text     string
