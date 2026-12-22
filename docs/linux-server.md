@@ -59,9 +59,7 @@ path = ["~/.local/bin"]             # where uv and other tools are
 
 Desktop notifications need a desktop. On a server, set `on_crash`, `on_unready` and `on_recover`: they run your command once a server has crashed for good, when a running one has not answered for a minute (`unready_after`), and when either is ready again, with the details in `PORTSIDE_*` variables ([Hook commands](configuration.md#hook-commands)). With a timer that starts failed servers again, each failed round is another `crashed` report; `PORTSIDE_STREAK` counts them, so report only the first. A server stopped for going over its [`memory_limit`](configuration.md#memory-limit) is reported through `on_crash` too, although it ends `stopped`. When a command itself fails, `portside daemon logs` says so.
 
-A crash of the daemon itself is systemd's to report: `systemctl --user status portside`. While systemd runs the daemon, its output is in the user journal, which `portside daemon logs` reads then.
-
-If the user journal is empty, try `journalctl --user-unit=portside.service -n 100`. On Debian a service account can have its entries in the system journal only. This command can show those entries when the account has permission to read them.
+A crash of the daemon itself is systemd's to report: `systemctl --user status portside`. While systemd runs the daemon, its output is in the journal, which `portside daemon logs` reads then. An account with a system user ID (below 1000) can have its entries in the system journal only, as on Debian 12; reading them needs membership in `adm` or `systemd-journal`.
 
 ## Reading state from scripts
 

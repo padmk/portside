@@ -91,9 +91,11 @@ func cmdDaemon(e *env, args []string) error {
 		}
 		name, logArgs := "tail", []string{"-n", strconv.Itoa(*n)}
 		if service.Journaled() {
-			// systemd keeps the output of the daemon it runs in the user journal.
+			// systemd keeps the output of the daemon it runs in the journal.
+			// --user-unit without --user finds this account's unit in the
+			// system journal too, the only one a system account may have.
 			name = "journalctl"
-			logArgs = append(logArgs, "--user", "-u", service.Unit(), "-o", "cat", "--no-pager")
+			logArgs = append(logArgs, "--user-unit="+service.Unit(), "-o", "cat", "--no-pager")
 			if *follow {
 				logArgs = append(logArgs, "-f")
 			}

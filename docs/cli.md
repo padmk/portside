@@ -83,7 +83,7 @@ portside daemon info [--no-start]        JSON for the macOS app; with --no-start
                                          when no daemon runs; exit 4 when none runs and
                                          the config does not load (a running daemon keeps
                                          its last good config: exit 0 with configError)
-portside daemon logs [-n 100] [-f]       print or follow its log, from the user journal
+portside daemon logs [-n 100] [-f]       print or follow its log, from the journal
                                          when systemd runs it
 portside service install|uninstall|status
                                          start the daemon at login (launchd, systemd);
