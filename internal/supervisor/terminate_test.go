@@ -84,7 +84,7 @@ func TestReadinessDiagnosticsAndReloadGrace(t *testing.T) {
 func TestStartUntilReadyRechecksListenerAndHealth(t *testing.T) {
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
 	port := h.Listener.Addr().(*net.TCPAddr).Port
-	if _, reason := probeReady(port, "/health"); !strings.Contains(reason, "health /health answers 500") {
+	if _, reason := probeReady(t.Context(), port, "/health"); !strings.Contains(reason, "health /health answers 500") {
 		t.Fatalf("health probe: %q", reason)
 	}
 	h.Close()
@@ -123,7 +123,7 @@ func TestIPv6Readiness(t *testing.T) {
 	h.Start()
 	defer h.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
-	if host, reason := probeReady(port, "/health"); host != "::1" {
+	if host, reason := probeReady(t.Context(), port, "/health"); host != "::1" {
 		t.Fatalf("host %q, reason %q", host, reason)
 	}
 }

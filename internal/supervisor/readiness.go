@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -58,26 +59,46 @@ func loopbackHost(host string) string {
 	return host
 }
 
+// healthClient asks a server's health path over a connection of its own: one
+// kept open would hold up a server that waits for its connections to end.
+var healthClient = http.Client{
+	Timeout:   2 * time.Second,
+	Transport: &http.Transport{DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: probeDial}).DialContext},
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// probeDial bounds connecting to a loopback address.
+const probeDial = 250 * time.Millisecond
+
 // probeReady returns the responding loopback address and a readiness failure,
-// if any. A health failure can still have a live TCP listener.
-func probeReady(port int, health string) (host, reason string) {
+// if any. A health failure can still have a live TCP listener. It makes one
+// connection to each address it tries.
+func probeReady(ctx context.Context, port int, health string) (host, reason string) {
 	reason = fmt.Sprintf("waiting for port %d", port)
 	for _, candidate := range []string{"127.0.0.1", "::1"} {
 		addr := net.JoinHostPort(candidate, strconv.Itoa(port))
-		c, err := net.DialTimeout("tcp", addr, 250*time.Millisecond)
-		if err != nil {
-			continue
-		}
-		c.Close()
-		host = candidate
 		if health == "" {
+			d := net.Dialer{Timeout: probeDial}
+			c, err := d.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				continue
+			}
+			c.Close()
 			return candidate, ""
 		}
 		path := "/" + strings.TrimLeft(health, "/")
-		client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
-		resp, err := client.Get("http://" + addr + path)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+path, http.NoBody)
+		if err != nil {
+			return host, "health " + path + " is not a valid path"
+		}
+		resp, err := healthClient.Do(req)
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			continue
+		}
+		host = candidate
 		if err != nil {
 			reason = "health " + path + " is not responding"
 			continue
@@ -203,7 +224,7 @@ func (s *Supervisor) watchRun(ctx context.Context, id loop.RunID, def watchDef) 
 		now := time.Now()
 		ready, reason, host := true, "", ""
 		if def.port > 0 {
-			host, reason = probeReady(def.port, def.health)
+			host, reason = probeReady(ctx, def.port, def.health)
 			ready = host != "" && reason == ""
 		}
 		var listen []int

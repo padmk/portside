@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,11 +29,30 @@ func TestHealthNeedsSuccessOrRedirect(t *testing.T) {
 			w.WriteHeader(code)
 		}))
 		port := h.Listener.Addr().(*net.TCPAddr).Port
-		_, reason := probeReady(port, "/health")
+		_, reason := probeReady(t.Context(), port, "/health")
 		h.Close()
 		if (reason == "") != ready {
 			t.Errorf("health answering %d: reason %q, want ready %v", code, reason, ready)
 		}
+	}
+}
+
+// A health check opens one connection, not a bare one before the request:
+// servers log those as errors.
+func TestHealthCheckOpensOneConnection(t *testing.T) {
+	t.Parallel()
+	var opened atomic.Int32
+	h := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	h.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	h.Start()
+	host, reason := probeReady(t.Context(), h.Listener.Addr().(*net.TCPAddr).Port, "/health")
+	h.Close()
+	if host != "127.0.0.1" || reason != "" || opened.Load() != 1 {
+		t.Errorf("host %q, reason %q, %d connections, want a ready server and 1", host, reason, opened.Load())
 	}
 }
 
