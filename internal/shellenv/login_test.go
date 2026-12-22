@@ -4,10 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/padmk/portside/internal/app"
+	"github.com/padmk/portside/internal/config"
 )
 
 // A daemon started from a coding agent's shell, or by an app that `open`
@@ -122,10 +124,36 @@ func TestServerPathLeavesOutTheCallersPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if p := ExecutableIn("only-here", ServerPath(false, nil)); p != "" {
+	if p := ExecutableIn("only-here", ServerPath(&config.Config{})); p != "" {
 		t.Errorf("found %s on the servers' PATH", p)
 	}
-	if ExecutableIn("only-here", ServerPath(true, nil)) == "" || ExecutableIn("only-here", ServerPath(false, []string{dir})) == "" {
-		t.Error("login_env = false or the config's path does not count")
+	for name, cfg := range map[string]*config.Config{
+		"login_env = false": {OwnEnv: true},
+		"path":              {PathPrepend: []string{dir}},
+		"PATH in env":       {Env: map[string]string{"PATH": dir}},
+	} {
+		if ExecutableIn("only-here", ServerPath(cfg)) == "" {
+			t.Errorf("%s does not count", name)
+		}
+	}
+	if p := ServerPath(&config.Config{OwnEnv: true, Env: map[string]string{"PATH": "/x"}}); p != "/x" {
+		t.Errorf("PATH=%s with one in the config's env, want /x as servers get it", p)
+	}
+}
+
+// Only a daemon that systemd itself started passes its environment whole: a
+// SYSTEMD_EXEC_PID inherited from a desktop's unit names another process.
+func TestOnlyADaemonOfSystemdKeepsItsEnvironment(t *testing.T) {
+	t.Setenv("SESSION_TOKEN", "secret")
+	for pid, want := range map[string]string{
+		"":                              "",
+		strconv.Itoa(os.Getppid()):      "",
+		strconv.Itoa(os.Getpid()):       "secret",
+		strconv.Itoa(os.Getpid()) + "0": "",
+	} {
+		t.Setenv("SYSTEMD_EXEC_PID", pid)
+		if got := Lookup(loginEnviron("/bin/sh"), "SESSION_TOKEN"); got != want {
+			t.Errorf("with SYSTEMD_EXEC_PID=%q the token is %q, want %q", pid, got, want)
+		}
 	}
 }

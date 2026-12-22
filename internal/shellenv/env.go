@@ -37,16 +37,25 @@ func FindInPath(name, pathEnv string) string {
 	return ""
 }
 
-// ServerPath is the PATH servers get, for a process without a daemon (the
-// CLI): prepend, then the login shell's, or with own this process's PATH.
-func ServerPath(own bool, prepend []string) string {
+// PathFor is the PATH servers get from base, the environment with the
+// configured path entries, and global, the config's env, which can replace it.
+func PathFor(base []string, global map[string]string) string {
+	if path, ok := global["PATH"]; ok {
+		return path
+	}
+	return Lookup(base, "PATH")
+}
+
+// ServerPath is the PATH servers get with cfg, for a process without a
+// daemon (the CLI).
+func ServerPath(cfg *config.Config) string {
 	env := DaemonEnviron()
-	if !own {
+	if !cfg.OwnEnv {
 		if env = LoginShellEnv(); env == nil {
 			env = FallbackEnviron()
 		}
 	}
-	return Lookup(WithPath(env, prepend), "PATH")
+	return PathFor(WithPath(env, cfg.PathPrepend), cfg.Env)
 }
 
 // WithPath puts the configured path entries in front of base's PATH.

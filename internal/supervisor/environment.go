@@ -11,7 +11,7 @@ import (
 // ServersHave reports whether servers find the program name on their PATH:
 // a tool only on the daemon's own PATH does not count.
 func (s *Supervisor) ServersHave(name string) bool {
-	return shellenv.ExecutableIn(name, shellenv.Lookup(s.Environ(), "PATH")) != ""
+	return shellenv.ExecutableIn(name, shellenv.PathFor(s.Environ(), s.Config().Env)) != ""
 }
 
 // LookPath finds an executable on the user's login-shell PATH plus the
