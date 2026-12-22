@@ -75,8 +75,17 @@ func TestEnsureGivesUpAtItsOneTimeout(t *testing.T) {
 // request's deadline, not after it.
 func TestEnsureFromACheckoutKeepsItsOneTimeout(t *testing.T) {
 	t.Parallel()
+	for name, script := range map[string]string{
+		"git does not answer":                  "exec sleep 5",
+		"a child of git keeps its output open": "sleep 5 & echo /x",
+	} {
+		t.Run(name, func(t *testing.T) { testCheckoutTimeout(t, script) })
+	}
+}
+
+func testCheckoutTimeout(t *testing.T, script string) {
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 5\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, PathPrepend: []string{bin}, Servers: []config.Server{{
@@ -87,7 +96,7 @@ func TestEnsureFromACheckoutKeepsItsOneTimeout(t *testing.T) {
 	began := time.Now()
 	code, body := call(http.MethodPost, "/api/servers/web/ensure", `{"timeout":"300ms","dir":"`+t.TempDir()+`"}`)
 	took := time.Since(began)
-	if code == http.StatusOK || took > 2*time.Second {
+	if code == http.StatusOK || took > 1500*time.Millisecond {
 		t.Fatalf("ensure answered %d %s after %v, want a failure at its 300 ms timeout", code, body, took)
 	}
 	if !strings.Contains(string(body), "timeout") {

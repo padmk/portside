@@ -786,3 +786,34 @@ func countOf(paths []string, path string) int {
 	}
 	return n
 }
+
+// A git that does not answer is an error, not "no checkout": that would
+// list the main checkout's servers for a worktree nested in it.
+func TestSlowGitIsNotTakenForNoCheckout(t *testing.T) {
+	bin := t.TempDir()
+	git := filepath.Join(bin, "git")
+	write := func(script string) {
+		if err := os.WriteFile(git, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	main := canonical(t.TempDir())
+	nested := filepath.Join(main, ".claude", "worktrees", "a")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	write("exec sleep 5")
+	top := func(dir string) (string, error) { return checkoutTop(ctx, dir) }
+	if same, err := sameCheckout(main, nested, top); err == nil {
+		t.Errorf("sameCheckout = %v with a git that does not answer, want an error", same)
+	}
+	write("exit 128")
+	if got, err := checkoutTop(t.Context(), main); got != "" || err != nil {
+		t.Errorf("checkoutTop outside git = %q, %v", got, err)
+	}
+	write("sleep 5 & echo " + main)
+	if got, err := checkoutTop(t.Context(), main); got != main || err != nil {
+		t.Errorf("checkoutTop with a child of git holding its output = %q, %v, want %s", got, err, main)
+	}
+}

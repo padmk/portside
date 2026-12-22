@@ -103,8 +103,10 @@ func DaemonLog() string { return filepath.Join(StateDir(), "daemon.log") }
 func StopMarker() string { return filepath.Join(StateDir(), "stopped") }
 
 // ExpandHome replaces a leading ~ and expands $VARS.
-func ExpandHome(p string) string {
-	p = os.ExpandEnv(p)
+func ExpandHome(p string) string { return ExpandTilde(os.ExpandEnv(p)) }
+
+// ExpandTilde replaces a leading ~ only, for a path another program sent.
+func ExpandTilde(p string) string {
 	if p == "~" {
 		return home()
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/padmk/portside/internal/config"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/ports"
+	"github.com/padmk/portside/internal/shellenv"
 	"github.com/padmk/portside/internal/supervisor/host"
 	"github.com/padmk/portside/internal/supervisor/loop"
 )
@@ -99,21 +100,26 @@ func gitCheckout(git, dir string, deadline time.Time) (checkout, error) {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, git, "-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
-	// A child of git that keeps its output open does not hold the answer
-	// past the deadline.
-	cmd.WaitDelay = 100 * time.Millisecond
-	// Repository variables of the daemon's own environment must not
-	// redirect the lookup.
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_DIR=") && !strings.HasPrefix(kv, "GIT_WORK_TREE=") && !strings.HasPrefix(kv, "GIT_COMMON_DIR=") {
-			cmd.Env = append(cmd.Env, kv)
-		}
+	// The answer is given at the deadline whatever git does; the delay ends
+	// the read when a child of git keeps its output open, and leaves a busy
+	// machine time to read what git wrote before it exited.
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = shellenv.GitEnviron()
+	var out []byte
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		out, err = cmd.Output()
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
-	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return checkout{}, errCheckoutDeadline
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) { // git itself succeeded then, and the lines are counted below
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
 			return checkout{}, errors.New(strings.TrimSpace(string(ee.Stderr)))
@@ -214,14 +220,21 @@ func (s *Supervisor) ForCheckout(name, dir string, deadline time.Time) (string, 
 	if !ok {
 		return "", fmt.Errorf("unknown server %q", name)
 	}
-	dir = paths.ExpandHome(dir)
+	// The path comes from a client: the daemon's variables are not for it.
+	dir = paths.ExpandTilde(dir)
 	if !filepath.IsAbs(dir) {
 		return "", fmt.Errorf("dir must be an absolute path, got %q", dir)
 	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return "", fmt.Errorf("directory not found: %s", paths.ShortenHome(dir))
 	}
-	git := s.LookPath("git")
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	env := s.environWithin(ctx)
+	if env == nil {
+		return "", errCheckoutDeadline
+	}
+	git := shellenv.FindInPath("git", shellenv.Lookup(env, "PATH"))
 	if git == "" {
 		git = "git"
 	}
@@ -240,7 +253,7 @@ func (s *Supervisor) ForCheckout(name, dir string, deadline time.Time) (string, 
 		return "", err
 	}
 	if err != nil {
-		return "", fmt.Errorf("%s does not run in a git checkout (%s), so it has no copies for other checkouts", name, paths.ShortenHome(sv.Dir))
+		return "", fmt.Errorf("%s does not run in a git checkout (%s), so it has no copies for other checkouts: %w", name, paths.ShortenHome(sv.Dir), err)
 	}
 	if want.top == orig.top {
 		return name, nil
@@ -293,12 +306,16 @@ func (s *Supervisor) addTemporary(origin config.Server, top, rel string, deadlin
 	}
 
 	s.mu.Lock()
-	if cur, ok := s.appliedLocked().Server(origin.Name); ok {
-		origin = cur
-	} else {
+	cur, ok := s.appliedLocked().Server(origin.Name)
+	if !ok || cur.Dir != origin.Dir {
 		s.mu.Unlock()
-		return "", fmt.Errorf("unknown server %q", origin.Name)
+		if !ok {
+			return "", fmt.Errorf("unknown server %q", origin.Name)
+		}
+		// top was checked against the repository of the old directory.
+		return "", fmt.Errorf("%s now runs in another directory; ensure again", origin.Name)
 	}
+	origin = cur
 	name := temporaryName(origin.Name, top, func(n string) bool {
 		_, configured := s.appliedLocked().Server(n)
 		_, known := s.snap.View(n)

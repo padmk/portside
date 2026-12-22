@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/padmk/portside/internal/api"
 	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/shellenv"
 )
 
 func TestTemporaryName(t *testing.T) {
@@ -391,5 +393,46 @@ func TestReloadDuringACopysSpecRebuildsItForTheGlobalSettings(t *testing.T) {
 	_, _, run, _ := s.liveRunLocked(name)
 	if m := s.metaLocked(run); m == nil || m.Shell != "bash" {
 		t.Fatalf("the copy launched with %+v", m)
+	}
+}
+
+// A login shell that is still being read at the deadline ends the call
+// there, before anything else is looked up.
+func TestForCheckoutGivesUpWhileTheLoginShellIsRead(t *testing.T) {
+	s := openAt(&config.Config{Shell: "sh", Port: 7999, Servers: []config.Server{{Name: "web", Dir: t.TempDir(), Cmd: "true"}}}, t.TempDir())
+	t.Cleanup(func() { s.Shutdown(nil) })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	s.env.SetReader(func() (shellenv.ShellRead, []string) {
+		<-release
+		return shellenv.ShellRead{}, []string{"PATH=/usr/bin:/bin"}
+	})
+	if _, err := s.ForCheckout("web", t.TempDir(), time.Now().Add(50*time.Millisecond)); !errors.Is(err, errCheckoutDeadline) {
+		t.Fatalf("ForCheckout = %v, want its deadline", err)
+	}
+}
+
+// A directory from a client is not filled in from the daemon's variables,
+// whose values the refusal would show.
+func TestForCheckoutKeepsTheDaemonsVariables(t *testing.T) {
+	t.Setenv("SESSION_TOKEN", "secret-value")
+	t.Setenv("SESSION_DIR", "/secret-value")
+	s := testSupervisor(t, &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Servers: []config.Server{{Name: "web", Dir: t.TempDir(), Cmd: "true"}}}, t.TempDir())
+	for _, dir := range []string{"$SESSION_TOKEN", "${SESSION_DIR}", "/x/$SESSION_TOKEN", "~/$SESSION_TOKEN"} {
+		if _, err := s.ForCheckout("web", dir, time.Now().Add(time.Minute)); err == nil || strings.Contains(err.Error(), "secret-value") {
+			t.Errorf("ForCheckout(%s) = %v, want a refusal without the value", dir, err)
+		}
+	}
+}
+
+// scan's tools follow the PATH in the config's env, which servers get.
+func TestServersHaveFollowsTheConfiguredPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "only-here"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := testSupervisor(t, &config.Config{Shell: "sh", Port: 7999, OwnEnv: true, Env: map[string]string{"PATH": dir}}, t.TempDir())
+	if !s.ServersHave("only-here") || s.ServersHave("sh") {
+		t.Error("ServersHave does not follow the PATH in the config's env")
 	}
 }

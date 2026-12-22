@@ -24,6 +24,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/docker"
 	"github.com/padmk/portside/internal/paths"
+	"github.com/padmk/portside/internal/shellenv"
 	"github.com/padmk/portside/internal/supervisor"
 )
 
@@ -155,7 +156,7 @@ func newServer(c *client.Client, opts Options) (*mcp.Server, error) {
 	}
 	mcp.AddTool(s, &mcp.Tool{Name: "container_logs", Description: "Return the last lines of a container's output as plain text, optionally only lines matching a pattern." + untrustedLogs,
 		Annotations: reads}, t.containerLogs)
-	mcp.AddTool(s, &mcp.Tool{Name: "list_ports", Description: "List every process listening on a TCP port, with its working directory and whether " + untrustedFields + app.Name + " manages it.",
+	mcp.AddTool(s, &mcp.Tool{Name: "list_ports", Description: "List every process listening on a TCP port, with its working directory and whether " + app.Name + " manages it." + untrustedFields,
 		Annotations: readsLocal}, t.ports)
 	return s, nil
 }
@@ -382,22 +383,38 @@ func inside(path, dir string) bool {
 // working tree when they are in one, so a worktree nested in the main
 // checkout (such as .claude/worktrees/...) does not match the main
 // checkout's servers.
-func sameCheckout(dir, want string, top func(string) string) bool {
+func sameCheckout(dir, want string, top func(string) (string, error)) (bool, error) {
 	if !related(dir, want) {
-		return false
+		return false, nil
 	}
-	a, b := top(dir), top(want)
-	return a == "" || b == "" || a == b
+	a, err := top(dir)
+	if err != nil {
+		return false, err
+	}
+	b, err := top(want)
+	if err != nil {
+		return false, err
+	}
+	return a == "" || b == "" || a == b, nil
 }
 
 // checkoutTop returns the top directory of the git working tree holding
-// dir, or "" when there is none.
-func checkoutTop(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		return ""
+// dir, or "" when there is none. A git that does not answer in time is an
+// error: guessing would show a worktree the servers of another checkout.
+func checkoutTop(ctx context.Context, dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
+	cmd.Env = shellenv.GitEnviron()
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	switch {
+	case ctx.Err() != nil:
+		return "", fmt.Errorf("git did not say in time which checkout %s belongs to; try again", paths.ShortenHome(dir))
+	case err != nil && !errors.Is(err, exec.ErrWaitDelay):
+		return "", nil //nolint:nilerr // not a checkout, or no git
 	}
-	return canonical(strings.TrimSpace(string(out)))
+	return canonical(strings.TrimSpace(string(out))), nil
 }
 
 func canonical(p string) string {
@@ -451,23 +468,31 @@ func (t *tools) list(ctx context.Context, _ *mcp.CallToolRequest, in listIn) (*m
 		want = resolve(in.Dir)
 	}
 	tops := map[string]string{}
-	top := func(dir string) string {
+	top := func(dir string) (string, error) {
 		if g.cn != nil {
-			return "" // another computer's checkouts cannot be inspected here
+			return "", nil // another computer's checkouts cannot be inspected here
 		}
-		t, ok := tops[dir]
-		if !ok {
-			t = checkoutTop(dir)
+		if t, ok := tops[dir]; ok {
+			return t, nil
+		}
+		t, err := checkoutTop(ctx, dir)
+		if err == nil {
 			tops[dir] = t
 		}
-		return t
+		return t, err
 	}
 	for _, v := range st.Servers {
 		if scoped != nil && !scoped[v.Name] {
 			continue
 		}
-		if want != "" && !sameCheckout(resolve(v.Dir), want, top) {
-			continue
+		if want != "" {
+			same, err := sameCheckout(resolve(v.Dir), want, top)
+			if err != nil {
+				return nil, listOut{}, err
+			}
+			if !same {
+				continue
+			}
 		}
 		s := g.server(v)
 		s.Containers = byServer[v.Name]

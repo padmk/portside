@@ -58,6 +58,16 @@ func ServerPath(cfg *config.Config) string {
 	return PathFor(WithPath(env, cfg.PathPrepend), cfg.Env)
 }
 
+// GitEnviron is this process's environment for a git command about another
+// directory: without the repository variables that a git hook sets, which
+// would redirect it.
+func GitEnviron() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return k == "GIT_DIR" || k == "GIT_WORK_TREE" || k == "GIT_COMMON_DIR"
+	})
+}
+
 // WithPath puts the configured path entries in front of base's PATH.
 func WithPath(base, prepend []string) []string {
 	if len(prepend) == 0 {
