@@ -185,8 +185,8 @@ with_clients() { # label, usage, count
   for c in "${cpids[@]}"; do
     kill "$c" || { echo "events client exited during measurement" >&2; exit 1; }
     wait "$c" 2>/dev/null || true
+    cpids=("${cpids[@]:1}")
   done
-  cpids=()
 }
 
 echo "measuring the windows of ${window} s..." >&2
