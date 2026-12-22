@@ -183,6 +183,7 @@ func Run(cfgPath string) error {
 		}(cfg.Port)
 	}
 
+	go boundLog(ctx, os.Stderr)
 	go sup.Run(ctx)
 	go srv.WatchContainerIssues(ctx)
 	go dock.Run(ctx)
