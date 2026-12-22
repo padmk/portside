@@ -67,6 +67,10 @@ jobs:
       # isolated instance next to the service.
       - name: Linux service end to end
         run: scripts/linux-service-e2e.sh bin/portside
+      # The same on Ubuntu 22.04, whose systemd 249 lacks scope properties
+      # that newer versions have.
+      - name: Linux service end to end on an older systemd
+        run: scripts/linux-service-container.sh bin/portside
 
   macos:
     if: github.event_name != 'workflow_dispatch' || inputs.macos

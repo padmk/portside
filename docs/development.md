@@ -84,7 +84,7 @@ For the share of one core, add the daemon, `ps` and `lsof` CPU seconds in the sa
 
 ## Continuous integration
 
-- **Linux** (`ci.yml`, pushes to main and pull requests): `make build` (includes `make check-ui`), the license notices check, `go vet`, `make lint`, `make test`, `pnpm audit --prod --audit-level high`, `govulncheck`, the theme contrast check, then the systemd user service end to end on the runner (`scripts/linux-service-e2e.sh`). The end-to-end script uses the default config and state locations, so run it yourself only on a disposable machine.
+- **Linux** (`ci.yml`, pushes to main and pull requests): `make build` (includes `make check-ui`), the license notices check, `go vet`, `make lint`, `make test`, `pnpm audit --prod --audit-level high`, `govulncheck`, the theme contrast check, then the systemd user service end to end on the runner (`scripts/linux-service-e2e.sh`). `scripts/linux-service-container.sh` repeats that check in a container with Ubuntu 22.04 and its systemd 249; it needs only Docker and leaves the machine's own service alone. The first script uses the default config and state locations, so run it yourself only on a disposable machine.
 - **macOS** (`ci.yml`, pushes to main, pull requests and on demand from the Actions tab with "Run workflow"): builds the app, runs the Swift tests, `make lint` and `make test`. A new PR revision cancels the previous one. Pushes to main keep their checks because a release may need them.
 - Both jobs check out the whole history: `make lint` gets `LINT_BASE` from the pull request's base or the commit before the push.
 - **CodeQL** (`codeql.yml`): scans the Go and TypeScript code on the same events and weekly. The Swift app is not scanned.
