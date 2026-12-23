@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.4
 
 - **macOS, coding agents:** closing an agent's session no longer ends the daemon and every server with it. When a command, the MCP server or the app needs a daemon and none runs, launchd now starts it, so it does not belong to the session that needed it (where launchd refuses, as without a graphical login, the command starts it as before). Some tools, such as T3 Code, end everything a session started when it closes ([Starting on demand](docs/how-it-works.md#starting-on-demand)). **After the update** run `portside daemon restart`, which keeps servers running. If an agent's session had started the old daemon, its servers still belong to that session until you restart each of them once, and an agent session opened before the update starts daemons the old way until you reopen it. With `login_env = false`, servers on a Mac now get launchd's environment with a few login variables and `PATH`, no longer everything the terminal that started the daemon had set: put the rest in `env`. Servers get the file mode mask `0022`, not the terminal's; set [`umask`](docs/configuration.md#file-permissions) for another. For projects in Documents, Desktop or Downloads, macOS may ask once more for access, for `portside` instead of your terminal.
 - **Login service:** installing it no longer marks every running server "config changed, restart to apply". Its own variables for the default config and state locations no longer reach servers; servers started by the 0.13.3 service show the mark once more after the update, until you restart them.
