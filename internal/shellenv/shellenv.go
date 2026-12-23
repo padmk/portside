@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/padmk/portside/internal/app"
+	"github.com/padmk/portside/internal/paths"
 )
 
 // The daemon may be started by launchd or systemd with a bare environment, so
@@ -429,9 +430,11 @@ var serviceStartVars = map[string]bool{
 
 // DaemonEnviron is the daemon's own environment without serviceStartVars:
 // what servers, hooks and helper commands get when the config turns the login
-// shell off.
+// shell off. The default config and state paths, which a service definition
+// pins, are left out too: a daemon started another way does not have them,
+// and servers would look changed after each move between the two.
 func DaemonEnviron() []string {
-	return withoutServiceStart(os.Environ())
+	return slices.DeleteFunc(withoutServiceStart(os.Environ()), paths.NamesDefault)
 }
 
 // loginVars are the variables a login session has before its shell reads any

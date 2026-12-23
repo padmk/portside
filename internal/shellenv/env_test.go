@@ -1,8 +1,12 @@
 package shellenv
 
 import (
-	"github.com/padmk/portside/internal/config"
+	"os"
 	"testing"
+
+	"github.com/padmk/portside/internal/app"
+	"github.com/padmk/portside/internal/config"
+	"github.com/padmk/portside/internal/paths"
 )
 
 func TestLaunchEnvDisablesComposeMenu(t *testing.T) {
@@ -41,5 +45,38 @@ func TestDaemonEnvironDropsServiceStartVariables(t *testing.T) {
 	}
 	if env, _ := (&Cache{}).Cached(true); Lookup(env, "INVOCATION_ID") != "" {
 		t.Error("the daemon's own environment keeps INVOCATION_ID")
+	}
+}
+
+// A service definition pins the config and state paths. At their defaults
+// they say nothing new, so servers get the same environment from a daemon
+// the service started and from one started without them, and do not look
+// changed after a move between the two. Other paths reach servers.
+func TestDefaultLocationsAreNoChangeForServers(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	config, state := app.Env("CONFIG"), app.Env("STATE_DIR")
+	for _, k := range []string{config, state} {
+		t.Setenv(k, "") // restores what the test process has
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own, login := DaemonEnviron(), loginEnviron("/bin/sh")
+
+	t.Setenv(config, paths.DefaultConfigFile())
+	t.Setenv(state, paths.StateDir())
+	if got := DaemonEnviron(); !Same(own, got, nil) {
+		t.Errorf("pinned default paths change the daemon's environment: %q, without them %q", got, own)
+	}
+	if got := loginEnviron("/bin/sh"); !Same(login, got, nil) {
+		t.Errorf("pinned default paths change the login environment: %q, without them %q", got, login)
+	}
+
+	t.Setenv(config, "/elsewhere/config.toml")
+	t.Setenv(state, "/elsewhere/state")
+	if got := loginEnviron("/bin/sh"); Lookup(got, config) != "/elsewhere/config.toml" || Lookup(got, state) != "/elsewhere/state" {
+		t.Error("an isolated daemon's paths do not reach its servers")
 	}
 }

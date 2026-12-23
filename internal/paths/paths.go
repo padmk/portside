@@ -83,6 +83,19 @@ func Default(cfgPath, stateDir string) bool {
 	return SamePath(ExpandHome(cfgPath), DefaultConfigFile()) && SamePath(stateDir, defaultStateDir())
 }
 
+// NamesDefault reports whether the environment entry kv sets the config or
+// state path to its default, which says the same as leaving it out.
+func NamesDefault(kv string) bool {
+	k, v, _ := strings.Cut(kv, "=")
+	switch k {
+	case app.Env("CONFIG"):
+		return SamePath(ExpandHome(v), DefaultConfigFile())
+	case app.Env("STATE_DIR"):
+		return SamePath(ExpandHome(v), defaultStateDir())
+	}
+	return false
+}
+
 // Files in the state directory that the daemon writes and its clients read.
 const (
 	TokenName         = "auth-token"     // the API token

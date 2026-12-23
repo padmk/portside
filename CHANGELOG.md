@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Login service:** installing it no longer marks every running server "config changed, restart to apply". Its own variables for the default config and state locations no longer reach servers; servers started by the 0.13.3 service show the mark once more after the update, until you restart them.
+
 ## 0.13.3
 
 - **Changed, server environment:** servers no longer inherit the session that started the daemon. When a coding agent or a terminal started it, also through the app, every server got that session's variables, such as its tokens, `NO_COLOR`, `PAGER` or an active virtual environment. The login shell is now read with what a login has (on Linux with `/etc/environment` too), and when it was never read, servers get only basic variables and the daemon's `PATH`. After the update, running servers may show "config changed, restart to apply", on a Mac most of them; restart them to drop the variables. A value you set only with `launchctl setenv`, or only in the terminal that starts the daemon, no longer reaches servers, nor does a `DOCKER_HOST` set there choose the Docker engine: set it in your shell's files, or in `env` for servers. With `login_env = false` the daemon's own environment is passed on as before ([Environment](docs/configuration.md#environment)).
