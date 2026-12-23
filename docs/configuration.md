@@ -321,6 +321,10 @@ Running servers are marked stale until restarted when the login-shell environmen
 - per-session variables of terminals and tools, such as `FNM_*`, `ATUIN_*`, `__MISE_*`, `KITTY_*`, `TERM_SESSION_ID` or a temporary `SSH_AUTH_SOCK`;
 - fnm's per-shell `PATH` entries.
 
+### Open files
+
+On macOS a server may open as many files as the system allows one process (`sysctl kern.maxfilesperproc`), not the 256 launchd sets. On Linux it gets the daemon's limit. For another limit put `ulimit -n <number>;` in front of its `cmd`.
+
 ### File permissions
 
 Files a server creates get the daemon's umask, which launchd and systemd set to `0022` unless told otherwise, so other accounts on the machine can read them. On a machine shared with other accounts, set `umask = "0007"` (your group may read and write) or `"0077"` (only you) at the top level or for a server. Portside runs `umask` in the server's shell before its command, so the `shell` must support it, as sh, bash, zsh and fish do. Files Portside writes itself are readable only by your account whatever this says ([Security](security.md#trust)).

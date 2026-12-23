@@ -2,8 +2,10 @@ package daemon_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -59,11 +61,13 @@ func clientMain(args []string) int {
 
 // A client in an agent's session that needs the daemon has launchd start
 // it: the daemon is no child of the client, does not carry the session's
-// marker, and the servers it starts do not either.
+// marker, and the servers it starts do not either. Those servers may open
+// more files than the 256 that launchd allows the daemon.
 func TestAClientsDaemonDoesNotBelongToItsSession(t *testing.T) {
 	in := isolate(t)
 	in.onLaunchd()
-	in.write(in.sleeper("a"))
+	limit := filepath.Join(in.work, "limit")
+	in.write(fmt.Sprintf("[servers.a]\ndir = %q\ncmd = \"ulimit -n > limit; exec sleep 600\"\nport = 0\n", in.work))
 	cmd := in.client("daemon", "start")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -85,6 +89,14 @@ func TestAClientsDaemonDoesNotBelongToItsSession(t *testing.T) {
 		if strings.Contains(string(env), sessionMark) {
 			t.Errorf("the %s carries the variable of the session its client ran in", name)
 		}
+	}
+	var files string
+	for deadline := time.Now().Add(5 * time.Second); files == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		b, _ := os.ReadFile(limit)
+		files = strings.TrimSpace(string(b))
+	}
+	if n, err := strconv.Atoi(files); files != "unlimited" && (err != nil || n < 10240) {
+		t.Errorf("the server may open %q files, want at least 10240", files)
 	}
 	in.command("daemon", "stop", "--all")
 }

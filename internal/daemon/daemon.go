@@ -49,6 +49,7 @@ func Run(cfgPath string) error {
 		return err
 	}
 	defer lock.Close()
+	raiseFileLimit()
 	if m := stopmark.Read(); m != stopmark.None {
 		log.Printf("not starting: the daemon was stopped on purpose (%s); `%s daemon start` starts it", m, app.ID)
 		return nil
