@@ -100,7 +100,7 @@ stop_timeout = "30s"
 | `login_env` | `true` (default) gives servers the environment of your login shell, `false` the daemon's own ([Environment](#environment)). |
 | `umask` | File mode creation mask for every server, such as `"0007"`; without it servers get the daemon's ([File permissions](#file-permissions)). |
 
-Paths in `root`, `dir`, `path` and `icon` may start with `~`.
+Paths in `root`, `dir`, `path` and `icon` may start with `~`. Do not use your terminal's variables in them: the daemon does not have those.
 
 ## Server keys
 

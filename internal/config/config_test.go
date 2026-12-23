@@ -418,3 +418,35 @@ func TestReservedDashboardName(t *testing.T) {
 		t.Fatal("reserved entry could be added")
 	}
 }
+
+// A directory named by a variable the daemon does not have is a directory
+// that does not exist, not the one it is relative to: a command would run
+// there.
+func TestAnUnsetVariableNamesNoOtherDirectory(t *testing.T) {
+	t.Setenv("SET_PROJECT", "app")
+	cfg, err := Parse("/cfg/app.toml", []byte("root = \"/work\"\n"+
+		"[servers.set]\ndir = \"$SET_PROJECT\"\ncmd = \"x\"\n"+
+		"[servers.unset]\ndir = \"$UNSET_PROJECT\"\ncmd = \"x\"\n"+
+		"[servers.above]\ndir = \"$UNSET_PROJECT/..\"\ncmd = \"x\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"/work/app", "/work/${UNSET_PROJECT}", "/work/${UNSET_PROJECT}"} {
+		if got := cfg.Servers[i].Dir; got != want {
+			t.Errorf("%s: dir %q, want %q", cfg.Servers[i].Name, got, want)
+		}
+	}
+
+	cfg, err = Parse("/cfg/app.toml", []byte("root = \"$UNSET_PROJECT\"\n"+
+		"[servers.above]\ndir = \"..\"\ncmd = \"x\"\n"+
+		"[servers.beside]\ndir = \"../app\"\ncmd = \"x\"\n"+
+		"[servers.own]\ndir = \"/work/app\"\ncmd = \"x\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"/cfg/${UNSET_PROJECT}", "/cfg/${UNSET_PROJECT}", "/work/app"} {
+		if got := cfg.Servers[i].Dir; got != want {
+			t.Errorf("under an unset root, %s: dir %q, want %q", cfg.Servers[i].Name, got, want)
+		}
+	}
+}

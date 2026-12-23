@@ -429,9 +429,10 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	root, rootMissing := resolveDir(filepath.Dir(path), false, raw.Root)
 	cfg := &Config{
 		Path:        path,
-		Root:        resolveDir(filepath.Dir(path), raw.Root),
+		Root:        root,
 		Port:        port,
 		PortAuto:    raw.Port == 0,
 		Shell:       cmp.Or(raw.Shell, DefaultShell),
@@ -463,6 +464,7 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 		if strings.TrimSpace(r.Cmd) == "" {
 			return nil, fmt.Errorf("%s: [servers.%s]: cmd is required", path, name)
 		}
+		dir, _ := resolveDir(root, rootMissing, r.Dir)
 		s := Server{
 			Name:         name,
 			DirRaw:       r.Dir,
@@ -475,7 +477,7 @@ func parse(path string, data []byte, avoid func(port int) bool) (*Config, error)
 			Health:       r.Health,
 			Open:         r.Open,
 			Wrap:         strings.TrimSpace(r.Wrap),
-			Dir:          resolveDir(cfg.Root, r.Dir),
+			Dir:          dir,
 			IconRaw:      r.Icon,
 			Stop:         durationOr(r.StopTimeout, cfg.StopTimeout),
 			UnreadyAfter: unreadyAfter,
@@ -634,15 +636,31 @@ func (cfg *Config) assignPorts(explicit map[int]string, avoid func(int) bool) {
 	}
 }
 
-func resolveDir(base, dir string) string {
+// resolveDir is dir with ~ and $VARS replaced, relative to base. With a
+// variable that is not set it is a directory in base named like the
+// variable, which does not exist: left out, "$PROJECT" would name base and
+// "$PROJECT/.." its parent, and a command would run there. A daemon that
+// launchd started lacks the variables of the user's terminal. missing says
+// that dir is such a directory; one relative to a missing base is that base.
+func resolveDir(base string, baseMissing bool, dir string) (resolved string, missing bool) {
+	unset := ""
+	os.Expand(dir, func(k string) string {
+		if _, set := os.LookupEnv(k); !set && unset == "" {
+			unset = "${" + k + "}"
+		}
+		return ""
+	})
+	if unset != "" {
+		return filepath.Join(base, unset), true
+	}
 	dir = paths.ExpandHome(dir)
-	if dir == "" {
-		return base
-	}
 	if filepath.IsAbs(dir) {
-		return dir
+		return dir, false
 	}
-	return filepath.Join(base, dir)
+	if dir == "" || baseMissing {
+		return base, baseMissing
+	}
+	return filepath.Join(base, dir), false
 }
 
 func orTrue(b *bool) bool { return b == nil || *b }
