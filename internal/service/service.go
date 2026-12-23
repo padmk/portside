@@ -137,12 +137,26 @@ func installLaunchd(exe, file, configPath string) error {
 		return err
 	}
 	_ = exec.Command("launchctl", "bootout", launchdTarget()).Run()
-	return run("launchctl", "bootstrap", "gui/"+strconv.Itoa(os.Getuid()), file)
+	ForgetOnDemand() // the service runs the daemon from now on
+	return run("launchctl", "bootstrap", guiDomain(), file)
 }
 
 // launchdPlist is the launchd agent that runs exe as the daemon for
 // configPath and this process's state directory.
 func launchdPlist(exe, configPath string) string {
+	return agentPlist(app.ServiceLabel, exe,
+		[]string{app.Env("CONFIG") + "=" + configPath, app.Env("STATE_DIR") + "=" + paths.StateDir()},
+		"\n  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>")
+}
+
+// agentPlist is a launchd agent that runs exe as the daemon when it is
+// loaded, with the variables env and further keys.
+func agentPlist(label, exe string, env []string, keys string) string {
+	var vars strings.Builder
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		fmt.Fprintf(&vars, "<key>%s</key><string>%s</string>", xmlEscape(k), xmlEscape(v))
+	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -151,17 +165,15 @@ func launchdPlist(exe, configPath string) string {
   <key>ProgramArguments</key>
   <array><string>%s</string><string>daemon</string></array>
   <key>EnvironmentVariables</key>
-  <dict><key>%s</key><string>%s</string><key>%s</key><string>%s</string></dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <dict>%s</dict>
+  <key>RunAtLoad</key><true/>%s
   <key>ProcessType</key><string>Interactive</string>
   <key>ExitTimeOut</key><integer>60</integer>
   <key>StandardOutPath</key><string>%s</string>
   <key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, app.ServiceLabel, xmlEscape(exe), app.Env("CONFIG"), xmlEscape(configPath),
-		app.Env("STATE_DIR"), xmlEscape(paths.StateDir()),
+`, xmlEscape(label), xmlEscape(exe), vars.String(), keys,
 		xmlEscape(paths.DaemonLog()), xmlEscape(paths.DaemonLog()))
 }
 
@@ -280,7 +292,7 @@ func Query() Status {
 
 // launchdTarget is the agent's service target in the user's GUI domain.
 func launchdTarget() string {
-	return "gui/" + strconv.Itoa(os.Getuid()) + "/" + app.ServiceLabel
+	return guiDomain() + "/" + app.ServiceLabel
 }
 
 // Owns reports whether the installed service runs the daemon for configPath

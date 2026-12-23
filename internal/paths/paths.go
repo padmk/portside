@@ -102,6 +102,8 @@ const (
 	DashboardHostName = "dashboard-host" // the dashboard's host name
 	PortName          = "daemon.port"    // the port a running daemon serves
 	LockName          = "daemon.lock"    // held by the running daemon
+	LaunchLockName    = "launch.lock"    // held while a client has launchd start the daemon
+	LaunchJobName     = "launch.plist"   // the launchd job of a daemon started on demand
 	TUIPrefsName      = "tui.json"       // the terminal UI's preferences
 )
 

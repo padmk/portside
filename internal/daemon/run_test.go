@@ -23,6 +23,7 @@ import (
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/daemon"
 	"github.com/padmk/portside/internal/paths"
+	"github.com/padmk/portside/internal/service"
 	"github.com/padmk/portside/internal/shim"
 	"github.com/padmk/portside/internal/stopmark"
 	"github.com/padmk/portside/internal/supervisor/shimclient"
@@ -42,11 +43,15 @@ func TestMain(m *testing.M) {
 			os.Exit(signalsMain(os.Args[2:]))
 		case "count":
 			os.Exit(countMain())
+		case "client":
+			os.Exit(clientMain(os.Args[2:]))
 		case "daemon":
 			// A daemon a command starts, as `portside daemon` does, of the
-			// build buildEnv names when it is set.
+			// build buildEnv or buildFile names, if any.
 			if v := os.Getenv(buildEnv); v != "" {
 				app.Version = v
+			} else if b, err := os.ReadFile(filepath.Join(filepath.Dir(paths.ConfigFile()), buildFile)); err == nil {
+				app.Version = string(b)
 			}
 			os.Exit(cli.Main(os.Args[1:]))
 		}
@@ -112,6 +117,7 @@ func isolate(t *testing.T) *instance {
 	t.Setenv(app.Env("STATE_DIR"), state)
 	t.Setenv(app.Env("PORT"), strconv.Itoa(in.port))
 	t.Cleanup(in.reap)
+	t.Cleanup(service.ForgetOnDemand)
 	return in
 }
 

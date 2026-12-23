@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/padmk/portside/internal/api"
+	"github.com/padmk/portside/internal/app"
 	"github.com/padmk/portside/internal/client"
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/shim"
@@ -32,8 +33,12 @@ import (
 // a free port, and ends every process it started.
 
 // buildEnv names the version a daemon process of this test binary
-// reports: a second build of the same protocol level.
-const buildEnv = "E2E_BUILD_VERSION"
+// reports: a second build of the same protocol level. Without it the file
+// buildFile next to the config names it, for a daemon that a command
+// starts: launchd hands that one no variable of the test's.
+var buildEnv = app.Env("E2E_BUILD_VERSION")
+
+const buildFile = "build-version"
 
 // countMain is a server that prints 1, 2, 3, ... one line every few
 // milliseconds until it is killed.
@@ -359,7 +364,9 @@ func TestDaemonRestartOntoASecondBuildKeepsServers(t *testing.T) {
 	a := await(t, c, "a", "running", running)
 
 	// The installed binary is now the second build; the restart starts it.
-	t.Setenv(buildEnv, "0.13.1")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(in.cfg), buildFile), []byte("0.13.1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	in.command("daemon", "restart")
 	first.exited(t)
 	c, h = in.health(nil)

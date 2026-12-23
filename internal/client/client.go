@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 	"github.com/padmk/portside/internal/paths"
 	"github.com/padmk/portside/internal/remote"
 	"github.com/padmk/portside/internal/service"
+	"github.com/padmk/portside/internal/shellenv"
 	"github.com/padmk/portside/internal/signing"
 	"github.com/padmk/portside/internal/stopmark"
 )
@@ -715,10 +717,14 @@ func (c *Client) ensure(ctx context.Context, beforeLaunch func() error) (Health,
 		}
 		return h, sandboxedError(c.Port())
 	}
+	// A request that ended neither ends a deliberate stop nor starts a daemon.
+	if ctx.Err() != nil {
+		return h, fmt.Errorf("starting daemon: %w", ctx.Err())
+	}
 	if err := beforeLaunch(); err != nil {
 		return h, err
 	}
-	exited, err := launchDaemon()
+	exited, err := launchDaemon(ctx)
 	if err != nil {
 		return h, fmt.Errorf("starting daemon: %w", err)
 	}
@@ -750,7 +756,7 @@ func (c *Client) ensure(ctx context.Context, beforeLaunch func() error) (Health,
 			// A daemon that lost the lock to another one exits cleanly and
 			// the other answers soon; any other exit is a failed start.
 			if err != nil {
-				return h, failed
+				return h, fmt.Errorf("%w (%w)", failed, err)
 			}
 			exited = nil
 		default:
@@ -764,19 +770,30 @@ func (c *Client) ensure(ctx context.Context, beforeLaunch func() error) (Health,
 var launchDaemon = startDaemon
 
 // startDaemon starts a daemon for the current settings: through the login
-// service when it runs that daemon, else as a detached child process. The
-// channel delivers the child's exit (nil for a clean exit); it is nil when
-// the service started the daemon.
-func startDaemon() (<-chan error, error) {
+// service when it runs that daemon, else on macOS as a launchd job of its
+// own, else as a detached child process. The channel delivers the daemon's
+// exit (nil for a clean exit); it is nil when the login service or another
+// client started the daemon.
+func startDaemon(ctx context.Context) (<-chan error, error) {
 	if service.Owns(paths.ConfigFile()) && service.Start() == nil {
 		return nil, nil
 	}
-	return spawnDaemon()
+	exited, err := service.StartOnDemand(ctx, shellenv.StartEnviron())
+	switch {
+	case err == nil:
+		return exited, nil
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case errors.Is(err, service.ErrNoOnDemand):
+		err = nil
+	}
+	return spawnDaemon(err)
 }
 
 // spawnDaemon starts `<self> daemon` detached from the terminal, logging to
-// the daemon log file.
-func spawnDaemon() (<-chan error, error) {
+// the daemon log file, also why launchd did not start it (refused; nil where
+// it never does).
+func spawnDaemon(refused error) (<-chan error, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -792,6 +809,9 @@ func spawnDaemon() (<-chan error, error) {
 		return nil, err
 	}
 	defer logf.Close()
+	if refused != nil {
+		log.New(logf, "", log.LstdFlags).Printf("started by a command, not by launchd (%v): tools that end what a session started also end this daemon and its servers", refused)
+	}
 	cmd := exec.Command(exe, "daemon")
 	cmd.Stdout = logf
 	cmd.Stderr = logf

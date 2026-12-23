@@ -437,6 +437,39 @@ func DaemonEnviron() []string {
 	return slices.DeleteFunc(withoutServiceStart(os.Environ()), paths.NamesDefault)
 }
 
+// startSettings are this product's variables that a daemon reads.
+var startSettings = []string{app.Env("CONFIG"), app.Env("STATE_DIR"), app.Env("PORT"), app.Env("DEV_ORIGIN")}
+
+// StartEnviron is what a client hands to a daemon that the service manager
+// starts for it: the login variables that a daemon takes from the session
+// that started it (loginEnviron), and PATH, its fallback until the login
+// shell was read. Nothing else of the client's session reaches the daemon:
+// of this product's variables only its settings, since a hook's hold a
+// server's log.
+func StartEnviron() []string {
+	env := slices.DeleteFunc(loginSession(DaemonEnviron()), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return strings.HasPrefix(k, app.Env("")) && !slices.Contains(startSettings, k)
+	})
+	if path := os.Getenv("PATH"); path != "" {
+		env = append(env, "PATH="+path)
+	}
+	return env
+}
+
+// loginSession are the entries of env that a login passes on: loginVars, the
+// locale and this product's own variables.
+func loginSession(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if loginVars[k] || (strings.HasPrefix(k, "LC_") && k != "LC_ALL") || strings.HasPrefix(k, app.Env("")) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 // loginVars are the variables a login session has before its shell reads any
 // file: the account, the locale, the ssh agent, the desktop session's
 // endpoints and WSL's. LC_ALL is not among them: no login sets it, and coding
@@ -477,12 +510,7 @@ func loginEnviron(sh string) []string {
 	if sh != "" {
 		env = append(env, "SHELL="+sh)
 	}
-	for _, kv := range own {
-		k, _, _ := strings.Cut(kv, "=")
-		if loginVars[k] || (strings.HasPrefix(k, "LC_") && k != "LC_ALL") || strings.HasPrefix(k, app.Env("")) {
-			env = append(env, kv)
-		}
-	}
+	env = append(env, loginSession(own)...)
 	if dir := userTempDir(); dir != "" {
 		env = append(env, "TMPDIR="+dir)
 	}

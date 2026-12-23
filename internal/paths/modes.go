@@ -20,7 +20,7 @@ const (
 // the state directory. In a state directory chosen by the user only these,
 // the logs and shims directories and the directory itself are tightened.
 var stateEntries = []string{
-	TokenName, "auto-port", "container-stops.json", LockName, "daemon.log",
+	TokenName, "auto-port", "container-stops.json", LockName, "daemon.log", LaunchLockName, LaunchJobName,
 	PortName, DashboardHostName, "last-good-config.json",
 	"remote-tokens.json", "remote.json", "share-devices.json", "share-target",
 	"remote-instance", "state.json", "stopped", TUIPrefsName,

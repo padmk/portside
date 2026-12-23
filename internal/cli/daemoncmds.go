@@ -215,6 +215,7 @@ func uninstall(e *env) error {
 	if err := supervisor.PurgeRuns(stateDir); err != nil {
 		return fmt.Errorf("every server stopped, but the run directories could not be removed: %w", err)
 	}
+	service.ForgetOnDemand()
 	fmt.Fprintln(e.out, stoppedEverything)
 	return nil
 }

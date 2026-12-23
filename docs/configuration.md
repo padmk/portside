@@ -309,7 +309,7 @@ launchd and systemd often start the daemon with a bare environment, so it reads 
 
 `portside doctor` shows which shell was read, how, and the resulting `PATH`.
 
-`login_env = false` skips the login shell: servers get the daemon's own environment, which on Linux is what the systemd user service sets, the same however your rc files change. Put what servers need there in `path` and `env`; tools that only your rc files put on `PATH` (such as nvm or fnm) are then not found.
+`login_env = false` skips the login shell: servers get the daemon's own environment, the same however your rc files change: on Linux what the systemd user service sets, on macOS what launchd sets and the few variables [a start on demand](how-it-works.md#starting-on-demand) hands over. Put what servers need there in `path` and `env`; tools that only your rc files put on `PATH` (such as nvm or fnm) are then not found.
 
 A server's environment is that login-shell environment, with `path` in front of `PATH`, then the top-level `env` and the server's `env`. Portside adds `PORT` (unless the port is `0`), `FORCE_COLOR=1`, `TERM=xterm-256color` and `COLORTERM=truecolor`; commands detected as Compose stacks also get `COMPOSE_MENU=false`, which keeps interactive Compose menus out of their logs.
 

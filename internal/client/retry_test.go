@@ -204,7 +204,7 @@ func TestRestartKeepsLaterStop(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	old := launchDaemon
-	launchDaemon = func() (<-chan error, error) {
+	launchDaemon = func(context.Context) (<-chan error, error) {
 		t.Fatal("restart launched a daemon after a stop")
 		return nil, nil
 	}
@@ -236,7 +236,7 @@ func TestEnsureWaitHonoursItsContext(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close() // nothing answers there
 	old := launchDaemon
-	launchDaemon = func() (<-chan error, error) { return make(chan error), nil } // a daemon that never comes up
+	launchDaemon = func(context.Context) (<-chan error, error) { return make(chan error), nil } // a daemon that never comes up
 	t.Cleanup(func() { launchDaemon = old })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -248,5 +248,32 @@ func TestEnsureWaitHonoursItsContext(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Ensure returned %v, want its context's end", err)
+	}
+}
+
+// A request that ended before a daemon was needed starts none and leaves a
+// deliberate stop in place.
+func TestAnEndedRequestStartsNoDaemon(t *testing.T) {
+	t.Setenv(app.Env("STATE_DIR"), t.TempDir())
+	for _, k := range sandboxEnv {
+		t.Setenv(k, "")
+	}
+	old := launchDaemon
+	launchDaemon = func(context.Context) (<-chan error, error) {
+		t.Error("an ended request launched a daemon")
+		return nil, nil
+	}
+	t.Cleanup(func() { launchDaemon = old })
+	if err := stopmark.MarkDetach(); err != nil {
+		t.Fatal(err)
+	}
+	kind := stopmark.Read()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := New(closedPort(t)).Ensure(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Ensure returned %v, want its context's end", err)
+	}
+	if got := stopmark.Read(); got != kind {
+		t.Errorf("the stop marker is %q after an ended request, want %q", got, kind)
 	}
 }

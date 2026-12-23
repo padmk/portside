@@ -80,3 +80,24 @@ func TestDefaultLocationsAreNoChangeForServers(t *testing.T) {
 		t.Error("an isolated daemon's paths do not reach its servers")
 	}
 }
+
+// A client hands its session's login variables and PATH to a daemon that
+// launchd starts for it, and nothing else of the session.
+func TestStartEnvironLeavesTheSessionBehind(t *testing.T) {
+	t.Setenv("LANG", "pl_PL.UTF-8")
+	t.Setenv(app.Env("PORT"), "7999")
+	t.Setenv("PATH", "/session/bin:/bin")
+	for _, k := range []string{"AGENT_SESSION", "API_TOKEN", "NO_COLOR", "LC_ALL", "XPC_SERVICE_NAME", app.Env("LOG_TAIL")} {
+		t.Setenv(k, "x")
+	}
+	env := StartEnviron()
+	for k, want := range map[string]string{
+		"LANG": "pl_PL.UTF-8", app.Env("PORT"): "7999", "PATH": "/session/bin:/bin", "HOME": os.Getenv("HOME"),
+		"AGENT_SESSION": "", "API_TOKEN": "", "NO_COLOR": "", "LC_ALL": "", "XPC_SERVICE_NAME": "",
+		app.Env("LOG_TAIL"): "",
+	} {
+		if got := Lookup(env, k); got != want {
+			t.Errorf("%s=%q, want %q", k, got, want)
+		}
+	}
+}

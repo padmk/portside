@@ -95,11 +95,19 @@ A deliberate stop (`portside daemon stop`, **Stop Daemon** in the app, **Stop da
 
 `portside service uninstall` removes the login service first, so nothing starts a daemon again, then stops everything as `daemon stop --all` does and keeps the state directory's lock meanwhile. When every server stopped it removes the run directories (`shims/`); the lock file, your config, logs and saved state stay. The lock file is never removed, so every daemon and stop of this state directory locks the same file. When a server is left it lists it and leaves the run directories as they are, and `portside daemon stop --all` tries again. When launchd or systemd keeps the service (a failed `launchctl bootout`, or `systemctl --user disable --now` that leaves it enabled or running), uninstall fails with that error, keeps the service file and stops nothing.
 
+## Starting on demand
+
+Any command, the MCP server and the app start the daemon when they need one and none runs.
+
+On macOS launchd starts it, as a job of its own (`app.foreverbeta.portside.daemon.<id>`, one per state directory), so the daemon and its servers do not belong to the terminal, coding agent or app that needed them. That matters with tools that end every process a session started when the session closes. The job is loaded for one start: launchd starts it neither at login nor again after it exits. Its definition is `launch.plist` in the state directory; it hands the daemon the account's and locale's variables, `SSH_AUTH_SOCK`, `PATH` and Portside's own settings (`PORTSIDE_CONFIG`, `PORTSIDE_STATE_DIR`, `PORTSIDE_PORT`, `PORTSIDE_DEV_ORIGIN`) of the command that needed it, and nothing else. Commands that need the daemon at the same moment take turns through `launch.lock`. macOS asks for access to protected folders, such as Documents, in the name of `portside`, not of the terminal.
+
+On Linux, and on a Mac where launchd refuses (such as one without a graphical login, reached only over SSH), the daemon is a detached child process of the command; on a Mac `portside daemon logs` then says why. When the login service below is installed for the same config and state, the service starts it instead on both.
+
 ## Login service
 
 `portside service install` writes a launchd agent (`~/Library/LaunchAgents/app.foreverbeta.portside.plist`) or a systemd user unit (`portside.service`). While it is installed:
 
-- a daemon started on demand is started by the service;
+- a daemon started on demand is started by the service ([Starting on demand](#starting-on-demand) says how it starts otherwise);
 - `portside daemon restart` restarts the daemon through it (`launchctl kickstart -k` or `systemctl --user restart`), so the service keeps supervising it;
 - the service restarts a daemon that crashes, not one that was stopped.
 
@@ -115,4 +123,4 @@ Without systemd (Alpine, Void, Devuan, WSL without systemd), `service install` e
 
 ## Agent sandboxes
 
-A command run inside an agent's sandbox (Codex sets `CODEX_SANDBOX` or `CODEX_SANDBOX_NETWORK_DISABLED`, Claude Code's sandbox `SANDBOX_RUNTIME`) does not start a daemon, since the daemon and every server it starts would inherit the sandbox; the command and the MCP tools ask for `portside daemon start` in a normal terminal, or the app, instead. A running daemon is used as usual; when the sandbox blocks connections to it, the message says so and asks for local network access. Outside a sandbox, a daemon started on demand is a detached child process, or the login service when it is installed for the same config and state.
+A command run inside an agent's sandbox (Codex sets `CODEX_SANDBOX` or `CODEX_SANDBOX_NETWORK_DISABLED`, Claude Code's sandbox `SANDBOX_RUNTIME`) does not start a daemon, since the daemon and every server it starts would inherit the sandbox; the command and the MCP tools ask for `portside daemon start` in a normal terminal, or the app, instead. A running daemon is used as usual; when the sandbox blocks connections to it, the message says so and asks for local network access.
